@@ -89,7 +89,7 @@ node tests/firewall/namespace.js
 
 후보 CI는 전용 nftables 검사를 마친 뒤 플랫폼 서비스를 시작하기 전에 호스트 수명 주기를 검증합니다. 테스트 이미지가 해당 소스와 작업에서 생성되었는지 확인합니다. 게스트의 두 런타임 경로에는 모두 후보 소스의 컴파일 결과를 설치합니다. 릴리스 검사에는 원래 후보의 성공한 검사 단계와 버전이 명시된 재부팅 검증 기록이 필요합니다. 검증 이미지 빌드 시 서명된 Ubuntu 입력과 정확히 일치하는 커널 패키지를 준비합니다. 네트워크가 없는 컨테이너에서 전용 테스트 디스크를 사용해 TCG로 부팅합니다.
 
-`tests/firewall/systemd-guest.js`는 오프라인 x86-64 QEMU 게스트에서 별도로 호스트 수명 주기를 검사합니다. Linux 검증 호스트에 QEMU와 BIOS, libarchive를 지원하는 `e2fsprogs`, XZ를 지원하는 GNU tar, Node 및 CPU 슬롯 두 개를 준비하세요. 한 번에 하나의 VM을 실행하며 메모리 896 MiB와 게스트 전용 2 GiB 희소 디스크를 사용합니다. 두 번 부팅하며 각 부팅에는 4분의 제한 시간이 있습니다. 같은 호스트에서 다른 게스트 검사에 쓰는 Runner 임대를 확보하세요. 게스트에는 가상 NIC, 공유 호스트 파일시스템, Docker 소켓이 없습니다. 자체 veth 링크에서 문서용 주소만 사용해 허용된 TCP 상태 확인 연결을 검사합니다.
+`tests/firewall/systemd-guest.js`는 오프라인 x86-64 QEMU 게스트에서 별도로 호스트 수명 주기를 검사합니다. Linux 검증 호스트에 QEMU와 BIOS, libarchive를 지원하는 `e2fsprogs`, XZ를 지원하는 GNU tar, Node 및 CPU 슬롯 두 개를 준비하세요. 한 번에 하나의 VM을 실행하며 메모리 896 MiB와 게스트 전용 2 GiB 희소 디스크를 사용합니다. 두 번 부팅하며 첫 부팅의 제한 시간은 8분, 두 번째는 5분입니다. 같은 호스트에서 다른 게스트 검사에 쓰는 Runner 임대를 확보하세요. 게스트에는 가상 NIC, 공유 호스트 파일시스템, Docker 소켓이 없습니다. 자체 veth 링크에서 문서용 주소만 사용해 허용된 TCP 상태 확인 연결을 검사합니다.
 
 Ubuntu 26.04 Minimal Cloud의 `amd64-root.tar.xz` 이미지를 선택하고 서명된 SHA256 목록을 검증하세요. [Ubuntu 클라우드 이미지 릴리스](https://cloud-images.ubuntu.com/minimal/releases/resolute/)
 
@@ -121,4 +121,4 @@ SYSTEM_TEST_GUEST_PREDECESSOR=/absolute/previous-checkout \
 node tests/firewall/systemd-guest.js
 ```
 
-성공한 `system-firewall-host-reboot-v1` 기록은 신규 설치의 SSH 접근 보호, 실제 UFW와 전용 Fail2Ban, systemd 서비스 재시작과 게스트 재부팅, 원래의 차단 만료 시각, 허용 목록 보존, 런타임 경로 변경 성공 및 사용할 수 없는 후속 유닛의 롤백을 확인합니다. Docker와 GitLab, Runner 및 공개 도메인의 연결은 전체 후보 플랫폼에서 검사하세요.
+성공한 `system-firewall-host-reboot-v1` 기록은 신규 설치의 SSH 접근 보호, 실제 UFW와 전용 Fail2Ban, systemd 서비스 재시작과 게스트 재부팅, 원래의 차단 만료 시각, 허용 목록 보존, 런타임 경로 변경 성공 및 사용할 수 없는 후속 유닛의 롤백을 확인합니다. 예약된 체크포인트와 운영자 명령 모두 차단 목록을 바꾸기 전에 잠금 경합을 알리고, 잠금이 해제된 후 명령이 성공하는지도 확인합니다. Docker와 GitLab, Runner 및 공개 도메인의 연결은 전체 후보 플랫폼에서 검사하세요.

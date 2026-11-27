@@ -74,7 +74,7 @@ nvm으로 Node **24.22.0**을 설치합니다. 전용 설치 경로는
 설치하며 설치 스크립트를 실행하지 않습니다. 이 컴파일된 파일, 번들된 의존성과 정책 리소스를 동일한 승인
 소스 체크아웃에 복사하므로 다시 빌드할 필요가 없습니다.
 
-수동 설치에서는 먼저 검토된 릴리스의 소스를 체크아웃한 다음 [릴리스 안내](docs/RELEASES.md)에 따라 공개 메타데이터를 검증합니다.
+수동 신규 설치에서는 먼저 검토된 릴리스의 소스를 체크아웃한 다음 [릴리스 안내](docs/RELEASES.md)에 따라 공개 메타데이터를 검증합니다.
 호스트 수명 주기, 영구 저장 또는 설치 진입점을 호출하기 전에 다음 명령으로 런타임을 준비하세요.
 
 ```sh
@@ -86,6 +86,73 @@ sudo system-bootstrapper host-bootstrap prepare-checkout-runtime --checkout "$PW
 ```
 
 이 명령은 승인된 CLI 아카이브와 선택한 소스 커밋 및 Wizard 트리를 검증합니다. 오프라인 복구를 위해 전용 Node 런타임과 준비된 `apps/bootstrapper` 디렉터리를 해당 체크아웃과 함께 보관하세요. 호스트 작업에는 설치된 `system-bootstrapper` 명령을 사용하세요. 이전 릴리스는 해당 체크아웃의 준비 절차를 따르세요.
+
+### 2.0.1이 실행 중인 상태에서 2.1.0 준비
+
+기존 공식 2.0.1 설치에서는 다음 절차를 사용하세요. 이 버전의 실행기에는 자체 갱신 명령이 없습니다. Quickstart는 런타임과 실행기 경로가 비어 있어야 합니다. 실행 중인 플랫폼과 설치된 2.0.1 실행기를 계속 사용할 수 있도록 대상 CLI와 체크아웃을 별도 경로에 준비합니다.
+
+정확한 [v2.1.0 릴리스](https://github.com/kihyoun/system/releases/tag/v2.1.0)를 검토한 후 `curl`, `git`, `jq`, `openssl`이 준비된 root 로그인 셸에서 아래 명령을 실행하세요. 안내형 업그레이드를 위해 이 셸을 열어 두거나 출력된 준비 디렉터리 경로를 보관하세요. 검사가 실패하면 준비된 CLI를 사용하기 전에 원인을 확인하세요.
+
+```sh
+sudo -i
+```
+
+```sh
+set -e
+umask 077
+STAGE=$(mktemp -d /opt/system-bootstrapper-upgrade-2.1.0.XXXXXXXX)
+printf 'Upgrade staging directory %s\n' "$STAGE"
+cd "$STAGE"
+
+RELEASE_URL=https://github.com/kihyoun/system/releases/download/v2.1.0
+METADATA=system-release-v2.1.0.json
+ARTIFACT=systembootstrapper-cli-2.1.0.tgz
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 1048576 \
+  --output "$METADATA" "$RELEASE_URL/$METADATA"
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 1024 \
+  --output "$METADATA.sha256" "$RELEASE_URL/$METADATA.sha256"
+sha256sum "$METADATA" | cmp - "$METADATA.sha256"
+jq -e '
+  .format == "system-accepted-release-v1" and .version == "2.1.0" and
+  .tag == "v2.1.0" and .platform == "linux/amd64" and
+  .acceptance.requiredChecksPassed == true and .acceptance.controllerWizardSameAttempt == true and
+  .source.repository == "https://github.com/kihyoun/system.git" and
+  .source.sourceLayout == "system-monorepo-v2" and
+  .quickstart.cli.format == "system-cli-source-v1" and
+  .quickstart.cli.name == "@systembootstrapper/cli" and
+  .quickstart.cli.version == .version and
+  .quickstart.cli.sourceRevision == .source.revision and .quickstart.cli.sourceTree == .source.tree and
+  .quickstart.cli.filename == "systembootstrapper-cli-2.1.0.tgz"
+' "$METADATA" >/dev/null
+
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 134217728 \
+  --output "$ARTIFACT" "$RELEASE_URL/$ARTIFACT"
+test "$(sha256sum "$ARTIFACT" | cut -d ' ' -f 1)" = "$(jq -er '.quickstart.cli.sha256' "$METADATA")"
+test "sha512-$(openssl dgst -sha512 -binary "$ARTIFACT" | openssl base64 -A)" = \
+  "$(jq -er '.quickstart.cli.integrity' "$METADATA")"
+
+TARGET_CHECKOUT="$STAGE/source"
+git -c core.hooksPath=/dev/null clone --no-checkout https://github.com/kihyoun/system.git "$TARGET_CHECKOUT"
+git -C "$TARGET_CHECKOUT" -c core.hooksPath=/dev/null checkout --detach v2.1.0
+test "$(git -C "$TARGET_CHECKOUT" rev-parse HEAD)" = "$(jq -er '.source.revision' "$METADATA")"
+test "$(git -C "$TARGET_CHECKOUT" rev-parse 'HEAD^{tree}')" = "$(jq -er '.source.tree' "$METADATA")"
+test "$(git -C "$TARGET_CHECKOUT" rev-parse HEAD:apps/wizard)" = "$(jq -er '.source.wizardSourceTree' "$METADATA")"
+
+A_NODE=/opt/system-bootstrapper-runtime/bin/node
+A_NPM=/opt/system-bootstrapper-runtime/bin/npm
+mkdir "$STAGE/cli"
+env npm_config_cache="$STAGE/npm-cache" npm_config_userconfig="$STAGE/user.npmrc" \
+  npm_config_globalconfig="$STAGE/global.npmrc" "$A_NODE" "$A_NPM" install \
+  --offline --ignore-scripts --no-audit --no-fund --no-package-lock \
+  --prefix "$STAGE/cli" "$STAGE/$ARTIFACT"
+TARGET_CLI="$STAGE/cli/node_modules/@systembootstrapper/cli/dist/cli/main.js"
+"$A_NODE" "$TARGET_CLI" host-bootstrap prepare-checkout-runtime --checkout "$TARGET_CHECKOUT" \
+  --metadata "$STAGE/$METADATA" --artifact "$STAGE/$ARTIFACT"
+"$A_NODE" "$TARGET_CLI" --version
+system-bootstrapper --version
+```
+
+준비한 CLI는 `2.1.0`, 기존에 설치된 실행기는 `2.0.1`을 출력해야 합니다. 오프라인 준비 명령은 패키지를 아카이브와 대조하고 정확한 깨끗한 체크아웃과 연결한 뒤 런타임 파일을 채웁니다. 이 준비 작업 중에도 기존 서비스와 데이터는 유지됩니다. 업그레이드와 복구를 마칠 때까지 준비 디렉터리와 기존 2.0.1 런타임을 보관하세요. [안내형 업그레이드 및 복구 명령](docs/RELEASES.md#guided-native-upgrade)을 실행할 때는 `"$A_NODE" "$TARGET_CLI"`와 `--checkout "$TARGET_CHECKOUT"`을 함께 사용합니다. root 셸을 다시 열면 `STAGE`를 준비 과정에서 출력한 경로로 설정한 뒤 위의 `A_NODE`, `TARGET_CLI`, `TARGET_CHECKOUT` 값을 다시 지정하세요.
 
 ### 사전 빌드된 컨트롤러 런타임 없이 소스 개발하기
 

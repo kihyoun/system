@@ -83,7 +83,7 @@ und installiert es mit seinen gebündelten Abhängigkeiten offline, ohne
 Installationsskripte auszuführen. Die kompilierten Dateien, gebündelten Abhängigkeiten und Richtlinienressourcen werden anschließend
 in den passenden akzeptierten Checkout kopiert; ein erneuter Build ist unnötig.
 
-Beim manuellen Weg zuerst den geprüften Release-Checkout wählen und die öffentlichen Metadaten anhand des [Release-Leitfadens](docs/RELEASES.md) verifizieren.
+Bei einer manuellen Neuinstallation zuerst den geprüften Release-Checkout wählen und die öffentlichen Metadaten anhand des [Release-Leitfadens](docs/RELEASES.md) verifizieren.
 Danach vor jedem Host-Lebenszyklus-, Persistenz- oder Installationseinstieg ausführen:
 
 ```sh
@@ -95,6 +95,73 @@ sudo system-bootstrapper host-bootstrap prepare-checkout-runtime --checkout "$PW
 ```
 
 Der Befehl prüft das akzeptierte CLI-Archiv sowie den ausgewählten Quellcommit und Wizard-Baum. Bewahren Sie die eigene Node-Laufzeit und das vorbereitete Verzeichnis `apps/bootstrapper` mit diesem Checkout für die Offline-Wiederherstellung auf. Verwenden Sie für Hostoperationen den installierten Befehl `system-bootstrapper`. Folgen Sie bei älteren Releases den Vorbereitungsbefehlen im jeweiligen Checkout.
+
+### 2.1.0 bei laufender Version 2.0.1 vorbereiten
+
+Das folgende Verfahren gilt für eine bestehende offizielle Installation von 2.0.1. Deren Launcher bietet keinen Befehl zur Selbstaktualisierung. Quickstart benötigt einen freien Laufzeit- und Launcherpfad. Bereiten Sie die Ziel-CLI und den Checkout an einem eigenen Speicherort vor, damit die laufende Plattform und der installierte Launcher währenddessen verfügbar bleiben.
+
+Prüfen Sie zuerst das genaue [Release v2.1.0](https://github.com/kihyoun/system/releases/tag/v2.1.0). Führen Sie die Befehle in einer Root-Anmeldeshell aus, in der `curl`, `git`, `jq` und `openssl` verfügbar sind. Lassen Sie die Shell für das geführte Upgrade geöffnet oder bewahren Sie den ausgegebenen Verzeichnispfad auf. Klären Sie fehlgeschlagene Prüfungen, bevor Sie die bereitgestellte CLI verwenden.
+
+```sh
+sudo -i
+```
+
+```sh
+set -e
+umask 077
+STAGE=$(mktemp -d /opt/system-bootstrapper-upgrade-2.1.0.XXXXXXXX)
+printf 'Upgrade staging directory %s\n' "$STAGE"
+cd "$STAGE"
+
+RELEASE_URL=https://github.com/kihyoun/system/releases/download/v2.1.0
+METADATA=system-release-v2.1.0.json
+ARTIFACT=systembootstrapper-cli-2.1.0.tgz
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 1048576 \
+  --output "$METADATA" "$RELEASE_URL/$METADATA"
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 1024 \
+  --output "$METADATA.sha256" "$RELEASE_URL/$METADATA.sha256"
+sha256sum "$METADATA" | cmp - "$METADATA.sha256"
+jq -e '
+  .format == "system-accepted-release-v1" and .version == "2.1.0" and
+  .tag == "v2.1.0" and .platform == "linux/amd64" and
+  .acceptance.requiredChecksPassed == true and .acceptance.controllerWizardSameAttempt == true and
+  .source.repository == "https://github.com/kihyoun/system.git" and
+  .source.sourceLayout == "system-monorepo-v2" and
+  .quickstart.cli.format == "system-cli-source-v1" and
+  .quickstart.cli.name == "@systembootstrapper/cli" and
+  .quickstart.cli.version == .version and
+  .quickstart.cli.sourceRevision == .source.revision and .quickstart.cli.sourceTree == .source.tree and
+  .quickstart.cli.filename == "systembootstrapper-cli-2.1.0.tgz"
+' "$METADATA" >/dev/null
+
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 134217728 \
+  --output "$ARTIFACT" "$RELEASE_URL/$ARTIFACT"
+test "$(sha256sum "$ARTIFACT" | cut -d ' ' -f 1)" = "$(jq -er '.quickstart.cli.sha256' "$METADATA")"
+test "sha512-$(openssl dgst -sha512 -binary "$ARTIFACT" | openssl base64 -A)" = \
+  "$(jq -er '.quickstart.cli.integrity' "$METADATA")"
+
+TARGET_CHECKOUT="$STAGE/source"
+git -c core.hooksPath=/dev/null clone --no-checkout https://github.com/kihyoun/system.git "$TARGET_CHECKOUT"
+git -C "$TARGET_CHECKOUT" -c core.hooksPath=/dev/null checkout --detach v2.1.0
+test "$(git -C "$TARGET_CHECKOUT" rev-parse HEAD)" = "$(jq -er '.source.revision' "$METADATA")"
+test "$(git -C "$TARGET_CHECKOUT" rev-parse 'HEAD^{tree}')" = "$(jq -er '.source.tree' "$METADATA")"
+test "$(git -C "$TARGET_CHECKOUT" rev-parse HEAD:apps/wizard)" = "$(jq -er '.source.wizardSourceTree' "$METADATA")"
+
+A_NODE=/opt/system-bootstrapper-runtime/bin/node
+A_NPM=/opt/system-bootstrapper-runtime/bin/npm
+mkdir "$STAGE/cli"
+env npm_config_cache="$STAGE/npm-cache" npm_config_userconfig="$STAGE/user.npmrc" \
+  npm_config_globalconfig="$STAGE/global.npmrc" "$A_NODE" "$A_NPM" install \
+  --offline --ignore-scripts --no-audit --no-fund --no-package-lock \
+  --prefix "$STAGE/cli" "$STAGE/$ARTIFACT"
+TARGET_CLI="$STAGE/cli/node_modules/@systembootstrapper/cli/dist/cli/main.js"
+"$A_NODE" "$TARGET_CLI" host-bootstrap prepare-checkout-runtime --checkout "$TARGET_CHECKOUT" \
+  --metadata "$STAGE/$METADATA" --artifact "$STAGE/$ARTIFACT"
+"$A_NODE" "$TARGET_CLI" --version
+system-bootstrapper --version
+```
+
+Die bereitgestellte CLI muss `2.1.0` und der installierte Launcher weiterhin `2.0.1` ausgeben. Die Offline-Vorbereitung vergleicht das Paket mit dem Archiv, ordnet es dem exakten unveränderten Checkout zu und ergänzt dort die Laufzeitdateien. Dienste und Daten bleiben während der Vorbereitung verfügbar. Bewahren Sie das bereitgestellte Verzeichnis und die installierte Laufzeit 2.0.1 bis zum Ende von Upgrade und Wiederherstellung auf. Verwenden Sie `"$A_NODE" "$TARGET_CLI"` mit `--checkout "$TARGET_CHECKOUT"` für die [geführten Upgrade- und Wiederherstellungsbefehle](docs/RELEASES.md#guided-native-upgrade). Wenn Sie eine neue Root-Shell öffnen, setzen Sie `STAGE` auf den ausgegebenen Pfad und übernehmen Sie die obigen Zuweisungen für `A_NODE`, `TARGET_CLI` und `TARGET_CHECKOUT`.
 
 ### Quellcodeentwicklung ohne vorgebauten Controller-Laufzeitinhalt
 
