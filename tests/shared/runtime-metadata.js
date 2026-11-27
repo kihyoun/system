@@ -8,7 +8,7 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { test } = require('node:test');
 const { createHash } = require('node:crypto');
-const { verifyRoutedBuild, verifyPredecessorRoutes } = require('../e2e/routed-build-metadata');
+const { verifyRoutedBuild, verifyPredecessorRoutes, verifyOriginal, routedBuildStage } = require('../e2e/routed-build-metadata');
 
 test('routed upgrade metadata binds both TLS names, independent versions and historical index bytes', async () => {
   const wizard = {version:'2.1.0', revision:'a'.repeat(40), createdAt:'2026-11-01T00:00:00.000Z', buildId:'123'};
@@ -46,12 +46,77 @@ const {
   listenForControllerMetadata,
 } = require('../../apps/bootstrapper/dist/api/runtime/controllerMetadata');
 const { verifyPreparedBuildMetadata } = require('../e2e/prepare-images');
+const { requireRoutedMetadataEvidence, readRoutedMetadataEvidence } =
+  require('../../apps/bootstrapper/dist/modules/release/routedMetadataEvidence');
 
 function directory(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-metadata-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test('release binds ordered routed metadata observations to the original and recovered run, native images and exact source build', async t => {
+  const root = directory(t);
+  const image = character => 'sha256:' + character.repeat(64);
+  const source = {sourceRevision:'a'.repeat(40), sourceTree:'b'.repeat(40),
+    sourceLayout:'system-monorepo-v2', wizardSourceTree:'c'.repeat(40)};
+  const ci = {projectId:17, pipelineId:41, candidateJobId:42};
+  const env = {CI_JOB_ID:'42', CI_JOB_STARTED_AT:'2026-01-02T00:00:00Z'};
+  const version = '2.1.0', runId = 'a'.repeat(24), recoveredId = 'b'.repeat(24);
+  const imageIds = {candidate:image('1'), wizard:image('2')};
+  const metadata = candidateBuildMetadata(version, source.sourceRevision, env);
+  const build = {controllerVersion:version, wizard:metadata};
+  const originalCandidate = {id:runId, url:'http://candidate.invalid', evidence:{}, spec:{...source, ciIdentity:ci, fullAcceptance:true,
+    buildMetadata:{controller:metadata, wizard:metadata}, images:{candidate:{id:imageIds.candidate}, wizard:{id:imageIds.wizard}}},
+    inner:async args => {
+      assert.deepEqual(args,['container','inspect','--format','{{.Image}}','system_bootstrapper_1','system_wizard_1']);
+      return imageIds.candidate+'\n'+imageIds.wizard;
+    },
+    request:async url => ({status:200, body:JSON.stringify(new URL(url).pathname==='/wizard-build.json' ? metadata : {version})}),
+  };
+  await verifyOriginal(originalCandidate);
+  const initial = originalCandidate.evidence.routedMetadata;
+  assert.deepEqual(initial.observations,[{phase:'original', sourceRevision:source.sourceRevision,
+    controllerImageId:imageIds.candidate, wizardImageId:imageIds.wizard, ...build}]);
+  await assert.rejects(verifyOriginal({...originalCandidate, inner:async()=>image('9')+'\n'+imageIds.wizard}),
+    /routed-runtime-metadata-evidence-invalid/);
+  const previous = {fromVersion:'2.0.1', toVersion:version, fromSourceRevision:'d'.repeat(40),
+    fromControllerImageId:image('3'), fromWizardImageId:image('4')};
+  const historical = {sourceRevision:previous.fromSourceRevision, controllerImageId:previous.fromControllerImageId,
+    wizardImageId:previous.fromWizardImageId, indexSha256:'a'.repeat(64)};
+  const target = {...initial.observations[0]};
+  const observations = [{...historical, phase:'predecessor'}, {...target, phase:'successor'},
+    {...historical, phase:'paired-rollback'}, {...historical, phase:'restarted'}, {...target, phase:'recovered'}];
+  const original = {runId, ...source, ciIdentity:ci, images:imageIds, fullAcceptance:true,
+    results:[{name:routedBuildStage,status:'passed'}], evidence:{gitlabUpgrade:{}, routedMetadata:initial, recovery:{runId:recoveredId}}};
+  const transition = {...initial, runId:recoveredId, observations};
+  const recovered = {...original, runId:recoveredId, guidedPreviewReceipt:original,
+    results:[{name:'public-release-upgrade-2-0-1-to-2-1-0',status:'passed'}],
+    evidence:{gitlabUpgrade:{}, publicUpgrade:previous, routedMetadata:transition}};
+  const output = path.join(root,'test-results/e2e',runId);
+  fs.mkdirSync(output,{recursive:true});
+  const verify = (first=original, second=recovered, environment=env, selectedVersion=version) => {
+    fs.writeFileSync(path.join(output,'results.json'),JSON.stringify(first));
+    return requireRoutedMetadataEvidence(root,source,ci,second,selectedVersion,environment);
+  };
+  assert.deepEqual(verify(),{controller:metadata,wizard:metadata});
+  const amended = patch => ({...recovered,evidence:{...recovered.evidence,routedMetadata:{...transition,...patch}}});
+  for (const bad of [{observations:observations.slice(1)}, {observations:[observations[1],observations[0],...observations.slice(2)]},
+    {runId}, {candidateJobId:43}, {sourceTree:'e'.repeat(40)},
+    {observations:observations.map((row,index)=>index===2?{...row,indexSha256:'b'.repeat(64)}:row)},
+    {observations:observations.map((row,index)=>index===2?{...row,sourceRevision:source.sourceRevision}:row)},
+    {observations:observations.map((row,index)=>index===4?{...row,wizardImageId:image('4')}:row)},
+    {observations:observations.map((row,index)=>index===1?{...row,wizard:{...metadata,buildId:'41'}}:row)}]) {
+    assert.throws(()=>verify(original,amended(bad)),/routed runtime metadata|wizard-build-output-mismatch/);
+  }
+  assert.throws(()=>verify({...original,results:[]}),/routed runtime metadata/);
+  assert.throws(()=>verify({...original,results:[...original.results,...original.results]}),/routed runtime metadata/);
+  assert.throws(()=>verify(original,{...recovered,results:[]}),/routed runtime metadata/);
+  assert.throws(()=>verify(original,{...recovered,images:{...imageIds,candidate:image('9')}}),/routed runtime metadata/);
+  assert.throws(()=>verify(original,recovered,{...env,CI_JOB_STARTED_AT:'2026-01-03T00:00:00Z'}),/wizard-build-output-mismatch/);
+  assert.equal(verify({...original,results:[]},recovered,{},'2.0.1'),undefined);
+  assert.deepEqual(readRoutedMetadataEvidence({...transition,body:'private',observations:observations.map(row=>({...row,url:'private'}))}),transition);
+});
 
 test('candidate OCI labels and embedded bytes must match independently selected source identities', t => {
   const env = { CI_JOB_ID: '42', CI_JOB_STARTED_AT: '2026-01-02T03:04:05+00:00', CI_SERVER_URL: 'https://private.test' };

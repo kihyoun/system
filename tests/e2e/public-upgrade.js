@@ -620,6 +620,7 @@ async function run(candidate, expected, dependencies = {}) {
     const native = dependencies.native || candidate.publicUpgradeNative || new NativeCLI(candidate), storage = dependencies.storage || require('./local-storage');
     const guided = guidedFixtureEdge(fixture.edge);
     let evidence, failure;
+    const routedObservations = [];
     try {
       await native.createCredential();
       verificationAuth = native.token;
@@ -628,25 +629,34 @@ async function run(candidate, expected, dependencies = {}) {
       const baseline = dependencies.baseline || JSON.parse(await candidate.inner(['inspect', 'system_bootstrapper_1']))[0];
       const oldController = fixture.metadata.images.controller.imageId, oldWizard = fixture.metadata.images.wizard.imageId;
       const targetController = candidate.spec.images.candidate.id, targetWizard = candidate.spec.images.wizard.id;
-      const routed = dependencies.routedMetadata || require('./routed-build-metadata');
+      const routedBuild = require('./routed-build-metadata');
+      const routed = dependencies.routedMetadata || routedBuild;
+      const readPair = dependencies.imageIds || (() => routedBuild.selectedPair(candidate));
+      const observe = async (phase, controllerImageId, wizardImageId) => {
+        if (guided) {
+          const historical = wizardImageId === oldWizard;
+          const metadata = historical
+            ? await routed.verifyPredecessorRoutes(candidate)
+            : await routed.verifyRoutedBuild(candidate);
+          routedObservations.push({ phase, sourceRevision: historical ? fixture.metadata.source.revision : candidate.spec.sourceRevision,
+            controllerImageId, wizardImageId, ...metadata });
+        }
+      };
       await storage.attach(candidate);
       if(native.preparedMigration) await native.selectMigratedPublic(expected);
       else await native.initialize(baseline, expected);
       verificationAuth = native.token;
       if (guided) dataBefore = await sample();
       currentExpected = {...expected, head: native.baselineHead || expected.head};
-      const check = async (controller, wizard, web) => {
+      const check = async (phase, controller, wizard, web) => {
         await verify(web, web ? {system_bootstrapper_1: controller, system_wizard_1: wizard} : undefined);
         required(JSON.stringify(await sample()) === JSON.stringify(dataBefore), 'public-upgrade-data-sample-changed');
         required(preserved(await read(candidate)) === before, 'public-upgrade-configuration-changed');
-        const actual = dependencies.imageIds ? await dependencies.imageIds() : JSON.parse(await candidate.inner(['inspect', 'system_bootstrapper_1', 'system_wizard_1'])).map(row => row.Image);
-        required(actual[0] === controller && actual[1] === wizard, 'public-upgrade-selected-images-differ');
-        if (guided) {
-          if (wizard === oldWizard) await routed.verifyPredecessorRoutes(candidate);
-          else await routed.verifyRoutedBuild(candidate);
-        }
+        const actual = await readPair();
+        required(actual.length === 2 && actual[0] === controller && actual[1] === wizard, 'public-upgrade-selected-images-differ');
+        await observe(phase, ...actual);
       };
-      await check(oldController, oldWizard);
+      await check('predecessor', oldController, oldWizard);
       const operate = guided ? native.guided.bind(native) : native.cli.bind(native);
       const plan = await operate('plan');
       const confirmation = plan.confirmPlanSha256;
@@ -666,7 +676,7 @@ async function run(candidate, expected, dependencies = {}) {
       const applied = await operate('apply', confirmation);
       required(guided ? applied.phase === 'verified' && applied.upgrade === 'verified' && applied.credential === 'revoked' :
         applied.phase === 'completed' && applied.dataSampleVerified === true, 'public-upgrade-native-apply-incomplete');
-      await check(targetController, targetWizard);
+      await check('successor', targetController, targetWizard);
       const status = await operate('status');
       if (guided) await verifyGuidedBackup(native, operate, applied, status, confirmation);
       else required(status.operation.phase === 'completed', 'public-upgrade-native-status-incomplete');
@@ -683,7 +693,7 @@ async function run(candidate, expected, dependencies = {}) {
       required(guided ? restored.phase === 'paired-rolled-back' && restored.credential === 'revoked' :
         restored.operation.phase === 'rolled-back' && restored.operation.recoveryImageSelectors === true &&
           restored.controller === 'rolled-back', 'public-upgrade-native-recovery-incomplete');
-      await check(oldController, oldWizard);
+      await check('paired-rollback', oldController, oldWizard);
       const recovered = await read(candidate);
       required(['BOOTSTRAPPER_IMAGE', 'WIZARD_IMAGE'].every(key =>
         new RegExp('^export ' + key + "='system-bootstrapper-recovery:[a-f0-9]{64}'$", 'm').test(recovered['.docker.env'])),
@@ -693,7 +703,7 @@ async function run(candidate, expected, dependencies = {}) {
         system_bootstrapper_1: oldController, system_wizard_1: oldWizard
       });
       await candidate.inner(['restart', 'system_bootstrapper_1']);
-      await check(oldController, oldWizard, restartedWeb);
+      await check('restarted', oldController, oldWizard, restartedWeb);
       const recoveredStatus = await operate('status');
       required((guided ? recoveredStatus.phase === 'paired-rolled-back' :
         recoveredStatus.operation.phase === 'rolled-back'), 'public-upgrade-recovery-status-not-durable');
@@ -704,7 +714,12 @@ async function run(candidate, expected, dependencies = {}) {
         // Start the normal controller after detaching the backup filesystem.
         await native.finish(files, baseline);
         await verify();
-        if (guided) await routed.verifyRoutedBuild(candidate);
+        if (guided) {
+          const actual = await readPair();
+          required(actual.length === 2 && actual[0] === targetController && actual[1] === targetWizard,
+            'public-upgrade-selected-images-differ');
+          await observe('recovered', ...actual);
+        }
         required(JSON.stringify(await read(candidate)) === JSON.stringify(files), 'public-upgrade-original-configuration-not-restored');
       }
       if (guided) required(native.layoutHandoff?.checkoutHydrated && native.layoutHandoff?.freshSelectionVerified &&
@@ -731,7 +746,10 @@ async function run(candidate, expected, dependencies = {}) {
       }
     }
     candidate.evidence.publicUpgrade = evidence;
-    if (guided) candidate.evidence.prebuiltLayout = native.layoutHandoff;
+    if (guided) {
+      candidate.evidence.prebuiltLayout = native.layoutHandoff;
+      candidate.evidence.routedMetadata = require('./routed-build-metadata').receipt(candidate, routedObservations);
+    }
   });
 }
 async function prepareGitlabMigration(candidate,expected) {

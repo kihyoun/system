@@ -2,7 +2,7 @@
 const fs=require('fs');
 const path=require('path');
 const {Candidate,recover}=require('../shared/disposable-candidate');
-const {verifyRoutedBuild}=require('./routed-build-metadata');
+const {verifyOriginal,routedBuildStage}=require('./routed-build-metadata');
 
 function cleanupAll(directory,dependencies={}) {
   const io=dependencies.fs||fs,restore=dependencies.recover||recover;
@@ -37,7 +37,7 @@ async function scenario(candidate,reportDirectory,ownership={},dependencies={}) 
   if(spec.guidedPreviewAcceptance===true&&
     (spec.fullAcceptance!==true||spec.recoveryAcceptance!==true||spec.acmeRenewalAcceptance!==true))throw Error('guided-preview-requires-complete-owned-platform');
   await candidate.start();await candidate.smoke();
-  if(spec.buildMetadata)await candidate.stage('routed-build-metadata',()=>verifyRoutedBuild(candidate));
+  if(spec.buildMetadata)await candidate.stage(routedBuildStage,()=>verifyOriginal(candidate));
   if(spec.fullAcceptance===true)await candidate.platform();
   if(spec.guidedPreviewAcceptance===true){
     const LocalAcme=dependencies.LocalAcme||require('./local-acme').LocalAcme;

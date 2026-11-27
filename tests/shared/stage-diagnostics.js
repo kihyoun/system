@@ -11,6 +11,7 @@ const REASONS = new Set([
   'wizard-build-output-mismatch',
   'historical-wizard-index-required',
   'historical-wizard-route-mismatch',
+  'routed-runtime-metadata-evidence-invalid',
   ...guidedOperations.map(operation => 'public-upgrade-native-' + operation + '-failed'),
   'prebuilt-layout-handoff-failed',
   'operational-cli-private-daemon-unverified',

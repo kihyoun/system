@@ -2,6 +2,8 @@
 
 const { createHash } = require('node:crypto');
 const { verifyWizardBuildOutput } = require('../../apps/bootstrapper/dist/common/runtime/buildMetadata');
+const { readRoutedMetadataEvidence, routedBuildStage } =
+  require('../../apps/bootstrapper/dist/modules/release/routedMetadataEvidence');
 
 function wizardRequest(candidate, route) {
   const url = new URL(route, candidate.url);
@@ -25,8 +27,9 @@ async function verifyRoutedBuild(candidate) {
   if (!version || Object.keys(version).length !== 1 || version.version !== expected.controller.version) {
     throw Error('routed-controller-version-mismatch');
   }
-  const wizard = await wizardRequest(candidate, '/wizard-build.json');
-  verifyWizardBuildOutput(jsonResponse(wizard, 'routed-wizard-build-metadata-unavailable'), expected.wizard);
+  const wizard = jsonResponse(await wizardRequest(candidate, '/wizard-build.json'), 'routed-wizard-build-metadata-unavailable');
+  verifyWizardBuildOutput(wizard, expected.wizard);
+  return { controllerVersion: version.version, wizard };
 }
 
 // The published 2.0.1 Wizard serves its static index for both unknown paths.
@@ -42,6 +45,35 @@ async function verifyPredecessorRoutes(candidate) {
       throw Error('historical-wizard-route-mismatch');
     }
   }
+  return { indexSha256: match[1] };
 }
 
-module.exports = { verifyRoutedBuild, verifyPredecessorRoutes };
+function receipt(candidate, observations) {
+  const { spec, id } = candidate;
+  const safe = readRoutedMetadataEvidence({
+    format: 'system-routed-metadata-v1', runId: id,
+    sourceRevision: spec.sourceRevision, sourceTree: spec.sourceTree, sourceLayout: spec.sourceLayout,
+    wizardSourceTree: spec.wizardSourceTree, ...spec.ciIdentity, observations,
+  });
+  if (!safe) throw Error('routed-runtime-metadata-evidence-invalid');
+  return safe;
+}
+
+async function selectedPair(candidate) {
+  const pair = await candidate.inner(['container', 'inspect', '--format', '{{.Image}}', 'system_bootstrapper_1', 'system_wizard_1'],
+    { timeout: 30000, boundedTransport: true });
+  return pair.split('\n');
+}
+
+async function verifyOriginal(candidate) {
+  const metadata = await verifyRoutedBuild(candidate);
+  if (candidate.spec.fullAcceptance !== true || candidate.spec.restore ||
+    candidate.spec.buildMetadata.controller.version !== '2.1.0') return;
+  const [controllerImageId, wizardImageId, extra] = await selectedPair(candidate);
+  if (extra !== undefined || controllerImageId !== candidate.spec.images.candidate.id ||
+    wizardImageId !== candidate.spec.images.wizard.id) throw Error('routed-runtime-metadata-evidence-invalid');
+  candidate.evidence = { ...candidate.evidence, routedMetadata: receipt(candidate, [{ phase: 'original',
+    sourceRevision: candidate.spec.sourceRevision, controllerImageId, wizardImageId, ...metadata }]) };
+}
+
+module.exports = { verifyRoutedBuild, verifyPredecessorRoutes, verifyOriginal, selectedPair, receipt, routedBuildStage };

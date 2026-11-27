@@ -2,10 +2,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
+import { verifyCandidateBuildLabels } from '../../common/runtime/buildMetadata';
 import { requireFirewallCandidate } from '../firewall/proof';
 import { createEvidence } from './evidence';
 import { requireGuidedPublicUpgradeReceipt } from './publicUpgradeEvidence';
 import { requireQuickstartEvidence } from './quickstartEvidence';
+import { requireRoutedMetadataEvidence } from './routedMetadataEvidence';
 import { requireOperationalCliEvidence } from './operationalCliEvidence';
 import { semver } from '../host/upgradeGraph';
 import { checkoutIdentity, imageId, record, wizardImageRevision } from './sourceIdentity';
@@ -50,6 +52,7 @@ export function publishSuccessor(
   const source = checkoutIdentity(root, ci.sourceRevision, execute);
   evidence.validateEvidence(proof, { ...ci, ...source });
   let version: string | undefined;
+  let routed: ReturnType<typeof requireRoutedMetadataEvidence>;
 
   if (source.sourceLayout === 'system-monorepo-v2') {
     version = execute('git', ['show', source.sourceRevision + ':VERSION'], {
@@ -63,6 +66,7 @@ export function publishSuccessor(
 
     requireGuidedPublicUpgradeReceipt(version, proof);
     requireQuickstartEvidence(root, source, ci, proof, version);
+    routed = requireRoutedMetadataEvidence(root, source, ci, proof, version, env);
     requireOperationalCliEvidence(root, source, ci, proof, version);
   }
 
@@ -87,6 +91,11 @@ export function publishSuccessor(
     wizard.Config?.Labels?.['org.system-bootstrapper.source-revision'] !== ci.sourceRevision
   ) {
     throw Error('The accepted Wizard image/source/job identity does not match.');
+  }
+
+  if (routed) {
+    verifyCandidateBuildLabels(image.Config?.Labels, routed.controller);
+    verifyCandidateBuildLabels(wizard.Config?.Labels, routed.wizard);
   }
 
   if (!env.CI_REGISTRY_USER || !env.CI_REGISTRY_PASSWORD) {

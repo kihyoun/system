@@ -678,6 +678,11 @@ function recover(report,exec=docker) {
     const proof=readOperationalCliEvidence(report.evidence.operationalCliObservation);
     if(proof?.runId===report.runId)evidence.operationalCliObservation=proof;
   }
+  if(report.evidence?.routedMetadata){
+    const {readRoutedMetadataEvidence}=require('../../apps/bootstrapper/dist/modules/release/routedMetadataEvidence');
+    const proof=readRoutedMetadataEvidence(report.evidence.routedMetadata);
+    if(proof?.runId===report.runId)evidence.routedMetadata=proof;
+  }
   if(report.evidence?.backupObserverDisconnectVerified===true)evidence.backupObserverDisconnectVerified=true;
   for(const key of ['projectId','pipelineId','failurePipelineId']) if(Number.isInteger(report.evidence?.[key])&&report.evidence[key]>0)evidence[key]=report.evidence[key];
   if(['success','failed','skipped','canceled'].includes(report.evidence?.pipelineStatus))evidence.pipelineStatus=report.evidence.pipelineStatus;

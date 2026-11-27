@@ -442,7 +442,11 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
   const files = {'.docker.env': "# fixture\nexport BOOTSTRAPPER_IMAGE='old'\nexport WIZARD_IMAGE='custom'\nKEEP='yes'\n", '.projects.env/.demo.env': 'project-source-preserved\n'};
   let selected = [id('5'), id('6')], working = {...files}, phase = 'planned', controller = 'not-started', interrupt = false;
   let postBackup = {state: 'available-on-request'};
-  const candidate = {spec: {restore: {base: '/recovered-data/platform'}, publicUpgrade: {metadata, edge}, images: {candidate: {id: id('5')}, wizard: {id: id('6')}, nginx: {id: id('7')}}},
+  const targetSource = 'e'.repeat(40);
+  const wizardBuild = {version: '2.1.0', revision: targetSource, buildId: '42', createdAt: '2026-01-01T00:00:00.000Z'};
+  const candidate = {id: 'f'.repeat(24), spec: {sourceRevision: targetSource, sourceTree: '7'.repeat(40),
+    sourceLayout: 'system-monorepo-v2', wizardSourceTree: '8'.repeat(40), ciIdentity: {projectId: 5, pipelineId: 31, candidateJobId: 42},
+    restore: {base: '/recovered-data/platform'}, publicUpgrade: {metadata, edge}, images: {candidate: {id: id('5')}, wizard: {id: id('6')}, nginx: {id: id('7')}}},
     evidence: {}, stage: async (_name, action) => action(), call: async () => {}, inner: async args => {
       if (args[0] === 'inspect') {
         assert.deepEqual(args, ['inspect', 'system_web_1']);
@@ -499,8 +503,11 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
     revokeCredential: async () => events.push('revoke')};
   const visibleVersions=[];
   const dependencies = {configuration: async () => working, native,
-    routedMetadata: {verifyRoutedBuild:async()=>visibleVersions.push('target'),
-      verifyPredecessorRoutes:async()=>visibleVersions.push('predecessor')},
+    routedMetadata: {verifyRoutedBuild: async () => {
+      visibleVersions.push('target'); return {controllerVersion: '2.1.0', wizard: wizardBuild};
+    }, verifyPredecessorRoutes: async () => {
+      visibleVersions.push('predecessor'); return {indexSha256: '1'.repeat(64)};
+    }},
     storage: {attach: async () => events.push('backup-attached'), detach: async () => events.push('backup-detached')}, baseline: {Image: id('5')},
     verify: async (web, images) => {
       if (web) {
@@ -521,6 +528,10 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
     'recover', 'status', 'recover', 'status', 'restore-original', 'finish', 'revoke']);
   if (guidedEdge) {
     assert.deepEqual(visibleVersions,['predecessor','target','predecessor','predecessor','target']);
+    assert.deepEqual(candidate.evidence.routedMetadata.observations.map(item => item.phase),
+      ['predecessor', 'successor', 'paired-rollback', 'restarted', 'recovered']);
+    assert.equal(candidate.evidence.routedMetadata.observations[0].sourceRevision, metadata.source.revision);
+    assert.equal(candidate.evidence.routedMetadata.observations[1].sourceRevision, targetSource);
     assert.deepEqual(candidate.evidence.prebuiltLayout, native.layoutHandoff);
     for (const proof of ['guidedPlanVerified', 'guidedCredentialRevoked', 'guidedPostBackupVerified',
       'guidedPostBackupFailureSeparated']) assert.equal(candidate.evidence.publicUpgrade[proof], true);
