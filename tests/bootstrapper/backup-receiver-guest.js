@@ -49,13 +49,45 @@ function guestFiles(root) {
   return { file, copy, link, executable };
 }
 
+const moduleName = filename => path.basename(filename).replace(/\.ko(?:\.(?:xz|zst))?$/, '').replaceAll('-', '_');
+
+function moduleDeclarations(output, version) {
+  assert(/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(version), 'Invalid guest kernel version');
+  const roots = ['/lib/modules/', '/usr/lib/modules/'].map(base => base + version + '/kernel/');
+  const rows = output.split(/\r?\n/);
+  if (rows.at(-1) === '') rows.pop();
+  assert(rows.length > 0, 'No guest kernel module declarations');
+  return rows.map(row => {
+    // kmod 30 emits a trailing separator even when a module has no options.
+    const builtin = /^[ \t]*builtin[ \t]+([A-Za-z0-9_-]+)[ \t]*$/.exec(row)?.[1];
+    if (builtin) return { name: builtin.replaceAll('-', '_') };
+    const filename = /^[ \t]*insmod[ \t]+(\/[A-Za-z0-9_./-]+)[ \t]*$/.exec(row)?.[1];
+    const root = filename && roots.find(prefix => filename.startsWith(prefix));
+    assert(root && /^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.ko(?:\.(?:xz|zst))?$/.test(filename.slice(root.length)),
+      'Could not verify the selected guest kernel module');
+    return { name: moduleName(filename), filename };
+  });
+}
+
 function kernelModules(files, version) {
+  assert(/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(version), 'Invalid guest kernel version');
+  const root = fs.realpathSync('/lib/modules/' + version);
+  const builtins = new Set(fs.readFileSync(path.join(root, 'modules.builtin'), 'utf8')
+    .split('\n').filter(Boolean).map(moduleName));
   const guest = new Set();
   for (const module of ['virtio_pci', 'virtio_blk', 'ext4']) {
-    for (const row of native('modprobe', ['--show-depends', '--set-version', version, module]).trim().split('\n')) {
-      if (row.startsWith('builtin ')) continue;
-      const filename = /^insmod (\/\S+)$/.exec(row)?.[1];
-      assert(filename, 'Could not verify the selected guest kernel module');
+    const declared = moduleDeclarations(native('modprobe', ['--show-depends', '--set-version', version, module]), version);
+    assert(declared.some(item => item.name === module), 'Guest kernel module was not declared');
+    for (const { name, filename } of declared) {
+      if (!filename) {
+        assert(builtins.has(name), 'Guest kernel built-in was not declared by the selected kernel');
+        continue;
+      }
+      if (guest.has(filename)) continue;
+      assert(fs.realpathSync(filename).startsWith(root + '/kernel/') && fs.lstatSync(filename).isFile(),
+        'Guest kernel module is not a regular file in the selected kernel');
+      const vermagic = native('modinfo', ['--field', 'vermagic', filename]).trim().split(/[ \t]+/, 1)[0];
+      assert.equal(vermagic, version, 'Guest kernel module release differs from the selected kernel');
       files.copy(filename);
       guest.add(filename);
     }
@@ -181,7 +213,9 @@ function run() {
     native('mkfs.ext4', ['-q', '-m', '0', '-U', 'random', disk]);
     const result = spawnSync('qemu-system-x86_64', [
       '-no-user-config', '-nodefaults', '-no-reboot', '-machine', 'pc',
-      '-accel', 'tcg,thread=multi,tb-size=64', '-smp', '2', '-m', String(ramMiB),
+      '-accel', 'tcg,thread=multi,tb-size=64',
+      // Bookworm's selected ext4 dependencies include the SSE4.2 CRC32C driver.
+      '-cpu', 'Nehalem-v1', '-smp', '2', '-m', String(ramMiB),
       '-display', 'none', '-serial', 'stdio', '-monitor', 'none', '-nic', 'none',
       '-L', process.env.SYSTEM_TEST_GUEST_FIRMWARE || '/usr/share/qemu',
       '-bios', process.env.SYSTEM_TEST_GUEST_BIOS || '/usr/share/seabios/bios-256k.bin',
@@ -201,4 +235,5 @@ function run() {
   }
 }
 
-run();
+if (require.main === module) run();
+module.exports = { moduleDeclarations, kernelModules };
