@@ -135,7 +135,16 @@ test('trusted builds keep original inputs and flags, reuse owned job cache, and 
   const archive = path.join(f.root, 'context.tar');
   const signal = new AbortController().signal;
   const upstream = ['--config', auth, 'build', '--provenance=false', '--sbom=false', '-t', 'example:ci', '-'];
-  await f.build({ inputFile: archive, signal }, upstream);
+  const output = () => undefined;
+  await f.build({ inputFile: archive, signal, inherit: true, inheritGroup: true, output }, upstream);
+  for (const call of f.calls.slice(0, -1)) {
+    assert.equal(call.options.inputFile, undefined);
+    assert.equal(call.options.output, undefined);
+    assert.equal(call.options.inherit, undefined);
+    assert.equal(call.options.inheritGroup, true);
+  }
+  assert.equal(f.calls.at(-1).options.inherit, true);
+  assert.equal(f.calls.at(-1).options.output, output);
   const jobId = '54';
   await Promise.all([
     f.build({ inputFile: archive }),

@@ -21,10 +21,10 @@ export type BuildDocker = (args: string[], overrides?: Partial<ChildOptions>) =>
 
 export function buildDocker(
   process: LifecycleProcess,
-  options: Pick<ChildOptions, 'cwd' | 'env' | 'signal' | 'inheritGroup'>,
+  { cwd, env, signal, inheritGroup }: Pick<ChildOptions, 'cwd' | 'env' | 'signal' | 'inheritGroup'>,
 ): BuildDocker {
   return (args, overrides = {}) =>
-    process.run('docker', args, { ...options, timeout: 45000, ...overrides });
+    process.run('docker', args, { cwd, env, signal, inheritGroup, timeout: 45000, ...overrides });
 }
 
 export function positiveId(value: string | undefined): value is string {
