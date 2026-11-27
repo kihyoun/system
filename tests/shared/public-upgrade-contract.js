@@ -482,7 +482,10 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
     restoreOriginal: async () => { events.push('restore-original'); working = {...files}; },
     finish: async () => { events.push('finish'); selected = [id('5'), id('6')]; },
     revokeCredential: async () => events.push('revoke')};
+  const visibleVersions=[];
   const dependencies = {configuration: async () => working, native,
+    routedMetadata: {verifyRoutedBuild:async()=>visibleVersions.push('target'),
+      verifyPredecessorRoutes:async()=>visibleVersions.push('predecessor')},
     storage: {attach: async () => events.push('backup-attached'), detach: async () => events.push('backup-detached')}, baseline: {Image: id('5')},
     verify: async (web, images) => {
       if (web) {
@@ -502,6 +505,7 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
   ] : ['backup-attached', 'initialize', 'plan', 'apply', 'apply', 'status', 'backup-detached', 'old-images-removed',
     'recover', 'status', 'recover', 'status', 'restore-original', 'finish', 'revoke']);
   if (guidedEdge) {
+    assert.deepEqual(visibleVersions,['predecessor','target','predecessor','predecessor','target']);
     for (const proof of ['guidedPlanVerified', 'guidedCredentialRevoked', 'guidedPostBackupVerified',
       'guidedPostBackupFailureSeparated']) assert.equal(candidate.evidence.publicUpgrade[proof], true);
   }

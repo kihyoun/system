@@ -7,6 +7,35 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { test } = require('node:test');
+const { createHash } = require('node:crypto');
+const { verifyRoutedBuild, verifyPredecessorRoutes } = require('../e2e/routed-build-metadata');
+
+test('routed upgrade metadata binds both TLS names, independent versions and historical index bytes', async () => {
+  const wizard = {version:'2.1.0', revision:'a'.repeat(40), createdAt:'2026-11-01T00:00:00.000Z', buildId:'123'};
+  const current = {'/controller-runtime.json': JSON.stringify({version:'2.1.1'}), '/wizard-build.json': JSON.stringify(wizard)};
+  const index = '<!doctype html><html lang="en">Previous Wizard</html>';
+  let responses = current;
+  const candidate = {
+    url:'https://sync.candidate.test', spec:{buildMetadata:{controller:{version:'2.1.1'},wizard}},
+    request:async (url, options) => {
+      const parsed = new URL(url);
+      assert.equal(parsed.origin, 'https://wizard.candidate.test');
+      assert.deepEqual(options.headers, {Host:'wizard.candidate.test'});
+      return {status:200, body:responses[parsed.pathname]};
+    },
+    inner:async args => {
+      assert.deepEqual(args,['exec','system_wizard_1','sha256sum','/usr/share/nginx/html/index.html']);
+      return createHash('sha256').update(index).digest('hex') + '  ' + args.at(-1);
+    },
+  };
+  await verifyRoutedBuild(candidate);
+  responses = {...current, '/controller-runtime.json': JSON.stringify({version:wizard.version})};
+  await assert.rejects(verifyRoutedBuild(candidate), /routed-controller-version-mismatch/);
+  responses = {'/controller-runtime.json':index, '/wizard-build.json':index};
+  await verifyPredecessorRoutes(candidate);
+  responses['/wizard-build.json'] = current['/wizard-build.json'];
+  await assert.rejects(verifyPredecessorRoutes(candidate), /historical-wizard-route-mismatch/);
+});
 const {
   candidateBuildMetadata, candidateBuildLabels, installWizardBuildInput,
 } = require('../../apps/bootstrapper/dist/common/runtime/buildMetadata');

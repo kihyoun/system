@@ -5,6 +5,12 @@ const publicUpgrade = require('../e2e/public-upgrade-diagnostics.json');
 const guidedOperations = ['guided-credential-ready', 'guided-plan', 'guided-apply', 'guided-status',
   'guided-backup', 'guided-recover-paired', 'guided-recover-credential'];
 const REASONS = new Set([
+  'candidate-build-metadata-required',
+  'routed-controller-version-mismatch',
+  'routed-wizard-build-metadata-unavailable',
+  'wizard-build-output-mismatch',
+  'historical-wizard-index-required',
+  'historical-wizard-route-mismatch',
   ...guidedOperations.map(operation => 'public-upgrade-native-' + operation + '-failed'),
   'public-upgrade-fixture-credential-unverified',
   'public-upgrade-guided-credential-bootstrap-unverified',

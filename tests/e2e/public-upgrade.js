@@ -618,6 +618,7 @@ async function run(candidate, expected, dependencies = {}) {
       const baseline = dependencies.baseline || JSON.parse(await candidate.inner(['inspect', 'system_bootstrapper_1']))[0];
       const oldController = fixture.metadata.images.controller.imageId, oldWizard = fixture.metadata.images.wizard.imageId;
       const targetController = candidate.spec.images.candidate.id, targetWizard = candidate.spec.images.wizard.id;
+      const routed = dependencies.routedMetadata || require('./routed-build-metadata');
       await storage.attach(candidate);
       if(native.preparedMigration) await native.selectMigratedPublic(expected);
       else await native.initialize(baseline, expected);
@@ -630,6 +631,10 @@ async function run(candidate, expected, dependencies = {}) {
         required(preserved(await read(candidate)) === before, 'public-upgrade-configuration-changed');
         const actual = dependencies.imageIds ? await dependencies.imageIds() : JSON.parse(await candidate.inner(['inspect', 'system_bootstrapper_1', 'system_wizard_1'])).map(row => row.Image);
         required(actual[0] === controller && actual[1] === wizard, 'public-upgrade-selected-images-differ');
+        if (guided) {
+          if (wizard === oldWizard) await routed.verifyPredecessorRoutes(candidate);
+          else await routed.verifyRoutedBuild(candidate);
+        }
       };
       await check(oldController, oldWizard);
       const operate = guided ? native.guided.bind(native) : native.cli.bind(native);
@@ -689,6 +694,7 @@ async function run(candidate, expected, dependencies = {}) {
         // Start the normal controller after detaching the backup filesystem.
         await native.finish(files, baseline);
         await verify();
+        if (guided) await routed.verifyRoutedBuild(candidate);
         required(JSON.stringify(await read(candidate)) === JSON.stringify(files), 'public-upgrade-original-configuration-not-restored');
       }
       evidence = {fromVersion: fixture.edge.from, toVersion: fixture.edge.to,

@@ -2,7 +2,7 @@
 const fs=require('fs');
 const path=require('path');
 const {Candidate,recover}=require('../shared/disposable-candidate');
-const {verifyWizardBuildOutput}=require('../../apps/bootstrapper/dist/common/runtime/buildMetadata');
+const {verifyRoutedBuild}=require('./routed-build-metadata');
 
 function cleanupAll(directory,dependencies={}) {
   const io=dependencies.fs||fs,restore=dependencies.recover||recover;
@@ -37,16 +37,7 @@ async function scenario(candidate,reportDirectory,ownership={},dependencies={}) 
   if(spec.guidedPreviewAcceptance===true&&
     (spec.fullAcceptance!==true||spec.recoveryAcceptance!==true||spec.acmeRenewalAcceptance!==true))throw Error('guided-preview-requires-complete-owned-platform');
   await candidate.start();await candidate.smoke();
-  if(spec.buildMetadata)await candidate.stage('routed-build-metadata',async()=>{
-    const get=route=>candidate.request(candidate.url+route,{headers:{Host:'wizard.candidate.test'}});
-    const controller=await get('/controller-runtime.json');
-    const version=controller.status===200&&JSON.parse(controller.body);
-    if(!version||Object.keys(version).length!==1||version.version!==spec.buildMetadata.controller.version)
-      throw Error('routed-controller-version-mismatch');
-    const wizard=await get('/wizard-build.json');
-    if(wizard.status!==200)throw Error('routed-wizard-build-metadata-unavailable');
-    verifyWizardBuildOutput(JSON.parse(wizard.body),spec.buildMetadata.wizard);
-  });
+  if(spec.buildMetadata)await candidate.stage('routed-build-metadata',()=>verifyRoutedBuild(candidate));
   if(spec.fullAcceptance===true)await candidate.platform();
   if(spec.guidedPreviewAcceptance===true){
     const LocalAcme=dependencies.LocalAcme||require('./local-acme').LocalAcme;
