@@ -194,11 +194,15 @@ export class GithubPublicationService {
       const [repository, digest] = metadata.images[role].reference
         .replace(/^docker\.io\//, '')
         .split('@');
-      const found = await this.ports.images.manifest(repository, digest, request);
-      requireValue(
-        found?.digest === digest && found.configDigest === metadata.images[role].configDigest,
-        'Accepted public images must remain anonymously available.',
-      );
+      const selectors =
+        released.sourceLayout === 'system-monorepo-v2' ? [digest, ci.tag] : [digest];
+      for (const selector of selectors) {
+        const found = await this.ports.images.manifest(repository, selector, request);
+        requireValue(
+          found?.digest === digest && found.configDigest === metadata.images[role].configDigest,
+          'Accepted public image references must resolve to their verified digest.',
+        );
+      }
     }
     const bytes = Buffer.from(JSON.stringify(metadata, null, 2) + '\n'),
       name = 'system-release-' + ci.tag + '.json';

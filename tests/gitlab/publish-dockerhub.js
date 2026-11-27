@@ -46,6 +46,8 @@ async function main() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dockerhub-publication-test-'));
   const artifacts = path.join(root, 'test-results/successor');
   fs.mkdirSync(artifacts, {recursive: true});
+  const versionFile = path.join(root, 'VERSION');
+  fs.writeFileSync(versionFile, '1.2.3\n');
   const writeRelease = value => fs.writeFileSync(path.join(artifacts, 'release.json'), JSON.stringify(value));
   fs.writeFileSync(path.join(artifacts, 'candidate-results.json'), JSON.stringify(proof));
   writeRelease(released);
@@ -59,7 +61,7 @@ async function main() {
   const published = new Map(), calls = [];
   let activeRelease = released;
   let privateAuth, pushFails = false, wrongWizard = false, wrongPlatform = false, conflictOnRecheck = false;
-  let failWizardPushOnce = false, wrongAnonymousDigest = false;
+  let failWizardPushOnce = false, wrongAnonymousDigest = false, disconnectAfterCommit = false;
   const inspectManifest = async (repo, selector) => {
     if (conflictOnRecheck && selector.startsWith('sha-') && calls.some(call => call[1] === 'login'))
       return {digest: id('9'), configDigest: id('9')};
@@ -73,6 +75,7 @@ async function main() {
       if (args.join(' ') === 'rev-parse HEAD') return sha;
       if (args.join(' ') === 'rev-parse HEAD^{tree}') return tree;
       if (args[0] === 'ls-tree') return '160000 commit ' + wizard + '\twizard';
+      if (args.join(' ') === 'cat-file blob ' + sha + ':VERSION') return '1.2.3';
       return '';
     }
     if (args[0] === 'login') {
@@ -83,7 +86,7 @@ async function main() {
     }
     if (args[0] === 'push') {
       if (pushFails) throw Error('fixture-push-failure');
-      const isWizard = args[1].startsWith(env.DOCKERHUB_WIZARD_REPOSITORY + ':');
+      const isWizard = args[1].split(':')[0].endsWith('/wizard');
       if (isWizard && failWizardPushOnce) {
         failWizardPushOnce = false;
         throw Error('fixture-wizard-push-failure');
@@ -92,6 +95,10 @@ async function main() {
         configDigest: isWizard ? id('3') : id('1')};
       published.set(args[1], value);
       published.set(args[1].split(':')[0] + ':' + value.digest, value);
+      if (disconnectAfterCommit && args[1].endsWith(':v1.2.3')) {
+        disconnectAfterCommit = false;
+        throw Error('response-lost-after-commit');
+      }
     }
     if (args[0] === 'image' && args[1] === 'inspect') {
       const isWizard = args[2].includes('wizard');
@@ -103,6 +110,13 @@ async function main() {
     return '';
   };
   try {
+    for (const [text, error] of [['01.2.3\n', /canonical/], ['1.2.4\n', /accepted release source/]]) {
+      fs.writeFileSync(versionFile, text);
+      await assert.rejects(publish(env, root, execute, inspectManifest), error);
+    }
+    fs.writeFileSync(versionFile, '1.2.3\n');
+    await assert.rejects(publish({...env, CI_COMMIT_TAG: 'v1.3.0'}, root, execute, inspectManifest), /differs/);
+    assert(!calls.some(call => call[0] === 'docker'));
     wrongWizard = true;
     await assert.rejects(publish(env, root, execute, inspectManifest), /identity/);
     assert(!calls.some(call => call.some(argument => argument === 'docker.io')), 'Hub login waits until both runtime identities pass');
@@ -111,6 +125,7 @@ async function main() {
     await assert.rejects(publish(env, root, execute, inspectManifest), /platform/);
     wrongPlatform = false;
     calls.length = 0;
+    disconnectAfterCommit = true;
     const receipt = await publish(env, root, execute, inspectManifest);
     assert.equal(receipt.controller.reference, env.DOCKERHUB_REPOSITORY + '@' + id('7'));
     assert.equal(receipt.wizard.reference, env.DOCKERHUB_WIZARD_REPOSITORY + '@' + id('8'));
@@ -118,7 +133,12 @@ async function main() {
     assert.equal(receipt.controller.imageId, id('1'), 'classic Docker IDs may identify image config');
     assert.equal(receipt.controller.configDigest, id('1'));
     assert.notEqual(receipt.controller.reference.split('@')[1], receipt.controller.imageId);
-    assert.deepEqual(receipt.tags, ['sha-' + sha + '-job-20']);
+    assert.deepEqual(receipt.tags, ['sha-' + sha + '-job-20', 'v1.2.3']);
+    assert.equal(receipt.versionTag, null, 'default branch remains distinguishable from a protected tag pipeline');
+    for (const role of ['controller', 'wizard']) {
+      const reference = receipt[role].reference.split('@');
+      assert.equal(published.get(reference[0] + ':v1.2.3').digest, reference[1]);
+    }
     assert(!fs.existsSync(privateAuth), 'private authentication is removed after success');
     assert(!calls.some(call => call.includes('build')), 'neither accepted image is rebuilt');
     assert(!calls.flat().includes(env.DOCKERHUB_TOKEN), 'token never occurs in process arguments');
@@ -137,16 +157,20 @@ async function main() {
       candidateEvidenceSha256: hash(JSON.stringify(tagProof))};
     fs.writeFileSync(path.join(artifacts, 'candidate-results.json'), JSON.stringify(tagProof));
     writeRelease(activeRelease);
-    const tagReceipt = await publish({...env, CI_PIPELINE_ID: '11', CI_COMMIT_TAG: 'v1.2.3', CI_COMMIT_BRANCH: undefined}, root, execute, inspectManifest);
+    const tagEnv = {...env, CI_PIPELINE_ID: '11', CI_COMMIT_TAG: 'v1.2.3', CI_COMMIT_BRANCH: undefined};
+    await assert.rejects(publish(tagEnv, root, execute, inspectManifest), /existing Docker Hub/);
+    // A fresh repository pair still supports the original protected tag workflow.
+    const tagReceipt = await publish({...tagEnv, DOCKERHUB_REPOSITORY: 'other/system', DOCKERHUB_WIZARD_REPOSITORY: 'other/wizard'}, root, execute, inspectManifest);
     assert(calls.some(call => call.join(' ') === 'git merge-base --is-ancestor HEAD FETCH_HEAD'));
     assert.deepEqual(tagReceipt.tags, ['sha-' + sha + '-job-21', 'v1.2.3']);
-    assert.equal(published.get(env.DOCKERHUB_REPOSITORY + ':v1.2.3').digest, id('b'));
+    assert.equal(published.get('other/system:v1.2.3').digest, id('b'));
+    assert.equal(published.get(env.DOCKERHUB_REPOSITORY + ':v1.2.3').digest, id('7'));
     assert.equal(published.get(env.DOCKERHUB_REPOSITORY + ':sha-' + sha + '-job-20').digest, id('7'),
       'the original default-branch attempt remains unchanged');
     activeRelease = released;
     writeRelease(released);
     fs.writeFileSync(path.join(artifacts, 'candidate-results.json'), JSON.stringify(proof));
-    await assert.rejects(publish({...env, CI_COMMIT_TAG: 'v1.2.3', CI_COMMIT_BRANCH: undefined}, root, execute, inspectManifest),
+    await assert.rejects(publish({...env, DOCKERHUB_REPOSITORY: 'other/system', DOCKERHUB_WIZARD_REPOSITORY: 'other/wizard', CI_COMMIT_TAG: 'v1.2.3', CI_COMMIT_BRANCH: undefined}, root, execute, inspectManifest),
       /existing Docker Hub/, 'a released version cannot be retargeted to another accepted attempt');
 
     // Docker's containerd store can identify images by their manifest digest.
@@ -174,7 +198,7 @@ async function main() {
     assert.equal(modernReceipt.wizard.configDigest, id('3'));
     assert.notEqual(modernReceipt.controller.imageId, modernReceipt.controller.configDigest);
     assert.deepEqual(calls.filter(call => call[1] === 'push').map(call => call[2]),
-      [env.DOCKERHUB_WIZARD_REPOSITORY + ':sha-' + sha + '-job-20'],
+      [env.DOCKERHUB_WIZARD_REPOSITORY + ':sha-' + sha + '-job-20', env.DOCKERHUB_WIZARD_REPOSITORY + ':v1.2.3'],
       'retry reuses the already published controller and finishes the missing Wizard');
     calls.length = 0;
     await publish(env, root, execute, inspectManifest);

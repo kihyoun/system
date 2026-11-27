@@ -327,6 +327,16 @@ for (const sourceLayout of [undefined, 'system-monorepo-v1', 'system-monorepo-v2
     assert.equal(fixture.calls.length, 0, 'historical releases cannot publish a new incompatible installer');
     return;
   }
+  if (nested) {
+    for (const role of ['wizard', 'system']) {
+      const unavailableTag = '/example/' + role + '/manifests/v1.0.0';
+      const wrongTag = (url, options) => new URL(url).pathname.endsWith(unavailableTag)
+        ? new Response(null, {status: 404})
+        : request(url, options);
+      await assert.rejects(publish(env, root, wrongTag), /verified digest/);
+      assert(!fixture.calls.some(row => row.options.method), 'an absent semantic tag stops public release writes');
+    }
+  }
   const result = await publish(env, root, request);
   assert.equal(result.tag, 'v1.0.0');
   const published = JSON.parse(fs.readFileSync(path.join(root, 'test-results/public-release/system-release-v1.0.0.json')));

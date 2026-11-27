@@ -1,6 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { productVersion } from '../../common/runtime/productVersion';
+import { boundedReleaseInput } from './githubTransport';
 import { createEvidence, parseProof } from './evidence';
 import { readSuccessorRelease } from './manifest';
 import {
@@ -204,15 +206,24 @@ export function createDockerHubPublisher(evidence: ReturnType<typeof createEvide
   ): Promise<PublicRelease> {
     const ci = context(env),
       { released } = readEvidence(root, ci, env);
-    // Candidate job labels are part of each tested image's config identity.
-    // Rebuilding the same source in a retry/tag pipeline is a distinct release
-    // attempt, so its immutable discovery tag must include that candidate job.
-    ci.tags = [
-      'sha-' + ci.sourceRevision + '-job-' + released.candidateJobId,
-      ...(ci.versionTag ? [ci.versionTag] : []),
-    ];
-    const git = (...args: string[]) => execute('git', args, { cwd: root });
+    const git = (...args: string[]) =>
+      execute('git', args, { cwd: root, env: { ...env, GIT_NO_REPLACE_OBJECTS: '1' } });
     verifyCheckout(released, root, execute);
+    const version = productVersion(boundedReleaseInput(path.join(root, 'VERSION')).toString());
+
+    if (git('cat-file', 'blob', ci.sourceRevision + ':VERSION') !== version) {
+      throw Error('Checkout VERSION differs from the accepted release source.');
+    }
+
+    const releaseTag = 'v' + version;
+
+    if (ci.versionTag && ci.versionTag !== releaseTag) {
+      throw Error('Protected Git tag differs from the accepted product VERSION.');
+    }
+
+    // versionTag records the pipeline trigger for historical receipt readers.
+    // Both references point to the very same accepted per-job image.
+    ci.tags = ['sha-' + ci.sourceRevision + '-job-' + released.candidateJobId, releaseTag];
 
     if (env.CI_COMMIT_TAG) {
       git('fetch', '--no-tags', 'origin', env.CI_DEFAULT_BRANCH!);
@@ -336,7 +347,17 @@ export function createDockerHubPublisher(evidence: ReturnType<typeof createEvide
             aliases.push([target, role.imageId]);
           }
 
-          docker('push', target);
+          try {
+            docker('push', target);
+          } catch (error) {
+            // A disconnected push may already have committed the manifest. A
+            // failed lookup leaves the original error and a retryable attempt.
+            const observed = await inspectManifest(role.repository, tag).catch(() => null);
+
+            if (observed?.digest !== role.digest) {
+              throw error;
+            }
+          }
         }
         for (const selector of [...ci.tags!, role.digest!]) {
           const current = await inspectManifest(role.repository, selector);

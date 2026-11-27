@@ -66,10 +66,9 @@ Wizard submodule contents; they are not a complete recursive checkout. Retained
 Wizard release refs make the pinned gitlink publicly retrievable without changing
 the Wizard default branch.
 
-For 2.0.0 and later shared-source releases, check out the exact recorded System
-revision. Wizard is an ordinary directory in that commit: compare
-`git rev-parse HEAD:wizard` with the recorded Wizard tree. No separate Wizard clone, source
-publication or submodule initialization is needed for this layout.
+For shared-source releases, check out the exact recorded System revision. Compare
+the reported `wizardSourceTree` with `git rev-parse HEAD:wizard` for
+`system-monorepo-v1` or `git rev-parse HEAD:apps/wizard` for `system-monorepo-v2`.
 
 Install a fresh host using [Quickstart](QUICKSTART.md), which prepares its runtime.
 For the explicit path, complete [host runtime preparation](../Prepare-Host.md#prepare-the-host-operations-runtime)
@@ -81,6 +80,22 @@ alone do not preserve image payloads: retain verified image archives or make sur
 public/private registries remain recoverable for the required recovery period.
 
 ## Trusted publication and retry behavior
+
+The protected default-branch pipeline reads `VERSION` from the accepted commit.
+It publishes both tested images under `vMAJOR.MINOR.PATCH` and the existing
+`sha-<commit>-job-<candidate-job>` tag. For example, a release with `VERSION`
+equal to `2.1.0` uses `systembootstrapper/system:v2.1.0` and
+`systembootstrapper/wizard:v2.1.0` in the official repositories. Installation,
+upgrade and recovery use the manifest digests in the accepted release metadata.
+Existing public releases retain their original tags.
+
+The two repositories are checked for conflicting tags before the first push.
+A retry finishes missing tags after verifying any tags already present. A new
+candidate with a different digest needs a new reviewed version. GitLab serializes
+the project's publishers. On both destination repositories, protect semantic
+and candidate tags against writers outside this project with the immutable-tag
+pattern `^(v[0-9]+\.[0-9]+\.[0-9]+|sha-[a-f0-9]{40}-job-[0-9]+)$`.
+See [Docker Hub tag mutability settings](https://docs.docker.com/docker-hub/repos/manage/hub-images/immutable-tags/).
 
 The required component, browser, candidate image and disposable platform checks,
 reviewed merge, post-merge checks, public image copy and source mirror remain in

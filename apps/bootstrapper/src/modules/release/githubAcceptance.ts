@@ -1,5 +1,6 @@
 import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import * as path from 'node:path';
+import { productVersion } from '../../common/runtime/productVersion';
 import type { HubContext } from './dockerhubPublication';
 import type { Environment } from './types';
 import {
@@ -37,11 +38,10 @@ export function githubContext(
     'Protected native default-branch accepted release required.',
   );
   const ci = hubContext(env),
-    version = boundedReleaseInput(path.join(root, 'VERSION')).toString().trim();
+    version = productVersion(boundedReleaseInput(path.join(root, 'VERSION')).toString());
   const repository = env.GITHUB_RELEASE_REPOSITORY;
   requirePublication(
-    /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/.test(version) &&
-      typeof repository === 'string' &&
+    typeof repository === 'string' &&
       /^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(repository) &&
       !repository.split('/').some((part) => ['.', '..'].includes(part)),
     'Reviewed product version and GitHub repository required.',

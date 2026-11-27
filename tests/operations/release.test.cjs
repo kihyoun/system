@@ -61,12 +61,14 @@ test('unsafe CI integer identities and unknown evidence fail before publication'
 });
 test('Docker Hub monorepo publication preserves source tree and verifies both labels before public login',async t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'release-hub-module-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ fs.writeFileSync(path.join(root,'VERSION'),'2.1.0\n');
  const hubEnv={...env,CI_PIPELINE_SOURCE:'push',CI_COMMIT_REF_PROTECTED:'true',CI_DEFAULT_BRANCH:'main',CI_COMMIT_BRANCH:'main',DOCKERHUB_PUBLISH_ENABLED:'true',DOCKERHUB_REPOSITORY:'fixture/system',DOCKERHUB_WIZARD_REPOSITORY:'fixture/wizard',DOCKERHUB_USER:'fixture',DOCKERHUB_TOKEN:'fixture-token'};
  const bytes=Buffer.from(JSON.stringify(sharedProof())),dir=path.join(root,'test-results/successor');fs.mkdirSync(dir,{recursive:true});
  const released={format:'system-successor-release-v1',...monorepo,projectId:4,pipelineId:10,candidateJobId:20,imageId:id('1'),wizardImageId:id('2'),registryReference:env.CI_REGISTRY_IMAGE+'/successor@'+id('7'),wizardRegistryReference:env.CI_REGISTRY_IMAGE+'/successor-wizard@'+id('8'),candidateEvidencePath:'test-results/successor/candidate-results.json',candidateEvidenceSha256:api.sha256(bytes)};
  fs.writeFileSync(path.join(dir,'candidate-results.json'),bytes);fs.writeFileSync(path.join(dir,'release.json'),JSON.stringify(released));
  const logins=[],auth=[];let wizardRevision=revision;
  const execute=(binary,args,options={})=>{
+  if(binary==='git'&&args.join(' ')==='cat-file blob '+revision+':VERSION')return '2.1.0';
   if(binary==='git')return args[0]==='ls-tree'?'040000 tree '+wizardTree+'\twizard':args[1]==='HEAD'?revision:sourceTree;
   if(args[0]==='login'){logins.push(args.at(-1));auth.push(options.env.DOCKER_CONFIG);return '';}
   if(args[0]==='image'&&args[1]==='inspect'){
