@@ -140,6 +140,67 @@ stdin을 통해 일회용 데몬/후보에만 기록합니다.
 설정은 공개 예시에서 서명 뒤의 명명된 할당만 바꾸어 생성합니다.
 Cube가 유효하지 않으면 안전하게 중단합니다. 비공개 호스트 설정은 읽지 않습니다.
 
+## 네이티브 정리 및 리소스 증가 제한
+
+`test:platform-candidate`는 플랫폼 서비스가 시작되기 전에 원래 데몬에
+`cleanup-native-controlled-growth` 단계를 추가합니다. 이 단계는 실제 정리 CLI의
+모의 실행에서 리소스 목록을 검증한 뒤, 같은 서비스와 Docker 백엔드로 빌드 및
+정리 주기를 세 번 실행합니다. 각 주기에서는 네트워크 접근을 끈 상태로 작은
+`FROM scratch` 이미지를 빌드하고, 격리된 컨테이너와 네트워크, 데이터가 담긴
+볼륨 및 러너 캐시를 만듭니다. 이 리소스가 삭제되었는지 확인하고 데몬의 목록을
+기준 목록과 비교합니다. 실행 중인 BuildKit 워커를 포함한 활성 작업 리소스와
+다른 소유자의 리소스, 비슷한 이름이나 특성을 가진 리소스, 보호된 운영 및
+복구 픽스처는 매번 보존됩니다. 독립된 대기 프로세스가 잠금 보유 상태를
+확인한 뒤, 데몬 잠금을 보유한 별도 프로세스를 강제 종료합니다.
+대기 프로세스가 새 잠금을 인수하고 해제한 뒤 잠금이 사라졌는지 확인해야
+합니다. 세 번의 정리에는 사전 정리를 사용합니다. 별도의 후속 정리에서는
+현재 작업임이 입증된 작업이 자신이 소유한 일회용 컨테이너를 삭제할 수
+있는지 확인합니다.
+
+검증 기록은 작업 상태와 러너 정리 가능 여부의 근거로
+`isolated-job-state-fixture`를 기록합니다. CI 작업 토큰은 실제 CI 정리
+진입점에서 검증합니다. 후보는 정리 후 실제 용량을 측정하고, 주기마다
+Docker 볼륨 파일 시스템의 여유 바이트가 얼마나 늘거나 줄었는지 기록합니다.
+같은 파일 시스템의 다른 작업이 이 순변화에 영향을 줄 수 있습니다. Docker
+객체 삭제 여부와 목록의 증가 제한 여부는 공용 용량 점검용 볼륨을 설정한
+직후의 목록을 기준으로 별도로 확인합니다.
+
+독립 실행에는 전체 후보 검사와 동일한 리소스 사용 권한을 확보하세요.
+[커밋된 후보 컨텍스트](../README.md#full-system-and-platform-gates)로 Controller를
+빌드하고 `docker image save`로 이미지를 내보내세요. 정확한 OCI 디스크립터가
+인계 중에 보존되도록 준비 데몬에는 containerd 기반 Docker 이미지 저장소를
+사용하세요. 다음 명령은 고정된 Node 및 BuildKit 이미지를 기존 비공개
+디렉터리에 배치하고 `cleanupImages` 항목 두 개를 출력합니다.
+
+```sh
+node -e 'console.log(JSON.stringify(require("./tests/e2e/cleanup-native").prepare(process.argv[1])))' /absolute/private/images
+```
+
+해당 항목과 정확한 Controller 이미지 ID를 비공개 JSON 명세에 넣으세요.
+
+```json
+{
+  "daemonImage": "docker:29.9.2-dind@sha256:9e79b879b177fbd72c34376a3dd3d91747da5db49e1f560f76aea59561471977",
+  "images": { "candidate": { "id": "sha256:<controller-id>", "archive": "/absolute/private/images/controller.tar" } },
+  "cleanupImages": {
+    "node": { "id": "sha256:<node-id>", "archive": "/absolute/private/images/cleanup-node.tar" },
+    "buildkit": { "id": "sha256:<buildkit-id>", "archive": "/absolute/private/images/cleanup-buildkit.tar" }
+  }
+}
+```
+
+```sh
+SYSTEM_DISPOSABLE_CANDIDATE=I_ACCEPT_PRIVILEGED_DISPOSABLE_EXECUTION \
+  node tests/e2e/candidate.js cleanup-native /absolute/private/spec.json
+```
+
+이 모드는 자체 데몬과 내부 네트워크를 만들고 작업 저널에 기록한 뒤
+제거합니다. 픽스처를 실행하기 전에 데몬 내부에서 고정된 참조를 검증하고,
+Controller와 픽스처 이미지 두 개만 로드합니다. 픽스처에는 비공개 소켓만
+제공합니다. 고정된 OCI 디스크립터를 보존할 수 없는 이전 형식의 Docker
+아카이브는 테스트 인계 단계에서 실패합니다. 결과는 다른 후보 테스트와 같은
+JSON 및 JUnit 검증 기록에 표시됩니다.
+
 ## 증거 및 정리
 
 초기 스모크 검증에는 라우팅된 Wizard HTML 응답, 실제 Sync 로그인 및
