@@ -92,6 +92,19 @@ async function control(expected) {
   assert.equal(fs.readlinkSync('/proc/' + pid + '/exe'), expected + '/node');
 }
 
+function hasNativeWhitelist() {
+  return f2b('get', 'system-ssh', 'ignoreip').split(/[\s,]+/)
+    .some(entry => entry === peer || entry === peer + '/32');
+}
+
+async function reconcileJails(label) {
+  await until(() => {
+    if (!f2b('status').includes('system-gitlab-ssh')) return false;
+    systemctl('start', base + '-refresh.service');
+    return hasNativeWhitelist();
+  }, label);
+}
+
 function checkLayers(generation, proof) {
   const status = fw(generation, 'status');
   assert.equal(status.support.ufw, 'active');
@@ -102,7 +115,7 @@ function checkLayers(generation, proof) {
   assert.match(rules, /comment 'system-bootstrapper-firewall'/);
   assert.match(run('iptables', ['-S', 'ufw-user-input']), /--dport 22/);
   assert.match(run('ip6tables', ['-S', 'ufw6-user-input']), /--dport 443/);
-  assert(f2b('get', 'system-ssh', 'ignoreip').split(/[\s,]+/).some(entry => entry === peer || entry === peer + '/32'));
+  assert(hasNativeWhitelist());
   for (const ban of fw(generation, 'banned')) {
     if (proof.bans[ban.address]) assert.equal(ban.expiresAt, proof.bans[ban.address]);
   }
@@ -151,8 +164,7 @@ async function firstBoot() {
   const proof = { bans, whitelist, bootId: fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() };
   checkLayers(previous, proof);
   systemctl('restart', base + '-fail2ban.service');
-  await until(() => /system-gitlab-ssh/.test(f2b('status')), 'Fail2Ban restart');
-  systemctl('start', base + '-refresh.service');
+  await reconcileJails('Fail2Ban restart and policy reconciliation');
   checkLayers(previous, proof);
 
   const unit = successor + '/infrastructure/firewall/' + base + '-control.service';
@@ -173,8 +185,7 @@ async function firstBoot() {
   assert(property(base + '.service', 'ExecStop').includes(successor + '/node'));
   systemctl('restart', base + '.service');
   systemctl('start', base + '-control.socket', base + '-fail2ban.service');
-  await until(() => /system-gitlab-ssh/.test(f2b('status')), 'successor Fail2Ban restart');
-  systemctl('start', base + '-refresh.service');
+  await reconcileJails('successor Fail2Ban restart and policy reconciliation');
   await health(successor);
   await control(successor);
   checkLayers(successor, proof);
@@ -192,13 +203,12 @@ async function secondBoot() {
     assert.equal(property(unit, 'ActiveState'), 'active', unit);
     assert.equal(systemctl('is-enabled', unit), 'enabled', unit);
   }
-  await until(() => /system-gitlab-ssh/.test(f2b('status')), 'Fail2Ban restored at boot');
   assert.deepEqual(interfaces(), ['lo', 'fwedge0']);
-  systemctl('start', base + '-refresh.service');
+  await reconcileJails('Fail2Ban and policy restored at boot');
   checkLayers(successor, proof);
   await health(successor);
   await control(successor);
-  console.log(JSON.stringify({ format: 'system-firewall-host-reboot-v1', freshSshGuard: true,
+  console.log('\n' + JSON.stringify({ format: 'system-firewall-host-reboot-v1', freshSshGuard: true,
     nativeUfw: true, nativeFail2Ban: true, successorRuntime: true, rejectedRuntimeRolledBack: true,
     restarted: true, rebooted: true, originalBanExpiry: true, whitelistPreserved: true,
     permittedHealth: true }));
