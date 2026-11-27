@@ -2,7 +2,16 @@
 // Only committed, source-owned diagnostic codes may reach receipts. A regex
 // alone would also admit a credential shaped like a hyphenated error string.
 const publicUpgrade = require('../e2e/public-upgrade-diagnostics.json');
+const guidedOperations = ['guided-credential-ready', 'guided-plan', 'guided-apply', 'guided-status',
+  'guided-backup', 'guided-recover-paired', 'guided-recover-credential'];
 const REASONS = new Set([
+  ...guidedOperations.map(operation => 'public-upgrade-native-' + operation + '-failed'),
+  'public-upgrade-guided-credential-bootstrap-unverified',
+  'public-upgrade-guided-credential-revocation-unverified',
+  'public-upgrade-guided-backup-offer-missing',
+  'public-upgrade-guided-backup-refusal-changed-upgrade',
+  'public-upgrade-guided-backup-unverified',
+  'public-upgrade-guided-backup-status-not-durable',
   ...Object.values(require('../e2e/cleanup-native').failureCodes),
   'cleanup-native-private-owner-required',
   'cleanup-native-private-network-required',
@@ -10,7 +19,7 @@ const REASONS = new Set([
   'cleanup-native-private-image-tag-conflict',
   'cleanup-native-daemon-identity-unavailable',
   'cleanup-native-evidence-invalid',
-  ...['initialize', 'restore-original', 'plan', 'apply', 'status', 'recover',
+  ...[...guidedOperations, 'initialize', 'restore-original', 'plan', 'apply', 'status', 'recover',
     'gitlab-prepare', 'gitlab-plan', 'gitlab-promote', 'gitlab-status', 'gitlab-abort', 'gitlab-rollback'].flatMap(operation =>
     [...Object.values(publicUpgrade.errors), ...Object.values(publicUpgrade.dockerOperations),
       ...Object.values(publicUpgrade.exceptionTypes), ...Object.values(publicUpgrade.planSteps),

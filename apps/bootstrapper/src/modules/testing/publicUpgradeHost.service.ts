@@ -21,6 +21,8 @@ import {
   type EnvironmentAssignment,
 } from '../../common/runtime/environmentAssignments';
 import { cube } from '../host-bootstrap/runtimeVerification.service';
+import { GuidedUpgradeService, type GuidedUpgradeInput } from '../host/guidedUpgrade.service';
+import { GitlabCredentialService } from '../gitlab-provision/credential.service';
 
 export type PublicUpgradeFixtureOperation =
   | 'initialize'
@@ -29,7 +31,8 @@ export type PublicUpgradeFixtureOperation =
   | 'gitlab-previous-selectors'
   | 'save-migrated-public-selection'
   | 'restore-migrated-public-selection'
-  | 'candidate-pair-selectors';
+  | 'candidate-pair-selectors'
+  | 'guided-credential-ready';
 
 /** Only the disposable host's absent systemd facts are substituted. */
 export const fixtureHostProcess: ProcessRunner = {
@@ -57,6 +60,8 @@ export class PublicUpgradeHostService {
     readonly selection: PublicUpgradeSelectionService,
     readonly publication: PublicUpgradePublicationService,
     readonly gitlab: PublicGitlabPrerequisiteService,
+    readonly guided: GuidedUpgradeService,
+    readonly credentials: GitlabCredentialService,
   ) {}
 
   read(directory: string) {
@@ -158,7 +163,11 @@ export class PublicUpgradeHostService {
 
   async execute(
     directory: string,
-    input: PublicUpgradeInput | PublicUpgradeFixtureOperation | { gitlab: string[] },
+    input:
+      | PublicUpgradeInput
+      | PublicUpgradeFixtureOperation
+      | { gitlab: string[] }
+      | { guided: GuidedUpgradeInput },
   ) {
     const fixture = this.read(directory);
 
@@ -182,6 +191,14 @@ export class PublicUpgradeHostService {
 
     if (typeof input === 'object' && 'gitlab' in input) {
       return this.gitlab.execute(parsePublicGitlabInput(input.gitlab));
+    }
+
+    if (input === 'guided-credential-ready') {
+      await this.credentials.ensure({
+        checkout: path.join(directory, 'source'),
+        configDirectory: path.join(String(fixture.live), 'gitlab/config'),
+      });
+      return { ready: true };
     }
 
     if (input === 'freeze-publication') {
@@ -244,6 +261,6 @@ export class PublicUpgradeHostService {
       fs.symlinkSync(certificate, '/etc/letsencrypt');
     }
 
-    return this.upgrade.execute(input);
+    return 'guided' in input ? this.guided.execute(input.guided) : this.upgrade.execute(input);
   }
 }

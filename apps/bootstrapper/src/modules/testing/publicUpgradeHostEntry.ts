@@ -8,6 +8,7 @@ import {
   type PublicUpgradeFixtureOperation,
 } from './publicUpgradeHost.service';
 import { parsePublicUpgradeInput } from '../host/publicUpgradeEntry';
+import { parseGuidedUpgrade } from '../host/guidedUpgradeEntry';
 import { HostPolicyError } from '../host/install';
 import { record } from '../release/sourceIdentity';
 import {
@@ -65,18 +66,21 @@ export async function publicUpgradeHostMain(
     const input =
       args[0] === 'gitlab'
         ? { gitlab: args.slice(1) }
-        : args.length === 1 &&
-            [
-              'initialize',
-              'restore-original',
-              'freeze-publication',
-              'gitlab-previous-selectors',
-              'save-migrated-public-selection',
-              'restore-migrated-public-selection',
-              'candidate-pair-selectors',
-            ].includes(args[0])
-          ? (args[0] as PublicUpgradeFixtureOperation)
-          : parsePublicUpgradeInput(args);
+        : args[0] === 'guided'
+          ? { guided: parseGuidedUpgrade(args.slice(1)) }
+          : args.length === 1 &&
+              [
+                'initialize',
+                'restore-original',
+                'freeze-publication',
+                'gitlab-previous-selectors',
+                'save-migrated-public-selection',
+                'restore-migrated-public-selection',
+                'candidate-pair-selectors',
+                'guided-credential-ready',
+              ].includes(args[0])
+            ? (args[0] as PublicUpgradeFixtureOperation)
+            : parsePublicUpgradeInput(args);
     const execute = async () => {
       app = await NestFactory.createApplicationContext(
         PublicUpgradeHostModule.register(directory, checkout),

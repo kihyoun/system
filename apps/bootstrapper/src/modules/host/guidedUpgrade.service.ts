@@ -785,19 +785,27 @@ export class GuidedUpgradeService {
           'guided-paired-recovery-not-started',
         );
 
-        if (state.phase !== 'paired-recovery-started') {
-          const native = await this.pairedInput(plan, input, config, 'status');
+        let native = await this.pairedInput(plan, input, config, 'status');
+        const rollback = (value: Row) =>
+          value.controller === 'rolled-back' &&
+          record(value.operation).phase === 'rolled-back' &&
+          record(value.operation).databaseRewound === false;
+
+        if (!rollback(native)) {
           ensure(native.controller !== 'not-started', 'guided-paired-recovery-not-started');
+
+          if (state.phase === 'paired-recovery-started') {
+            ensure(native.controller === 'rollback-started', 'guided-paired-recovery-unconfirmed');
+          }
+
+          // The native rollback adopts only its exact settled lease and verifies
+          // retained image bytes before resuming an interrupted rollback.
           this.save(input, state, 'paired-recovery-started');
           await this.pairedInput(plan, input, config, 'recover', state.pairedPlanSha256);
+          native = await this.pairedInput(plan, input, config, 'status');
         }
 
-        const native = await this.pairedInput(plan, input, config, 'status');
-        ensure(
-          record(native.operation).phase === 'rolled-back' &&
-            record(native.operation).databaseRewound === false,
-          'guided-paired-recovery-unconfirmed',
-        );
+        ensure(rollback(native), 'guided-paired-recovery-unconfirmed');
         this.save(input, state, 'paired-rolled-back');
       } else if (input.operation === 'recover-gitlab' && state.phase === 'gitlab-rolled-back') {
         ensure(

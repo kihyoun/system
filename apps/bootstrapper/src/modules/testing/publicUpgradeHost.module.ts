@@ -7,6 +7,9 @@ import { PublicUpgradePublicationService } from './publicUpgradePublication.serv
 import { PublicUpgradeSelectionService } from './publicUpgradeSelection.service';
 import { PublicUpgradeHostService, fixtureHostProcess } from './publicUpgradeHost.service';
 import { PublicGitlabPrerequisiteService } from '../host/publicGitlabPrerequisite.service';
+import { GuidedUpgradeService } from '../host/guidedUpgrade.service';
+import { GitlabProvisionModule } from '../gitlab-provision/gitlabProvision.module';
+import { GitlabCredentialService } from '../gitlab-provision/credential.service';
 @Module({})
 export class PublicUpgradeHostModule {
   static register(directory: string, checkout: string): DynamicModule {
@@ -27,8 +30,10 @@ export class PublicUpgradeHostModule {
           },
           publicReleaseRequest: (...args) => request(...args),
         }),
+        GitlabProvisionModule,
       ],
       providers: [
+        GuidedUpgradeService,
         PublicUpgradeSelectionService,
         {
           provide: PublicUpgradePublicationService,
@@ -43,14 +48,25 @@ export class PublicUpgradeHostModule {
             PublicUpgradeSelectionService,
             PublicUpgradePublicationService,
             PublicGitlabPrerequisiteService,
+            GuidedUpgradeService,
+            GitlabCredentialService,
           ],
           useFactory: (
             upgrade: PublicUpgradeService,
             selection: PublicUpgradeSelectionService,
             publication: PublicUpgradePublicationService,
             gitlab: PublicGitlabPrerequisiteService,
+            guided: GuidedUpgradeService,
+            credentials: GitlabCredentialService,
           ) => {
-            const service = new PublicUpgradeHostService(upgrade, selection, publication, gitlab);
+            const service = new PublicUpgradeHostService(
+              upgrade,
+              selection,
+              publication,
+              gitlab,
+              guided,
+              credentials,
+            );
             request = service.transport(directory, checkout);
             return service;
           },

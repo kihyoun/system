@@ -9,6 +9,7 @@ const {execFileSync} = require('node:child_process');
 const {publishedSource, download, prepare, archiveConfigDigest, prepareSource, run, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI} = require('../e2e/public-upgrade');
 const {preparationFailure} = require('../e2e/prepare-images');
 const edge = require('../../infrastructure/releases/upgrade-paths.json').transitions.find(row => row.to === fs.readFileSync(path.join(__dirname, '../../VERSION'), 'utf8').trim());
+const guidedEdge = edge.from === '2.0.1' && edge.to === '2.1.0';
 const id = char => 'sha256:' + char.repeat(64);
 function fixture() {
   const metadata = {format: 'system-accepted-release-v1', version: edge.from, tag: 'v' + edge.from, platform: 'linux/amd64',
@@ -426,6 +427,7 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
   const metadata = fixture(), events = [], reconciliations = [];
   const files = {'.docker.env': "# fixture\nexport BOOTSTRAPPER_IMAGE='old'\nexport WIZARD_IMAGE='custom'\nKEEP='yes'\n", '.projects.env/.demo.env': 'project-source-preserved\n'};
   let selected = [id('5'), id('6')], working = {...files}, phase = 'planned', controller = 'not-started', interrupt = false;
+  let postBackup = {state: 'available-on-request'};
   const candidate = {spec: {restore: {base: '/recovered-data/platform'}, publicUpgrade: {metadata, edge}, images: {candidate: {id: id('5')}, wizard: {id: id('6')}, nginx: {id: id('7')}}},
     evidence: {}, stage: async (_name, action) => action(), call: async () => {}, inner: async args => {
       if (args[0] === 'inspect') {
@@ -452,7 +454,31 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
         working = {...files, '.docker.env': files['.docker.env'].replace("'old'", "'system-bootstrapper-recovery:" + 'b'.repeat(64) + "'").replace("'custom'", "'system-bootstrapper-recovery:" + 'c'.repeat(64) + "'")};
       }
       return {operation: {phase, recoveryImageSelectors: phase === 'rolled-back'}, controller};
-    }, offline: async () => events.push('old-images-removed'), interruptRecovery: async () => { interrupt = true; },
+    },
+    guided: async (operation, confirmation, filename) => {
+      events.push('guided-' + operation);
+      if (operation === 'plan') return {edge, confirmPlanSha256: 'a'.repeat(64), initialPairedPlanSha256: 'b'.repeat(64)};
+      if (operation === 'apply') {
+        if (confirmation !== 'a'.repeat(64)) throw Error('public-upgrade-native-guided-apply-guided-upgrade-approved-plan-mismatch');
+        phase = 'verified'; selected = [id('5'), id('6')];
+      }
+      if (operation === 'backup') {
+        assert.equal(confirmation, 'a'.repeat(64));
+        if (filename === native.backupFile('before')) throw Error('public-upgrade-native-guided-backup-backup-path-invalid');
+        assert.equal(filename, native.backupFile('after'));
+        postBackup = {state: 'verified', file: filename, operation: 'a'.repeat(32), receiptSha256: 'f'.repeat(64)};
+      }
+      if (operation === 'recover-paired') {
+        assert.equal(confirmation, 'a'.repeat(64));
+        if (interrupt) { interrupt = false; phase = 'paired-recovery-started'; throw Error('one-shot-recovery-failure'); }
+        phase = 'paired-rolled-back'; selected = [id('3'), id('4')];
+        working = {...files, '.docker.env': files['.docker.env'].replace("'old'", "'system-bootstrapper-recovery:" + 'b'.repeat(64) + "'").replace("'custom'", "'system-bootstrapper-recovery:" + 'c'.repeat(64) + "'")};
+      }
+      return {phase, upgrade: phase === 'verified' ? 'verified' : 'inspect-phase', credential: 'revoked', postBackup};
+    },
+    backupFile: kind => '/external-seed/' + kind + '.zip',
+    settleGuidedCredential: async () => events.push('reconcile-guided-credential'),
+    offline: async () => events.push('old-images-removed'), interruptRecovery: async () => { interrupt = true; },
     restoreOriginal: async () => { events.push('restore-original'); working = {...files}; },
     finish: async () => { events.push('finish'); selected = [id('5'), id('6')]; },
     revokeCredential: async () => events.push('revoke')};
@@ -468,25 +494,37 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
       }
     }, dataSample: async () => ({sha256: 'a'.repeat(64), sampledProjects: 1}), imageIds: async () => selected};
   await run(candidate, {}, dependencies);
-  assert.deepEqual(events, ['backup-attached', 'initialize', 'plan', 'apply', 'apply', 'status', 'backup-detached', 'old-images-removed',
+  assert.deepEqual(events, guidedEdge ? [
+    'backup-attached', 'initialize', 'guided-plan', 'guided-apply', 'guided-apply', 'guided-status',
+    'guided-backup', 'guided-status', 'guided-backup', 'guided-status', 'backup-detached', 'old-images-removed',
+    'guided-recover-paired', 'guided-status', 'guided-recover-paired', 'guided-status', 'restore-original', 'finish',
+    'reconcile-guided-credential', 'revoke',
+  ] : ['backup-attached', 'initialize', 'plan', 'apply', 'apply', 'status', 'backup-detached', 'old-images-removed',
     'recover', 'status', 'recover', 'status', 'restore-original', 'finish', 'revoke']);
+  if (guidedEdge) {
+    for (const proof of ['guidedPlanVerified', 'guidedCredentialRevoked', 'guidedPostBackupVerified',
+      'guidedPostBackupFailureSeparated']) assert.equal(candidate.evidence.publicUpgrade[proof], true);
+  }
   assert.equal(candidate.evidence.publicUpgrade.rollbackVerified, true);
   assert.equal(candidate.evidence.publicUpgrade.fromSourceRevision, metadata.source.revision);
   assert.equal(reconciliations.length, 1, 'Explicit recovery restart uses the injected verifier once with its bound web baseline.');
   // The real combined flow has already migrated GitLab. Reuse that session and
   // leave recovered selectors intact until the one final database rollback.
-  events.length=0;working={...files};selected=[id('5'),id('6')];
-  native.preparedMigration=true;native.live='/recovered-data/platform';
-  native.planDir='/recovered-data/platform/recovery/upgrade-plans/candidate-fixture';
-  native.selectMigratedPublic=async()=>{events.push('reuse-migrated');selected=[id('3'),id('4')];};
-  await run(candidate,{},dependencies);
-  assert.deepEqual(events,['backup-attached','reuse-migrated','plan','apply','apply','status','backup-detached','old-images-removed',
-    'recover','status','recover','status']);
-  assert.equal(native.pairedCheckpoint,'/recovered-data/platform/recovery/controller-updates/candidate-fixture');
-  assert(working['.docker.env'].includes('system-bootstrapper-recovery:'));
-  delete native.preparedMigration;
+  if (edge.databaseMigration) {
+    events.length=0;working={...files};selected=[id('5'),id('6')];
+    native.preparedMigration=true;native.live='/recovered-data/platform';
+    native.planDir='/recovered-data/platform/recovery/upgrade-plans/candidate-fixture';
+    native.selectMigratedPublic=async()=>{events.push('reuse-migrated');selected=[id('3'),id('4')];};
+    await run(candidate,{},dependencies);
+    assert.deepEqual(events,['backup-attached','reuse-migrated','plan','apply','apply','status','backup-detached','old-images-removed',
+      'recover','status','recover','status']);
+    assert.equal(native.pairedCheckpoint,'/recovered-data/platform/recovery/controller-updates/candidate-fixture');
+    assert(working['.docker.env'].includes('system-bootstrapper-recovery:'));
+    delete native.preparedMigration;
+  }
 
   delete candidate.evidence.publicUpgrade;
+  postBackup = {state: 'available-on-request'};
   let verifications=0;
   dependencies.verify=async()=>{if(++verifications===5)throw Error('final-proof-failed');};
   await assert.rejects(run(candidate,{},dependencies),/final-proof-failed/);
@@ -830,6 +868,37 @@ test('fixed native diagnostic markers survive the real Docker sanitizer and nati
   }
 });
 
+test('guided fixture uses the production parser, dedicated journal and proper media binding', async () => {
+  const {parseGuidedUpgrade} = require('../../apps/bootstrapper/dist/modules/host/guidedUpgradeEntry');
+  const candidate = {id: 'a'.repeat(24), spec: {restore: {base: '/recovered-data/platform'},
+    publicUpgrade: {metadata: fixture(), edge: {to: '2.1.0'}}, images: {candidate: {id: id('5')}}}};
+  const calls = [], confirmation = 'e'.repeat(64);
+  candidate.inner = async (args, options) => {
+    const index = args.indexOf('guided');
+    assert(index > 0 && args[index - 1].endsWith('/tests/e2e/public-upgrade-host.js'));
+    const input = parseGuidedUpgrade(args.slice(index + 1));
+    assert.equal(input.directory, '/recovered-data/platform/recovery/guided-upgrades/candidate-' + candidate.id);
+    assert.equal(input.target, input.operation === 'plan' ? '2.1.0' : undefined);
+    assert.equal(input.confirmation, ['plan', 'status'].includes(input.operation) ? undefined : confirmation);
+    assert.equal(args.includes('--token-file'), false);
+    assert.equal(args.includes('type=bind,src=/external-seed,dst=/external-seed'),
+      ['plan', 'apply', 'backup'].includes(input.operation));
+    assert(args.some(value => value.startsWith('NODE_EXTRA_CA_CERTS=')));
+    assert.equal(options.failureCodes['SYSTEM_PUBLIC_UPGRADE_DIAGNOSTIC guided-upgrade-approved-plan-mismatch'],
+      'public-upgrade-native-guided-' + input.operation + '-guided-upgrade-approved-plan-mismatch');
+    calls.push(input.operation);
+    return '{}';
+  };
+  const native = new NativeCLI(candidate);
+  await native.guided('plan');
+  await native.guided('apply', confirmation);
+  await native.guided('status');
+  await native.guided('backup', confirmation, native.backupFile('after'));
+  await native.guided('recover-paired', confirmation);
+  await native.guided('recover-credential', confirmation);
+  assert.deepEqual(calls, ['plan', 'apply', 'status', 'backup', 'recover-paired', 'recover-credential']);
+});
+
 test('fixture credential revocation uses the authenticated API before any Rails fallback',async()=>{
   let rails=0;
   const candidate={id:'a'.repeat(24),spec:{restore:{base:'/recovered-data/platform'}},
@@ -837,7 +906,9 @@ test('fixture credential revocation uses the authenticated API before any Rails 
     rails:async()=>{rails++;}};
   const native=new NativeCLI(candidate);native.token={token:'fixture-token',root_id:1};
   await native.revokeCredential();assert.equal(rails,0);
+  await native.revokeCredential();assert.equal(rails,0,'a cleared credential cannot be reused');
   candidate.api=async()=>{throw Error('unavailable');};
+  native.token={token:'fixture-token',root_id:1};
   await native.revokeCredential();assert.equal(rails,1);
 });
 

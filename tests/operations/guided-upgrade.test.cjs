@@ -122,7 +122,14 @@ function fixture(t, databaseMigration = true) {
           paired = 'completed';
           privateFile(config._main, 'upgraded runtime configuration');
         }
-        if (request.operation === 'recover') paired = 'rolled-back';
+        if (request.operation === 'recover') {
+          if (flags.interruptPairedRecovery) {
+            paired = 'rollback-started';
+            flags.interruptPairedRecovery = false;
+            throw Error('fixture-interrupted-paired-rollback');
+          }
+          paired = 'rolled-back';
+        }
         return {
           controller: paired,
           operation: { phase: paired, version: edge.to, sourceRevision: revision,
@@ -196,6 +203,19 @@ test('a completed GitLab migration is checked and adopted after a lost response 
   assert.ok(f.trace.indexOf('gitlab-rollback') > f.trace.indexOf('paired-recover'));
   await f.service.execute({ ...apply(f, plan), operation: 'recover-gitlab', checkpointConfirmation: checkpointDigest });
   assert.equal(f.trace.filter(value => value === 'gitlab-rollback').length, 1);
+});
+
+test('interrupted paired recovery resumes the exact native rollback and settles without replay', async t => {
+  const f = fixture(t, false);
+  const plan = await f.service.execute(f.input);
+  await f.service.execute(apply(f, plan));
+  const recover = { ...apply(f, plan), operation: 'recover-paired' };
+  f.flags.interruptPairedRecovery = true;
+  await assert.rejects(f.service.execute(recover), /fixture-interrupted-paired-rollback/);
+  assert.equal((await f.service.execute({ ...f.input, operation: 'status' })).phase, 'paired-recovery-started');
+  assert.equal((await f.service.execute(recover)).phase, 'paired-rolled-back');
+  assert.equal((await f.service.execute(recover)).phase, 'paired-rolled-back');
+  assert.equal(f.trace.filter(value => value === 'paired-recover').length, 2);
 });
 
 test('post-upgrade failed backup cannot change migration success and is retried only after a settled failure', async t => {

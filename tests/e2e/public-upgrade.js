@@ -18,6 +18,12 @@ const {manifest} = createPublicationRuntime(security).images;
 const hash = raw => crypto.createHash('sha256').update(raw).digest('hex');
 const required = (value, code) => { if (!value) throw Error(code); };
 const root = path.resolve(__dirname, '../..');
+const digest = value => /^[a-f0-9]{64}$/.test(value || '');
+
+function guidedFixtureEdge(edge) {
+  return edge.from === '2.0.1' && edge.to === '2.1.0' &&
+    edge.kind === 'controller-wizard' && edge.databaseMigration === false;
+}
 
 function publishedSource(metadata) {
   const source = metadata?.source;
@@ -276,6 +282,7 @@ class NativeCLI {
     this.live = candidate.spec.restore.base;
     this.fixture = this.live + '/public-upgrade-fixture-' + candidate.id;
     this.planDir = this.live + '/recovery/public-upgrades/candidate-' + candidate.id;
+    this.guidedPlanDir = this.live + '/recovery/guided-upgrades/candidate-' + candidate.id;
     this.storage = this.live + '/public-upgrade-storage.env';
   }
 
@@ -287,7 +294,8 @@ class NativeCLI {
   }
 
   async createCredential() {
-    if (!this.token) this.token = await this.candidate.rails("require 'json';u=User.find_by_username('root');t=u.personal_access_tokens.create!(name:'disposable-public-upgrade',scopes:['api'],expires_at:Date.current + 2);puts JSON.generate(token:t.token,root_id:u.id)");
+    const scope = guidedFixtureEdge(this.candidate.spec.publicUpgrade.edge) ? 'read_api' : 'api';
+    if (!this.token) this.token = await this.candidate.rails("require 'json';u=User.find_by_username('root');t=u.personal_access_tokens.create!(name:'disposable-public-upgrade',scopes:['" + scope + "'],expires_at:Date.current + 2);puts JSON.generate(token:t.token,root_id:u.id)");
   }
 
   async initialize(baseline, expected, beforeMigration = false) {
@@ -335,7 +343,8 @@ class NativeCLI {
     const branch = await candidate.api('/projects/' + expected.projectId + '/repository/branches/' + encodeURIComponent(expected.branch), this.token.token);
     required(/^[a-f0-9]{40}$/.test(branch.commit?.id || ''), 'public-upgrade-existing-head-required');
     this.baselineHead = branch.commit.id;
-    await this.write(this.fixture + '/token', this.token.token);
+    const guided = guidedFixtureEdge(candidate.spec.publicUpgrade.edge);
+    if (!guided) await this.write(this.fixture + '/token', this.token.token);
     await this.invoke(['initialize']);
     if (beforeMigration) {
       await this.invoke(['gitlab-previous-selectors']);
@@ -345,6 +354,8 @@ class NativeCLI {
     // containers from the restored candidate are not the selected public pair.
     await replaceControllerAndWait(candidate, baseline, previous.images.controller.imageId,
       previous.images.wizard.imageId, this.fixture);
+    if (guided) required((await this.invoke(['guided-credential-ready'])).ready === true,
+      'public-upgrade-guided-credential-bootstrap-unverified');
   }
 
   async invoke(args) {
@@ -354,18 +365,26 @@ class NativeCLI {
       '--env', 'SYSTEM_PUBLIC_UPGRADE_FIXTURE=' + this.fixture, '--env', 'SYSTEM_PUBLIC_UPGRADE_LIVE=' + this.live,
       '--env', 'PATH=' + this.fixture + '/bin:' + fixtureRuntime + ':/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
       '--env', 'GIT_OPTIONAL_LOCKS=0',
-      '--env', 'SSL_CERT_FILE=' + this.fixture + '/ca.pem', '--env', 'DOCKER_CONFIG=/tmp/public-upgrade-docker',
+      '--env', 'SSL_CERT_FILE=' + this.fixture + '/ca.pem',
+      '--env', 'NODE_EXTRA_CA_CERTS=' + this.fixture + '/ca.pem', '--env', 'DOCKER_CONFIG=/tmp/public-upgrade-docker',
       '--volume', this.live + ':' + this.live,
       '--volume', this.fixture + '/source:' + this.fixture + '/source:ro',
       '--volume', '/var/lib/docker:/var/lib/docker:ro', '--volume', '/var/run/docker.sock:/var/run/docker.sock',
       ...runtimeVolumes(this.fixture).flatMap(value => ['--volume', value])];
-    if (args[0] === '--operation' && ['plan', 'apply'].includes(args[1])) command.push('--mount',
-      'type=bind,src=' + storage.MOUNT + ',dst=' + storage.MOUNT);
+    const hooks = ['initialize', 'restore-original', 'freeze-publication', 'gitlab-previous-selectors',
+      'save-migrated-public-selection', 'candidate-pair-selectors', 'restore-migrated-public-selection',
+      'guided-credential-ready'];
+    const guided = args[0] === 'guided', gitlab = args[0] === 'gitlab';
+    const requested = guided || gitlab ? args[args.indexOf('--operation') + 1] : args[0] === '--operation' ? args[1] : args[0];
+    const allowed = guided ? ['plan', 'apply', 'status', 'backup', 'recover-paired', 'recover-credential']
+      : gitlab ? ['prepare', 'plan', 'promote', 'status', 'abort', 'rollback'] : [...hooks, 'plan', 'apply', 'status', 'recover'];
+    required(allowed.includes(requested), 'public-upgrade-native-operation-invalid');
+    if ((guided || args[0] === '--operation') && ['plan', 'apply', 'backup'].includes(requested)) {
+      command.push('--mount', 'type=bind,src=' + storage.MOUNT + ',dst=' + storage.MOUNT);
+    }
     for (const host of ['gitlab', 'registry', 'sync', 'wizard']) command.push('--add-host', host + '.candidate.test:127.0.0.1');
-    const hooks=['initialize','restore-original','freeze-publication','gitlab-previous-selectors','save-migrated-public-selection','candidate-pair-selectors','restore-migrated-public-selection'];
-    const requested = args[0] === 'gitlab' ? args[args.indexOf('--operation')+1] : args[0] === '--operation' ? args[1] : args[0];
-    required(args[0]==='gitlab' ? ['prepare','plan','promote','status','abort','rollback'].includes(requested) : [...hooks,'plan','apply','status','recover'].includes(requested), 'public-upgrade-native-operation-invalid');
-    const operation=args[0]==='gitlab' ? 'gitlab-'+requested : hooks.includes(requested) && requested!=='restore-original' ? 'initialize' : requested;
+    const operation = guided ? 'guided-' + requested : gitlab ? 'gitlab-' + requested :
+      hooks.includes(requested) && !['restore-original', 'guided-credential-ready'].includes(requested) ? 'initialize' : requested;
     const storageFailures=Object.entries(diagnostics.storageErrors).map(([code,value])=>
       ['Seed operation failed: '+code+'.','public-upgrade-native-'+operation+'-'+value]);
     const storageWrapper=([message])=>['seed-helper-command-failed','seed-helper-operation-failed','seed-operation-failed']
@@ -397,6 +416,31 @@ class NativeCLI {
       ...(this.candidate.spec.publicUpgrade.edge.databaseMigration ? ['--gitlab-checkpoint', this.gitlabCheckpointDir || this.candidate.spec.restore.base + '/configuration/gitlab-upgrades/candidate-' + this.candidate.id] : []),
       '--token-file', this.fixture + '/token', '--timeout', '600', '--backup-timeout', '900',
       ...(confirmation ? ['--confirm-plan', confirmation] : [])]);
+  }
+
+  backupFile(kind) {
+    return require('./local-storage').MOUNT + '/public-upgrade-' + this.candidate.id +
+      (kind === 'after' ? '-after' : '') + '.zip';
+  }
+
+  guided(operation, confirmation, filename) {
+    const fixture = this.candidate.spec.publicUpgrade;
+    const repository = fixture.metadata.source.repository.replace(/^https:\/\/github.com\//, '').replace(/\.git$/, '');
+    if (operation === 'plan') this.guidedStarted = true;
+    return this.invoke(['guided', '--operation', operation, '--checkout', this.fixture + '/source',
+      '--persistence-env', this.storage, '--plan-dir', this.guidedPlanDir, '--repository', repository,
+      '--timeout', '600', '--backup-timeout', '900',
+      ...(operation === 'plan' ? ['--target', fixture.edge.to, '--backup-file', this.backupFile('before')] : []),
+      ...(filename ? ['--post-backup-file', filename] : []),
+      ...(confirmation ? ['--confirm-plan', confirmation] : [])]);
+  }
+
+  async settleGuidedCredential() {
+    if (!this.guidedStarted) return;
+    const status = await this.guided('status');
+    if (status.credential === 'unused' || status.credential === 'revoked') return;
+    await this.guided('recover-credential', status.planSha256);
+    required((await this.guided('status')).credential === 'revoked', 'public-upgrade-guided-credential-revocation-unverified');
   }
 
   securityIdentity() {
@@ -489,10 +533,34 @@ class NativeCLI {
   }
 
   async revokeCredential() {
+    if (!this.token) return;
     try {await this.candidate.api('/personal_access_tokens/self', this.token.token, 'DELETE');}
     catch {await this.candidate.rails("User.find_by_username('root').personal_access_tokens.where(name:'disposable-public-upgrade',revoked:false).find_each(&:revoke!);puts '{}'");}
+    finally {this.token = undefined;}
   }
 }
+async function verifyGuidedBackup(native, operate, applied, status, confirmation) {
+  const offered = value => value.phase === 'verified' && value.upgrade === 'verified' &&
+    value.credential === 'revoked' && value.postBackup?.state === 'available-on-request';
+  required(offered(applied) && offered(status), 'public-upgrade-guided-backup-offer-missing');
+
+  let refused = false;
+  try { await operate('backup', confirmation, native.backupFile('before')); } catch (error) {
+    if (error.message !== 'public-upgrade-native-guided-backup-backup-path-invalid') throw error;
+    refused = true;
+  }
+  required(refused && offered(await operate('status')), 'public-upgrade-guided-backup-refusal-changed-upgrade');
+  const filename = native.backupFile('after');
+  const completed = await operate('backup', confirmation, filename);
+  const receipt = completed.postBackup;
+  required(completed.upgrade === 'verified' && completed.credential === 'revoked' &&
+    receipt?.state === 'verified' && receipt.file === filename && /^[a-f0-9]{32}$/.test(receipt.operation) &&
+    digest(receipt.receiptSha256), 'public-upgrade-guided-backup-unverified');
+  const restored = await operate('status');
+  required(restored.upgrade === 'verified' && JSON.stringify(restored.postBackup) === JSON.stringify(receipt),
+    'public-upgrade-guided-backup-status-not-durable');
+}
+
 async function run(candidate, expected, dependencies = {}) {
   const fixture = candidate.spec.publicUpgrade;
   required(fixture && fixture.edge.to === fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim() &&
@@ -512,75 +580,111 @@ async function run(candidate, expected, dependencies = {}) {
   await candidate.stage(fixture.edge.requiredStage, async () => {
     const files = await read(candidate), before = preserved(files);
     const native = dependencies.native || candidate.publicUpgradeNative || new NativeCLI(candidate), storage = dependencies.storage || require('./local-storage');
+    const guided = guidedFixtureEdge(fixture.edge);
     await native.createCredential();
-    verificationAuth = native.token;
-    const sample = dependencies.dataSample || (() => require('./public-upgrade-data').sample(candidate, verificationAuth));
-    const dataBefore = await sample();
-    const baseline = dependencies.baseline || JSON.parse(await candidate.inner(['inspect', 'system_bootstrapper_1']))[0];
-    const oldController = fixture.metadata.images.controller.imageId, oldWizard = fixture.metadata.images.wizard.imageId;
-    const targetController = candidate.spec.images.candidate.id, targetWizard = candidate.spec.images.wizard.id;
-    await storage.attach(candidate);
-    if(native.preparedMigration) await native.selectMigratedPublic(expected);
-    else await native.initialize(baseline, expected);
-    verificationAuth = native.token;
-    currentExpected = {...expected, head: native.baselineHead || expected.head};
-    const check = async (controller, wizard, web) => {
-      await verify(web, web ? {system_bootstrapper_1: controller, system_wizard_1: wizard} : undefined);
-      required(JSON.stringify(await sample()) === JSON.stringify(dataBefore), 'public-upgrade-data-sample-changed');
-      required(preserved(await read(candidate)) === before, 'public-upgrade-configuration-changed');
-      const actual = dependencies.imageIds ? await dependencies.imageIds() : JSON.parse(await candidate.inner(['inspect', 'system_bootstrapper_1', 'system_wizard_1'])).map(row => row.Image);
-      required(actual[0] === controller && actual[1] === wizard, 'public-upgrade-selected-images-differ');
-    };
-    await check(oldController, oldWizard);
-    const plan = await native.cli('plan');
-    required(plan.installedVersion === fixture.edge.from && plan.targetVersion === fixture.edge.to &&
-      /^[a-f0-9]{64}$/.test(plan.confirmPlanSha256 || ''), 'public-upgrade-native-plan-invalid');
-    if (fixture.edge.databaseMigration) required(plan.gitlabPrerequisite?.fromVersion === '19.5.3' && plan.gitlabPrerequisite?.toVersion === '19.6.1' && /^[a-f0-9]{64}$/.test(plan.gitlabPrerequisite?.checkpointSha256 || ''), 'public-upgrade-native-GitLab-prerequisite-missing');
-    let refused = false;
-    try { await native.cli('apply', '0'.repeat(64)); } catch { refused = true; }
-    required(refused, 'public-upgrade-unconfirmed-plan-not-refused');
-    const applied = await native.cli('apply', plan.confirmPlanSha256);
-    required(applied.phase === 'completed' && applied.dataSampleVerified === true, 'public-upgrade-native-apply-incomplete');
-    await check(targetController, targetWizard);
-    required((await native.cli('status')).operation.phase === 'completed', 'public-upgrade-native-status-incomplete');
-    await storage.detach(candidate);
-    await native.offline();
-    await native.interruptRecovery();
-    let interrupted = false;
-    try { await native.cli('recover', plan.confirmPlanSha256); } catch { interrupted = true; }
-    required(interrupted && (await native.cli('status')).controller === 'rollback-started',
-      'public-upgrade-interrupted-recovery-not-journaled');
-    const restored = await native.cli('recover', plan.confirmPlanSha256);
-    required(restored.operation.phase === 'rolled-back' && restored.operation.recoveryImageSelectors === true &&
-      restored.controller === 'rolled-back', 'public-upgrade-native-recovery-incomplete');
-    await check(oldController, oldWizard);
-    const recovered = await read(candidate);
-    required(['BOOTSTRAPPER_IMAGE', 'WIZARD_IMAGE'].every(key =>
-      new RegExp('^export ' + key + "='system-bootstrapper-recovery:[a-f0-9]{64}'$", 'm').test(recovered['.docker.env'])),
-    'public-upgrade-recovery-selectors-not-persistent');
-    // A separate process restart must re-source the durable recovery aliases.
-    const restartedWeb = await webReconciliation(candidate, {
-      system_bootstrapper_1: oldController, system_wizard_1: oldWizard
-    });
-    await candidate.inner(['restart', 'system_bootstrapper_1']);
-    await check(oldController, oldWizard, restartedWeb);
-    required((await native.cli('status')).operation.phase === 'rolled-back', 'public-upgrade-recovery-status-not-durable');
-    if(native.preparedMigration) {
-      native.pairedCheckpoint=native.live+'/recovery/controller-updates/'+path.basename(native.planDir);
-    } else {
-    await native.restoreOriginal(files);
-    // The final normal controller starts after physical backup detachment,
-    // preserving the existing no-backup startup/Fetch acceptance boundary.
+    let evidence, failure;
     try {
-      await native.finish(files, baseline);
-      await verify();
-      required(JSON.stringify(await read(candidate)) === JSON.stringify(files), 'public-upgrade-original-configuration-not-restored');
-    } finally {await native.revokeCredential();}
+      verificationAuth = native.token;
+      const sample = dependencies.dataSample || (() => require('./public-upgrade-data').sample(candidate, verificationAuth));
+      let dataBefore = guided ? undefined : await sample();
+      const baseline = dependencies.baseline || JSON.parse(await candidate.inner(['inspect', 'system_bootstrapper_1']))[0];
+      const oldController = fixture.metadata.images.controller.imageId, oldWizard = fixture.metadata.images.wizard.imageId;
+      const targetController = candidate.spec.images.candidate.id, targetWizard = candidate.spec.images.wizard.id;
+      await storage.attach(candidate);
+      if(native.preparedMigration) await native.selectMigratedPublic(expected);
+      else await native.initialize(baseline, expected);
+      verificationAuth = native.token;
+      if (guided) dataBefore = await sample();
+      currentExpected = {...expected, head: native.baselineHead || expected.head};
+      const check = async (controller, wizard, web) => {
+        await verify(web, web ? {system_bootstrapper_1: controller, system_wizard_1: wizard} : undefined);
+        required(JSON.stringify(await sample()) === JSON.stringify(dataBefore), 'public-upgrade-data-sample-changed');
+        required(preserved(await read(candidate)) === before, 'public-upgrade-configuration-changed');
+        const actual = dependencies.imageIds ? await dependencies.imageIds() : JSON.parse(await candidate.inner(['inspect', 'system_bootstrapper_1', 'system_wizard_1'])).map(row => row.Image);
+        required(actual[0] === controller && actual[1] === wizard, 'public-upgrade-selected-images-differ');
+      };
+      await check(oldController, oldWizard);
+      const operate = guided ? native.guided.bind(native) : native.cli.bind(native);
+      const plan = await operate('plan');
+      const confirmation = plan.confirmPlanSha256;
+      required(digest(confirmation) && (guided ?
+        plan.edge?.from === fixture.edge.from && plan.edge?.to === fixture.edge.to &&
+          plan.edge.kind === fixture.edge.kind && plan.edge.databaseMigration === false &&
+          digest(plan.initialPairedPlanSha256) :
+        plan.installedVersion === fixture.edge.from && plan.targetVersion === fixture.edge.to),
+      'public-upgrade-native-plan-invalid');
+      if (fixture.edge.databaseMigration) required(plan.gitlabPrerequisite?.fromVersion === '19.5.3' && plan.gitlabPrerequisite?.toVersion === '19.6.1' && digest(plan.gitlabPrerequisite?.checkpointSha256), 'public-upgrade-native-GitLab-prerequisite-missing');
+      let refused = false;
+      try { await operate('apply', '0'.repeat(64)); } catch (error) {
+        if (guided && error.message !== 'public-upgrade-native-guided-apply-guided-upgrade-approved-plan-mismatch') throw error;
+        refused = true;
+      }
+      required(refused, 'public-upgrade-unconfirmed-plan-not-refused');
+      const applied = await operate('apply', confirmation);
+      required(guided ? applied.phase === 'verified' && applied.upgrade === 'verified' && applied.credential === 'revoked' :
+        applied.phase === 'completed' && applied.dataSampleVerified === true, 'public-upgrade-native-apply-incomplete');
+      await check(targetController, targetWizard);
+      const status = await operate('status');
+      if (guided) await verifyGuidedBackup(native, operate, applied, status, confirmation);
+      else required(status.operation.phase === 'completed', 'public-upgrade-native-status-incomplete');
+      await storage.detach(candidate);
+      await native.offline();
+      await native.interruptRecovery();
+      const recover = guided ? 'recover-paired' : 'recover';
+      let interrupted = false;
+      try { await operate(recover, confirmation); } catch { interrupted = true; }
+      const interruptedStatus = await operate('status');
+      required(interrupted && (guided ? interruptedStatus.phase === 'paired-recovery-started' :
+        interruptedStatus.controller === 'rollback-started'), 'public-upgrade-interrupted-recovery-not-journaled');
+      const restored = await operate(recover, confirmation);
+      required(guided ? restored.phase === 'paired-rolled-back' && restored.credential === 'revoked' :
+        restored.operation.phase === 'rolled-back' && restored.operation.recoveryImageSelectors === true &&
+          restored.controller === 'rolled-back', 'public-upgrade-native-recovery-incomplete');
+      await check(oldController, oldWizard);
+      const recovered = await read(candidate);
+      required(['BOOTSTRAPPER_IMAGE', 'WIZARD_IMAGE'].every(key =>
+        new RegExp('^export ' + key + "='system-bootstrapper-recovery:[a-f0-9]{64}'$", 'm').test(recovered['.docker.env'])),
+      'public-upgrade-recovery-selectors-not-persistent');
+      // A separate process restart must re-source the durable recovery aliases.
+      const restartedWeb = await webReconciliation(candidate, {
+        system_bootstrapper_1: oldController, system_wizard_1: oldWizard
+      });
+      await candidate.inner(['restart', 'system_bootstrapper_1']);
+      await check(oldController, oldWizard, restartedWeb);
+      const recoveredStatus = await operate('status');
+      required((guided ? recoveredStatus.phase === 'paired-rolled-back' :
+        recoveredStatus.operation.phase === 'rolled-back'), 'public-upgrade-recovery-status-not-durable');
+      if (native.preparedMigration) {
+        native.pairedCheckpoint = native.live + '/recovery/controller-updates/' + path.basename(native.planDir);
+      } else {
+        await native.restoreOriginal(files);
+        // Start the normal controller after detaching the backup filesystem.
+        await native.finish(files, baseline);
+        await verify();
+        required(JSON.stringify(await read(candidate)) === JSON.stringify(files), 'public-upgrade-original-configuration-not-restored');
+      }
+      evidence = {fromVersion: fixture.edge.from, toVersion: fixture.edge.to,
+        fromSourceRevision: fixture.metadata.source.revision, fromControllerImageId: oldController, fromWizardImageId: oldWizard,
+        configurationPreserved: true, dataPreserved: true, runnerRegistryVerified: true, rollbackVerified: true,
+        ...(guided ? {guidedPlanVerified: true, guidedCredentialRevoked: true,
+          guidedPostBackupVerified: true, guidedPostBackupFailureSeparated: true} : {}),
+        ...(fixture.edge.databaseMigration ? {gitlabPrerequisiteVerified:true,gitlabCheckpointSha256:plan.gitlabPrerequisite.checkpointSha256,gitlabFromVersion:plan.gitlabPrerequisite.fromVersion,gitlabToVersion:plan.gitlabPrerequisite.toVersion} : {})};
+    } catch (error) {
+      failure = error;
+      throw error;
+    } finally {
+      // Keep the independent credential only for the legacy combined GitLab rollback.
+      try {
+        try {
+          if (guided) await native.settleGuidedCredential();
+        } finally {
+          if (!native.preparedMigration) await native.revokeCredential();
+        }
+      } catch (error) {
+        if (!failure) throw error;
+      }
     }
-    candidate.evidence.publicUpgrade = {fromVersion: fixture.edge.from, toVersion: fixture.edge.to,
-      fromSourceRevision: fixture.metadata.source.revision, fromControllerImageId: oldController, fromWizardImageId: oldWizard,
-      configurationPreserved: true, dataPreserved: true, runnerRegistryVerified: true, rollbackVerified: true,
-      ...(fixture.edge.databaseMigration ? {gitlabPrerequisiteVerified:true,gitlabCheckpointSha256:plan.gitlabPrerequisite.checkpointSha256,gitlabFromVersion:plan.gitlabPrerequisite.fromVersion,gitlabToVersion:plan.gitlabPrerequisite.toVersion} : {})};
+    candidate.evidence.publicUpgrade = evidence;
   });
 }
 async function prepareGitlabMigration(candidate,expected) {

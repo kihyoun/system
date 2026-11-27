@@ -1,6 +1,11 @@
 {
   "marker": "SYSTEM_PUBLIC_UPGRADE_DIAGNOSTIC ",
   "errors": {
+    "guided-upgrade-approved-plan-mismatch": "guided-upgrade-approved-plan-mismatch",
+    "guided-upgrade-paired-plan-mismatch": "guided-upgrade-paired-plan-mismatch",
+    "guided-upgrade-backup-receipt-mismatch": "guided-upgrade-backup-receipt-mismatch",
+    "guided-paired-recovery-unconfirmed": "guided-paired-recovery-unconfirmed",
+    "guided-post-backup-runtime-changed": "guided-post-backup-runtime-changed",
     "upgrade-readiness-timeout": "upgrade-readiness-timeout",
     "upgrade-readiness-timeout-restarting": "upgrade-readiness-timeout-restarting",
     "upgrade-readiness-timeout-http": "upgrade-readiness-timeout-http",
