@@ -1,3 +1,8 @@
+import {
+  CliInstallationService,
+  cliInstallationPaths,
+  nativeCliInstallationPaths,
+} from './cliInstallation.service';
 import { HostInspectionService } from './inspection.service';
 import { RuntimeVerificationService } from './runtimeVerification.service';
 import { HostInitializeService } from './initialize.service';
@@ -36,15 +41,32 @@ import { CaVerificationService } from './caVerification.service';
       ) => new HostInitializeService(recovery, verification, ubuntu, certificates),
     },
     { provide: HostInstallService, useFactory: () => new HostInstallService() },
+    { provide: cliInstallationPaths, useFactory: nativeCliInstallationPaths },
+    CliInstallationService,
     { provide: QuickstartPreflightService, useFactory: () => new QuickstartPreflightService() },
     {
       provide: QuickstartService,
-      inject: [UbuntuHostService, HostInstallService, QuickstartPreflightService],
+      inject: [
+        UbuntuHostService,
+        HostInstallService,
+        QuickstartPreflightService,
+        CliInstallationService,
+      ],
       useFactory: (
         ubuntu: UbuntuHostService,
         installer: HostInstallService,
         preflight: QuickstartPreflightService,
-      ) => new QuickstartService(undefined, ubuntu, installer, undefined, undefined, preflight),
+        runtimeVerifier: CliInstallationService,
+      ) =>
+        new QuickstartService(
+          undefined,
+          ubuntu,
+          installer,
+          undefined,
+          undefined,
+          preflight,
+          runtimeVerifier,
+        ),
     },
     { provide: UbuntuHostService, useFactory: () => new UbuntuHostService() },
     { provide: RetainedRecoveryService, useFactory: () => new RetainedRecoveryService() },

@@ -128,7 +128,7 @@ export async function main(staging, runtime, mode, requestedTag) {
     console.log('Accepted offline host runtime ready: '+runtime); return;
   }
   fs.writeFileSync(path.join(runtime,'.host-handoff'),'native-quickstart\n',{mode:0o600,flag:'wx'});
-  run([entry,'host-bootstrap','quickstart','--checkout','/opt/system-bootstrapper','--metadata',manifest],process.env,3600000);
+  run([entry,'host-bootstrap','quickstart','--checkout','/opt/system-bootstrapper','--metadata',manifest,'--artifact',retainedArtifact],process.env,3600000);
   run([entry,'cli-install','--runtime',runtime,'--release-metadata',manifest,'--artifact',retainedArtifact,'--checkout','/opt/system-bootstrapper'],process.env,180000);
   console.log('Wizard ready: http://127.0.0.1/configuration. For remote access use a protected SSH tunnel: ssh -N -L 8080:127.0.0.1:80 <your-user>@<your-host>');
   console.log('Read first-access credentials locally: sudo cat /var/lib/system-bootstrapper/platform/configuration/sync-auth.env');

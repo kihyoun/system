@@ -1,12 +1,15 @@
 import { Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
-import { materializeInstalledPayload } from '../../common/publicPayload';
+import { fileLock } from '../../common/runtime/fileLock';
+import { prepareCheckoutRuntimeFiles } from './checkoutRuntime';
+import type { CliInstallationService } from './cliInstallation.service';
 import { checkoutRoot, sourceBootstrapperRoot } from '../../common/runtime/installationPaths';
 import {
   isMonorepoSourceLayout,
   sourceWizardPath,
   sourceWizardPaths,
+  type MonorepoSourceLayout,
 } from '../../common/runtime/sourceLayout';
 import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
 import { HostInstallService, privateFile, reference } from '../host/install';
@@ -24,14 +27,10 @@ export class QuickstartService {
     readonly packageRoot = checkoutRoot(),
     readonly request: typeof fetch = fetch,
     readonly preflight = new QuickstartPreflightService(),
+    readonly runtimeVerifier?: Pick<CliInstallationService, 'verifyArtifact'>,
   ) {}
 
-  async install(
-    checkout: string,
-    manifest: string,
-    env: NodeJS.ProcessEnv,
-    signal?: AbortSignal,
-  ): Promise<void> {
+  private accepted(manifest: string, artifact?: string) {
     privateFile(manifest);
     const selected = JSON.parse(fs.readFileSync(manifest, 'utf8'));
     const source = selected.source,
@@ -53,8 +52,51 @@ export class QuickstartService {
       throw Error('Accepted same-source CLI and monorepo release required.');
     }
 
-    const controller = reference(selected.images?.controller?.reference),
-      wizard = reference(selected.images?.wizard?.reference);
+    if (artifact) {
+      if (!this.runtimeVerifier) {
+        throw Error('Accepted runtime verifier required.');
+      }
+
+      try {
+        this.runtimeVerifier.verifyArtifact(this.packageRoot, process.execPath, receipt, artifact);
+      } catch (error) {
+        throw Error('checkout-runtime-artifact-verification-failed', { cause: error });
+      }
+    }
+
+    return {
+      source: {
+        repository: String(source.repository),
+        revision: receipt.sourceRevision,
+        tree: receipt.sourceTree,
+        version: receipt.version,
+        layout: source.sourceLayout,
+        wizardTree: String(source.wizardSourceTree),
+      },
+      controller: reference(selected.images?.controller?.reference),
+      wizard: reference(selected.images?.wizard?.reference),
+    };
+  }
+
+  async prepareCheckoutRuntime(
+    checkout: string,
+    manifest: string,
+    artifact: string,
+    env: NodeJS.ProcessEnv,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const { source } = this.accepted(manifest, artifact);
+    await this.hydrate(checkout, source, env, signal);
+  }
+
+  async install(
+    checkout: string,
+    manifest: string,
+    env: NodeJS.ProcessEnv,
+    signal?: AbortSignal,
+    artifact?: string,
+  ): Promise<void> {
+    const { source, controller, wizard } = this.accepted(manifest, artifact);
 
     if (!path.isAbsolute(checkout) || fs.lstatSync(checkout, { throwIfNoEntry: false })) {
       throw Error('Fresh absolute checkout required.');
@@ -83,41 +125,7 @@ export class QuickstartService {
       '--detach',
       source.revision,
     ]);
-    const git = async (...args: string[]) => (await run('git', ['-C', checkout, ...args])).trim();
-
-    const wizardPath = sourceWizardPath(source.sourceLayout);
-    const packageDestination = sourceBootstrapperRoot(checkout);
-
-    if (
-      (await git('rev-parse', 'HEAD')) !== source.revision ||
-      (await git('rev-parse', 'HEAD^{tree}')) !== source.tree ||
-      (await git('ls-tree', 'HEAD', ...sourceWizardPaths)) !==
-        `040000 tree ${source.wizardSourceTree}\t${wizardPath}` ||
-      (source.sourceLayout === 'system-monorepo-v2') !== (packageDestination !== checkout)
-    ) {
-      throw Error('Accepted source tree mismatch.');
-    }
-
-    // The package was hash-checked before its first execution. Reuse those exact
-    // compiled bytes and bundled dependencies, without a second build/download.
-    for (const name of ['dist', 'node_modules', 'assets']) {
-      const destination = path.join(packageDestination, name),
-        origin = path.join(this.packageRoot, name);
-
-      if (
-        fs.lstatSync(destination, { throwIfNoEntry: false }) ||
-        !fs.statSync(origin).isDirectory()
-      ) {
-        throw Error('Fresh compiled runtime destination required.');
-      }
-
-      fs.cpSync(origin, destination, { recursive: true, errorOnExist: true, force: false });
-    }
-
-    if (packageDestination !== checkout) {
-      materializeInstalledPayload(this.packageRoot, packageDestination);
-    }
-
+    await this.hydrate(checkout, source, env, signal);
     await this.installer.install(
       {
         controller,
@@ -128,6 +136,112 @@ export class QuickstartService {
       checkout,
     );
     await this.ready(signal);
+  }
+
+  private async hydrate(
+    checkout: string,
+    source: {
+      revision: string;
+      tree: string;
+      version: string;
+      layout: MonorepoSourceLayout;
+      wizardTree: string;
+    },
+    env: NodeJS.ProcessEnv,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!path.isAbsolute(checkout) || fs.realpathSync(checkout) !== path.resolve(checkout)) {
+      throw Error('Exact absolute checkout required.');
+    }
+
+    const git = async (...args: string[]) =>
+      (
+        await this.child.run(
+          'git',
+          ['-C', checkout, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
+          {
+            cwd: '/',
+            env: {
+              PATH: env.PATH,
+              GIT_CONFIG_GLOBAL: '/dev/null',
+              GIT_CONFIG_NOSYSTEM: '1',
+              GIT_OPTIONAL_LOCKS: '0',
+              GIT_NO_LAZY_FETCH: '1',
+              GIT_NO_REPLACE_OBJECTS: '1',
+            },
+            signal,
+            timeout: 30000,
+          },
+        )
+      ).trim();
+    const gitDirectory = await git('rev-parse', '--absolute-git-dir');
+    const actualCheckout = await git('rev-parse', '--show-toplevel');
+
+    if (
+      !path.isAbsolute(gitDirectory) ||
+      actualCheckout !== path.resolve(checkout) ||
+      fs.realpathSync(gitDirectory) !== gitDirectory
+    ) {
+      throw Error('Accepted source tree mismatch.');
+    }
+
+    const directory = fs.lstatSync(gitDirectory);
+
+    if (
+      !directory.isDirectory() ||
+      directory.uid !== process.geteuid?.() ||
+      (directory.mode & 0o022) !== 0
+    ) {
+      throw Error('Owner-controlled Git directory required.');
+    }
+
+    const release = fileLock(path.join(gitDirectory, 'system-bootstrapper-runtime.lock'));
+    try {
+      const wizardPath = sourceWizardPath(source.layout);
+      const packageDestination = sourceBootstrapperRoot(checkout);
+      const nested = source.layout === 'system-monorepo-v2';
+
+      if (
+        /^extensions\.partialclone$|^remote\..+\.promisor$/im.test(
+          await git('config', '--local', '--list', '--name-only'),
+        ) ||
+        (await git('rev-parse', 'HEAD')) !== source.revision ||
+        (await git('rev-parse', 'HEAD^{tree}')) !== source.tree ||
+        (await git('ls-tree', 'HEAD', ...sourceWizardPaths)) !==
+          `040000 tree ${source.wizardTree}\t${wizardPath}` ||
+        nested !== (packageDestination !== checkout)
+      ) {
+        throw Error('Accepted source tree mismatch.');
+      }
+
+      if (await git('status', '--porcelain=v1', '--untracked-files=all')) {
+        throw Error('checkout-runtime-clean-checkout-required');
+      }
+
+      const metadata = JSON.parse(
+        fs.readFileSync(path.join(packageDestination, 'package.json'), 'utf8'),
+      );
+      const version = fs.readFileSync(path.join(checkout, 'VERSION'), 'utf8').trim();
+
+      if (
+        version !== source.version ||
+        metadata.name !== '@systembootstrapper/cli' ||
+        metadata.version !== source.version ||
+        metadata.bin?.['system-bootstrapper'] !== 'dist/cli/main.js'
+      ) {
+        throw Error('checkout-runtime-checkout-package-mismatch');
+      }
+
+      prepareCheckoutRuntimeFiles(
+        this.packageRoot,
+        packageDestination,
+        gitDirectory,
+        nested,
+        signal,
+      );
+    } finally {
+      release();
+    }
   }
 
   async ready(signal?: AbortSignal, timeout = 180000): Promise<void> {

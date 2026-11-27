@@ -19,7 +19,7 @@ import { CaVerificationService } from './caVerification.service';
 export async function main(input: string[], env = process.env): Promise<void> {
   if (input.includes('--help') || input.includes('-h')) {
     console.log(
-      'Host bootstrap: container-preflight --mongodb-version X.Y.Z [--image DIGEST] [--timeout 1..120] [--planned-kernel X.Y.Z]; log-policy [--max-size 10m] [--max-files 3] [CONTAINERS]; initialize --checkout ABS --receipt-dir ABS [--install-host] [--swap-gib 0..32] [--timeout 0..3600] [--renewal-dry-run]; verify-runtime --checkout ABS baseline|check --persistence-env ABS --output ABS [--baseline ABS] [--public-images] [--timeout SECONDS] [--gitlab-token-file ABS] [--redirect-from ORIGIN]',
+      'Host bootstrap: container-preflight --mongodb-version X.Y.Z [--image DIGEST] [--timeout 1..120] [--planned-kernel X.Y.Z]; log-policy [--max-size 10m] [--max-files 3] [CONTAINERS]; initialize --checkout ABS --receipt-dir ABS [--install-host] [--swap-gib 0..32] [--timeout 0..3600] [--renewal-dry-run]; verify-runtime --checkout ABS baseline|check --persistence-env ABS --output ABS [--baseline ABS] [--public-images] [--timeout SECONDS] [--gitlab-token-file ABS] [--redirect-from ORIGIN]; prepare-checkout-runtime --checkout ABS --metadata ABS --artifact ABS',
     );
     return;
   }
@@ -45,6 +45,7 @@ export async function main(input: string[], env = process.env): Promise<void> {
       'initialize',
       'verify-runtime',
       'quickstart',
+      'prepare-checkout-runtime',
       'install-host',
       'recover-volume',
       'refresh-ca',
@@ -67,12 +68,8 @@ export async function main(input: string[], env = process.env): Promise<void> {
     command !== 'initialize' &&
     command !== 'verify-runtime' &&
     !(command === 'ca-check' && (!args.length || (args.length === 1 && args[0] === '--bundle'))) &&
-    !(
-      command === 'quickstart' &&
-      args.length === 2 &&
-      args[0] === '--metadata' &&
-      path.isAbsolute(args[1])
-    ) &&
+    command !== 'quickstart' &&
+    command !== 'prepare-checkout-runtime' &&
     !(command === 'recover-volume' && args.length === 1 && args[0] === '--verify') &&
     args.length
   ) {
@@ -158,8 +155,28 @@ export async function main(input: string[], env = process.env): Promise<void> {
           args[0] === '--bundle' ? service.bundle(checkout) : service.system(checkout, env),
         ),
       );
-    } else if (command === 'quickstart') {
-      await app.get(QuickstartService).install(checkout, args[1], env, abort.signal);
+    } else if (command === 'quickstart' || command === 'prepare-checkout-runtime') {
+      const values = parseArguments(args, [], ['--metadata', '--artifact']);
+      const service = app.get(QuickstartService);
+      const manifest = absolute(values['--metadata']);
+
+      if (command === 'quickstart') {
+        await service.install(
+          checkout,
+          manifest,
+          env,
+          abort.signal,
+          values['--artifact'] ? absolute(values['--artifact']) : undefined,
+        );
+      } else {
+        await service.prepareCheckoutRuntime(
+          checkout,
+          manifest,
+          absolute(values['--artifact']),
+          env,
+          abort.signal,
+        );
+      }
     } else if (command === 'install-host') {
       await app.get(UbuntuHostService).install(env, abort.signal);
     } else if (command === 'recover-volume') {

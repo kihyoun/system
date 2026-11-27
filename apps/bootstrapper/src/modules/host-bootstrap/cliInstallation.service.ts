@@ -2,6 +2,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
 import { environmentAssignments } from '../../common/runtime/environmentAssignments';
+import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import { checkoutRoot, sourceBootstrapperRoot } from '../../common/runtime/installationPaths';
 import { nativeProcess, type ProcessRunner } from '../../common/runtime/process';
 import { HostInstallService, acceptedMetadata, requireValue, writePrivate } from '../host/install';
@@ -175,12 +176,7 @@ export class CliInstallationService {
     return path.join(selected.PERSISTENT_DIR, 'configuration');
   }
 
-  private verifyArtifact(
-    packageRoot: string,
-    node: string,
-    receipt: NpmReceipt,
-    artifact?: string,
-  ): void {
+  verifyArtifact(packageRoot: string, node: string, receipt: NpmReceipt, artifact?: string): void {
     requireValue(absolute(artifact), 'cli-accepted-artifact-required');
     this.trusted(path.dirname(artifact), true);
     const sourceFile = path.join(packageRoot, 'assets/source.json');
@@ -428,7 +424,8 @@ export class CliInstallationService {
         source = record(release.source);
       cli = readNpmReceipt(record(release.quickstart).cli);
       requireValue(
-        cli.version === metadata.version &&
+        isMonorepoSourceLayout(source.sourceLayout) &&
+          cli.version === metadata.version &&
           cli.sourceRevision === source.revision &&
           cli.sourceTree === source.tree &&
           cli.version === release.version,
@@ -440,7 +437,7 @@ export class CliInstallationService {
         {
           sourceCommit: cli.sourceRevision,
           sourceTree: cli.sourceTree,
-          sourceLayout: 'system-monorepo-v1',
+          sourceLayout: source.sourceLayout,
           wizardSourceTree: String(source.wizardSourceTree),
         },
         String(record(images.controller).reference),
