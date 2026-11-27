@@ -3,6 +3,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { Injectable } from '@nestjs/common';
+
+export class StaleWizardDocumentation extends Error {
+  constructor(readonly section: 'chapter-sources' | 'migration-metadata') {
+    super(
+      section === 'chapter-sources'
+        ? 'Bundled Wizard docs are stale; regenerate from repository sources.'
+        : 'Bundled Wizard migration metadata is stale; regenerate from repository sources.',
+    );
+  }
+}
+
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw Error('A complete unique documentation chapter catalog is required.');
@@ -19,9 +30,7 @@ export class DocumentationSourceCheckService {
         .readFileSync(checkoutResource(root, 'config/releases/upgrade-paths.json'))
         .equals(fs.readFileSync(checkoutResource(root, 'wizard/src/docs/upgrade-paths.json')))
     ) {
-      throw Error(
-        'Bundled Wizard migration metadata is stale; regenerate from repository sources.',
-      );
+      throw new StaleWizardDocumentation('migration-metadata');
     }
 
     const content = record(
@@ -49,7 +58,7 @@ export class DocumentationSourceCheckService {
       const raw = fs.readFileSync(path.join(root, source));
 
       if (crypto.createHash('sha256').update(raw).digest('hex') !== expected) {
-        throw Error('Bundled Wizard docs are stale; regenerate from repository sources.');
+        throw new StaleWizardDocumentation('chapter-sources');
       }
 
       const sections = chapters

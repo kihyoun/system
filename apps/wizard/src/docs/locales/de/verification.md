@@ -331,11 +331,14 @@ liegen weiterhin in der Verantwortung des Betreibers.
 die versionierten Eingaben. `system-bootstrapper ci codeql-parent "$CI_PROJECT_DIR"` führt diesen geprüften Kontext
 auf dem ausgewählten vertrauenswürdigen Docker-Runner mit dessen üblichen
 CI-Identitätsvariablen aus. Der Kindcontainer ist auf 6 GiB RAM und zwei CPUs
-begrenzt; Image-Vorbereitung und Scan haben jeweils ein Zeitlimit von 15 Minuten.
-Dieser statische Job startet keine verwerfbare Plattform. SARIF-Ergebnisse,
+begrenzt. Für die Image-Vorbereitung und den Scan gilt das Zeitlimit des GitLab-Jobs.
+Der übergeordnete Prozess wartet auf das Ende des Scanners und sammelt die Berichte,
+bevor er die Ressourcen freigibt. SARIF-Ergebnisse,
 Extraktionsabdeckung, Quellidentitäten und Bereinigungsnachweise werden unter
 `test-results/codeql/` aufbewahrt. Fehlende Abdeckung oder ein beliebiger Befund
-lassen den Job fehlschlagen. Auch Fehler beim Erstellen und Starten des Containers
+lassen den Job fehlschlagen. Bei Befunden zeigt das Jobprotokoll deren Anzahl und
+den Pfad zum SARIF-Bericht. Schlägt ein Scannerbefehl oder das Einsammeln eines
+Berichts fehl, nennt das Protokoll den betroffenen Schritt. Auch Fehler beim Erstellen und Starten des Containers
 halten begrenzte, von Zugangsdaten bereinigte Ausgaben sowie Phase und Exit-Status
 fest, bevor ein Scan beginnen kann. Breitere Qualitätssuites können getrennt zur
 Einzelfallprüfung ausgeführt werden; ihre zusätzlichen Heuristiken sind nicht

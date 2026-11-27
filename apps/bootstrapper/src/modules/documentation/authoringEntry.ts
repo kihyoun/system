@@ -1,7 +1,10 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { DocumentationModule } from './documentation.module';
-import { DocumentationSourceCheckService } from './documentationSourceCheck.service';
+import {
+  DocumentationSourceCheckService,
+  StaleWizardDocumentation,
+} from './documentationSourceCheck.service';
 import { DocumentationExportService } from './documentationExport.service';
 export async function documentationMain(args: string[], root = process.cwd()): Promise<number> {
   const [action, ...options] = args;
@@ -20,6 +23,21 @@ export async function documentationMain(args: string[], root = process.cwd()): P
     return action === 'check'
       ? app.get(DocumentationSourceCheckService).check(root)
       : app.get(DocumentationExportService).export(root, options[0] === '--check');
+  } catch (error) {
+    if (error instanceof StaleWizardDocumentation) {
+      console.error(
+        JSON.stringify({
+          stage: 'docs',
+          operation: 'check',
+          section: error.section,
+          reason: 'wizard-docs-stale',
+          command: 'system-bootstrapper docs export',
+        }),
+      );
+      throw Error('wizard-docs-stale', { cause: error });
+    }
+
+    throw error;
   } finally {
     await app.close();
   }

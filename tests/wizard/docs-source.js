@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const {spawnSync} = require('node:child_process');
 const {DocumentationSourceCheckService} = require('../../apps/bootstrapper/dist/modules/documentation/documentationSourceCheck.service');
 const checker = new DocumentationSourceCheckService();
 const check = directory => checker.check(directory);
@@ -26,11 +27,21 @@ try {
   const output = path.join(root, 'apps/wizard/src/docs/content.json');
   const save = data => fs.writeFileSync(output, JSON.stringify(data));
   save(content); assert.equal(check(root), 2);
+  function checkStaleCli(section) {
+    const cli = path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js');
+    const result = spawnSync(process.execPath,[cli,'docs','check'],{cwd:root,encoding:'utf8'});
+    assert.equal(result.status,1);
+    const [diagnostic,summary] = result.stderr.trim().split('\n');
+    assert.deepEqual(JSON.parse(diagnostic),{stage:'docs',operation:'check',section,reason:'wizard-docs-stale',command:'system-bootstrapper docs export'});
+    assert.equal(summary,'System Bootstrapper: wizard-docs-stale');
+  }
   fs.writeFileSync(path.join(root, 'apps/wizard/src/docs/upgrade-paths.json'), '{}');
   assert.throws(() => check(root), /migration metadata is stale/);
+  checkStaleCli('migration-metadata');
   fs.writeFileSync(path.join(root, 'apps/wizard/src/docs/upgrade-paths.json'), graph);
   fs.appendFileSync(path.join(root, 'docs/guide.md'), 'Changed\n');
   assert.throws(() => check(root), /stale/);
+  checkStaleCli('chapter-sources');
   fs.writeFileSync(path.join(root, 'docs/guide.md'), text);
   for (const mutate of [
     c => { c.chapters.pop(); }, c => { c.chapters[1].markdown = 'Summary replacing the guide'; },
