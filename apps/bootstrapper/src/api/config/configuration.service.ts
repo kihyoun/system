@@ -1,8 +1,12 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync } from 'node:child_process';
+import {
+  type LifecycleProcess,
+  ManagedChildProcess,
+  ManagedChildFailure,
+} from '../../common/runtime/managedChild';
 import { validConfigurationSignature } from '../../common/configurationValidation';
 import type { UploadedFile, FileArray } from 'express-fileupload';
 import {
@@ -31,7 +35,10 @@ import { failureMessage } from '../../common/runtime/operationError';
 
 @Injectable()
 export class ConfigurationService {
-  constructor(private readonly runtime: RuntimeService) {}
+  constructor(
+    private readonly runtime: RuntimeService,
+    @Inject(ManagedChildProcess) private readonly child: LifecycleProcess,
+  ) {}
 
   main() {
     if (!fs.existsSync(mainConfigPath())) {
@@ -103,51 +110,89 @@ export class ConfigurationService {
     }
   }
 
-  pushZip(files: FileArray | null | undefined, input: any) {
-    const file = this.upload(files, 'bootstrapper.zip');
-    try {
-      if (input?.impact && input.impact !== configurationImpact(file.data).fingerprint) {
-        throw new SyncHttpError(409, {
-          message: 'Configuration changed since impact review. Review Push again.',
-        });
-      }
+  private run(command: 'lifecycle' | 'configuration', args: string[], env = process.env) {
+    return this.child.run(process.execPath, cliArguments(command, args), {
+      cwd: sourceCheckoutRoot(),
+      env,
+      timeout: null,
+    });
+  }
 
-      fs.writeFileSync(checkoutPath('bootstrapper.zip'), file.data);
-      const out = execFileSync(
-        process.execPath,
-        cliArguments('configuration', [
+  pushZip(files: FileArray | null | undefined, input: unknown) {
+    const file = this.upload(files, 'bootstrapper.zip');
+    const impact =
+      typeof input === 'object' && input && 'impact' in input ? input.impact : undefined;
+    return this.runtime.withMaintenance(
+      async () => {
+        if (impact && impact !== configurationImpact(file.data).fingerprint) {
+          throw new SyncHttpError(409, {
+            message: 'Configuration changed since impact review. Review Push again.',
+          });
+        }
+
+        const output = await this.importArchive(
+          file.data,
+          typeof impact === 'string' ? impact : '',
+        );
+        const mode = /^APPLY_MODE=(none|routing|restart)$/m.exec(output)?.[1] || 'restart';
+        this.runtime.status.needRestart = mode === 'restart';
+        return {
+          message: this.runtime.status.needRestart
+            ? 'Config written. Restarting system.'
+            : mode === 'routing'
+              ? 'Application routing applied. GitLab remains available.'
+              : 'Config written. No service restart required.',
+          applyMode: mode,
+          status: this.runtime.status,
+          output: output
+            .split(/\r?\n/)
+            .filter((line) => /^(?:APPLY_MODE=(?:none|routing|restart)|Ready\.)$/.test(line))
+            .map((line) => line + '\n')
+            .join(''),
+        };
+      },
+      (result) => result.applyMode === 'restart',
+    );
+  }
+
+  private async importArchive(data: Buffer, impact: string): Promise<string> {
+    const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'system-config-push-'));
+    const archive = path.join(staging, 'bootstrapper.zip');
+    let retain = false;
+    try {
+      fs.writeFileSync(archive, data, { flag: 'wx', mode: 0o600 });
+      return await this.run(
+        'configuration',
+        [
           'push',
           sourceCheckoutRoot(),
           process.env.SYSTEM_CONFIG_DIR || checkoutPath('config/system'),
-          checkoutPath('bootstrapper.zip'),
-        ]),
-        {
-          cwd: sourceCheckoutRoot(),
-          env: {
-            ...process.env,
-            SYSTEM_PUSH_IMPACT: typeof input?.impact === 'string' ? input.impact : '',
-          },
-        },
+          archive,
+        ],
+        { ...process.env, SYSTEM_PUSH_IMPACT: impact },
       );
-      const mode = /^APPLY_MODE=(none|routing|restart)$/m.exec(out.toString())?.[1] || 'restart';
-      this.runtime.status.needRestart = mode === 'restart';
-      return {
-        message: this.runtime.status.needRestart
-          ? 'Config written. Restarting system.'
-          : mode === 'routing'
-            ? 'Application routing applied. GitLab remains available.'
-            : 'Config written. No service restart required.',
-        applyMode: mode,
-        status: this.runtime.status,
-        output: out.toString(),
-      };
     } catch (error) {
-      if (error instanceof SyncHttpError) {
-        throw error;
+      retain = error instanceof ManagedChildFailure && !error.terminationConfirmed();
+      throw error;
+    } finally {
+      if (!retain) {
+        try {
+          fs.rmSync(staging, { recursive: true });
+        } catch {
+          // The import may already have committed. Preserve its result and restart decision.
+          console.error('Private configuration upload cleanup failed.');
+        }
       }
-
-      throw operationFailed();
     }
+  }
+
+  private updateFile(message: string, write: () => void) {
+    return this.runtime.withMaintenance(async () => {
+      await this.run('lifecycle', ['stop-intermediate', sourceCheckoutRoot()]);
+      write();
+      this.runtime.status.needRestart = true;
+      return { message, status: this.runtime.status, output: '' };
+    });
   }
 
   writeProject(input: any) {
@@ -165,15 +210,9 @@ export class ConfigurationService {
       } catch (error) {
         throw new SyncHttpError(400, { message: failureMessage(error) });
       }
-      console.log('Stopping intermediate Services...');
-      const out = execFileSync(
-        process.execPath,
-        cliArguments('lifecycle', ['stop-intermediate', sourceCheckoutRoot()]),
-        { cwd: sourceCheckoutRoot() },
-      );
-      fs.writeFileSync(projectConfigPath(input.projectKey), input.data);
-      this.runtime.status.needRestart = true;
-      return { message: 'New Project added.', status: this.runtime.status, output: out.toString() };
+      return this.updateFile('New Project added.', () => {
+        fs.writeFileSync(projectConfigPath(input.projectKey), input.data);
+      });
     } catch (error) {
       if (error instanceof SyncHttpError) {
         throw error;
@@ -199,19 +238,9 @@ export class ConfigurationService {
       } catch (error) {
         throw new SyncHttpError(400, { message: failureMessage(error) });
       }
-      console.log('Stopping intermediate services...');
-      const out = execFileSync(
-        process.execPath,
-        cliArguments('lifecycle', ['stop-intermediate', sourceCheckoutRoot()]),
-        { cwd: sourceCheckoutRoot() },
+      return this.updateFile('Main config written.', () =>
+        fs.writeFileSync(mainConfigPath(), file.data),
       );
-      fs.writeFileSync(mainConfigPath(), file.data);
-      this.runtime.status.needRestart = true;
-      return {
-        message: 'Main config written.',
-        status: this.runtime.status,
-        output: out.toString(),
-      };
     } catch (error) {
       if (error instanceof SyncHttpError) {
         throw error;
@@ -222,27 +251,19 @@ export class ConfigurationService {
   }
 
   deleteProjects() {
-    try {
-      console.log('Stopping intermediate services...');
-      console.log('Deleting project configurations...');
-      const out2 = execFileSync(
-        process.execPath,
-        cliArguments('configuration', [
-          'delete-projects',
-          sourceCheckoutRoot(),
-          process.env.SYSTEM_CONFIG_DIR || checkoutPath('config/system'),
-        ]),
-        { cwd: sourceCheckoutRoot() },
-      );
+    return this.runtime.withMaintenance(async () => {
+      await this.run('configuration', [
+        'delete-projects',
+        sourceCheckoutRoot(),
+        process.env.SYSTEM_CONFIG_DIR || checkoutPath('config/system'),
+      ]);
       this.runtime.status.needRestart = true;
       return {
         message: 'Deleting project configuration done.',
         status: this.runtime.status,
-        output: out2.toString(),
+        output: '',
       };
-    } catch {
-      throw operationFailed();
-    }
+    });
   }
 
   deleteMain() {
@@ -250,23 +271,6 @@ export class ConfigurationService {
       throw new SyncHttpError(404, 'File does not exist.', true);
     }
 
-    try {
-      console.log('Stopping intermediate services...');
-      const out = execFileSync(
-        process.execPath,
-        cliArguments('lifecycle', ['stop-intermediate', sourceCheckoutRoot()]),
-        { cwd: sourceCheckoutRoot() },
-      );
-      console.log('Unlink ../systen/.docker.env');
-      fs.unlinkSync(mainConfigPath());
-      this.runtime.status.needRestart = true;
-      return {
-        message: 'Main config deleted.',
-        status: this.runtime.status,
-        output: out.toString(),
-      };
-    } catch {
-      throw operationFailed();
-    }
+    return this.updateFile('Main config deleted.', () => fs.unlinkSync(mainConfigPath()));
   }
 }

@@ -1,9 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import {
-  ManagedChildFailure,
-  ManagedChildProcess,
-  type LifecycleProcess,
-} from '../../common/runtime/managedChild';
+import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
 import { sourceCheckoutRoot, cliArguments } from '../../common/runtime/installationPaths';
 import { RuntimeService } from '../runtime/runtime.service';
 import {
@@ -121,46 +117,27 @@ export class OperationsService {
     action: 'refresh-source' | 'restore' | 'stop-intermediate' | 'runner-unregister',
     message: string,
   ) {
-    const finish = this.runtime.beginMaintenance();
+    const restoring = action === 'restore';
+    return this.runtime.withMaintenance(
+      async () => {
+        // The native operation owns its lease and deadlines, independently of HTTP.
+        const cwd = sourceCheckoutRoot();
+        const command = restoring ? 'storage' : 'lifecycle';
+        const args = restoring ? ['launch', action] : [action, cwd];
+        await this.child.run(process.execPath, cliArguments(command, args), {
+          cwd,
+          env: process.env,
+          timeout: null,
+        });
 
-    if (!finish) {
-      throw new SyncHttpError(409, {
-        message: 'Wait for the current platform operation to finish.',
-      });
-    }
+        if (restoring || action === 'refresh-source') {
+          this.runtime.status.needRestart = true;
+        }
 
-    let confirmExit: (() => boolean) | undefined,
-      restartPending = false;
-    try {
-      // The native operation owns its lease and deadlines, independently of HTTP.
-      const cwd = sourceCheckoutRoot();
-      const restoring = action === 'restore';
-      const command = restoring ? 'storage' : 'lifecycle';
-      const args = restoring ? ['launch', action] : [action, cwd];
-      await this.child.run(process.execPath, cliArguments(command, args), {
-        cwd,
-        env: process.env,
-        timeout: null,
-      });
-
-      if (restoring || action === 'refresh-source') {
-        this.runtime.status.needRestart = true;
-      }
-
-      // Keep the admission guard through response delivery when Sync will restart.
-      restartPending = restoring || action === 'stop-intermediate';
-      return { message, status: this.runtime.status, output: '' };
-    } catch (error) {
-      if (error instanceof ManagedChildFailure && !error.terminationConfirmed()) {
-        confirmExit = () => error.terminationConfirmed();
-      }
-
-      throw operationFailed();
-    } finally {
-      if (!restartPending) {
-        finish(confirmExit);
-      }
-    }
+        return { message, status: this.runtime.status, output: '' };
+      },
+      () => restoring || action === 'stop-intermediate',
+    );
   }
 
   async harvest() {

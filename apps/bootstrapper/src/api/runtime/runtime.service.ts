@@ -1,3 +1,5 @@
+import { ManagedChildFailure } from '../../common/runtime/managedChild';
+import { operationFailed, SyncHttpError } from '../http/syncHttpError';
 import { failureMessage } from '../../common/runtime/operationError';
 import { Injectable } from '@nestjs/common';
 import fs from 'node:fs';
@@ -60,20 +62,36 @@ export class RuntimeService {
     return this.maintenance !== undefined;
   }
 
-  beginMaintenance(): ((confirmExit?: () => boolean) => void) | undefined {
+  /** Serialize mutations before the native helper opens its durable lease. */
+  async withMaintenance<T>(
+    operation: () => Promise<T>,
+    willRestart?: (result: T) => boolean,
+  ): Promise<T> {
     if (this.operationBusy() || this.upgradeBusy()) {
-      return undefined;
+      throw new SyncHttpError(409, {
+        message: 'Wait for the current platform operation to finish.',
+      });
     }
 
     const owner: { confirmExit?: () => boolean } = {};
     this.maintenance = owner;
-    return (confirmExit) => {
-      if (confirmExit) {
-        owner.confirmExit = confirmExit;
+    try {
+      const result = await operation();
+
+      if (!willRestart?.(result)) {
+        this.maintenance = undefined;
+      }
+
+      return result;
+    } catch (error) {
+      if (error instanceof ManagedChildFailure && !error.terminationConfirmed()) {
+        owner.confirmExit = () => error.terminationConfirmed();
       } else {
         this.maintenance = undefined;
       }
-    };
+
+      throw error instanceof SyncHttpError ? error : operationFailed();
+    }
   }
 
   snapshot() {

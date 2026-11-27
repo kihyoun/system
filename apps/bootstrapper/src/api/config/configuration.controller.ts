@@ -53,14 +53,16 @@ export class ConfigurationController {
   }
 
   @Post('zip')
-  pushZip(@Req() request: Request, @Res() response: Response) {
-    const result = this.config.pushZip(request.files, request.body);
+  async pushZip(@Req() request: Request, @Res() response: Response) {
+    const result = await this.config.pushZip(request.files, request.body);
 
     if (result.applyMode === 'restart') {
-      this.runtime.restartAfterResponse(response);
+      this.runtime.restartAfterResponse(response, { onDisconnect: true });
     }
 
-    response.status(200).json(result);
+    if (!response.destroyed) {
+      response.status(200).json(result);
+    }
   }
 
   @Post('main')

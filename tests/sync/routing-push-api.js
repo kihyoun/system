@@ -12,18 +12,24 @@ paths.checkoutRoot = () => root;
 paths.checkoutPath = (...parts) => path.join(root, ...parts);
 process.env.SYSTEM_CONFIG_DIR = path.join(root, 'state'); process.env.SYNC_USER = 'fixture'; process.env.SYNC_PASS = 'fixture-password';
 let server, application;
-const execute = child.execFileSync;
-child.execFileSync = (command, args, options) => {
-  if(command!==process.execPath)return execute(command,args,options);
+const {ManagedChildProcess} = require(path.join(source,'apps/bootstrapper/dist/common/runtime/managedChild'));
+let releasePush, pausePush, pendingArchive;
+const nativePush = async (command, args, options) => {
+  assert.equal(command, process.execPath);
   assert(args[0].endsWith('/dist/cli/main.js'));
   assert.equal(args[1],'configuration');
   assert.equal(args[2],'push','route-only Push must not stop GitLab or the platform');
+  const archive = args[5];
+  assert.equal(fs.statSync(archive).mode & 0o777, 0o600);
+  assert.notEqual(archive, path.join(root, 'bootstrapper.zip'));
+  pendingArchive = archive;
+  if (pausePush) await new Promise(resolve => {releasePush = resolve;});
   const {ConfigurationService}=require(path.join(source,'apps/bootstrapper/dist/modules/configuration/configuration.service'));
   const {NativeProcessRunner}=require(path.join(source,'apps/bootstrapper/dist/common/runtime/process'));
   const routing={run(value){assert.equal(value.action,'apply');fs.appendFileSync(path.join(root,'apply-trace'),value.projects.join(' ')+'\n');if(fs.existsSync(path.join(root,'fail-apply')))throw Error('Injected routing failure');}};
   const service=new ConfigurationService(new NativeProcessRunner(),routing);
-  const mode=service.push({root,state:path.join(root,'state'),archive:path.join(root,'bootstrapper.zip'),fingerprint:options.env.SYSTEM_PUSH_IMPACT});
-  return Buffer.from('APPLY_MODE='+mode+'\nReady.\n');
+  const mode=service.push({root,state:path.join(root,'state'),archive,fingerprint:options.env.SYSTEM_PUSH_IMPACT});
+  return 'APPLY_MODE='+mode+'\nprivate-fixture-native-output\nReady.\n';
 };
 child.execFile = child.spawn = () => { throw Error('GitLab and service transports are forbidden.'); };
 const cube = fs.readFileSync(path.join(source, 'infrastructure/system/.docker.env.example'), 'utf8').slice(0, 1184);
@@ -38,6 +44,7 @@ const log = console.log; console.log = () => {};
 const {bootstrap: startSync} = require(path.join(source, 'apps/bootstrapper/dist/api/bootstrap'));
 (async () => {
   application = await startSync({port: 0, host: '127.0.0.1'});
+  application.get(ManagedChildProcess).run = nativePush;
   server = application.getHttpServer();
   try {
     while (!server.listening) await new Promise(resolve => setTimeout(resolve, 5));
@@ -59,8 +66,27 @@ const {bootstrap: startSync} = require(path.join(source, 'apps/bootstrapper/dist
     assert(!fs.existsSync(path.join(root, 'apply-trace')));
     response = await upload('/config/zip', changed + 'BETA_HOST="changed.example.test"\n', plan.fingerprint);
     assert.equal(response.status, 409, 'a different reviewed plan cannot be applied');
-    response = await upload('/config/zip', changed, plan.fingerprint); assert.equal(response.status, 200);
-    const applied = await response.json(); assert.equal(applied.applyMode, 'routing'); assert.equal(applied.status.needRestart, false);
+    pausePush = true;
+    const pending = upload('/config/zip', changed, plan.fingerprint);
+    const until = Date.now() + 10000;
+    while (!releasePush && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(typeof releasePush, 'function');
+    assert.equal((await fetch(base + '/status', {headers})).status, 200, 'status responds during native Push');
+    assert.equal((await upload('/config/zip', changed, plan.fingerprint)).status, 409);
+    assert(fs.existsSync(pendingArchive));
+    releasePush();
+    pausePush = false;
+    response = await pending;
+    assert.equal(response.status, 200);
+    assert(!fs.existsSync(pendingArchive));
+    const applied = await response.json(); assert.equal(applied.applyMode, 'routing'); assert.equal(applied.output, 'APPLY_MODE=routing\nReady.\n'); assert.equal(applied.status.needRestart, false);
+    const authenticatedFetch = await fetch(base + '/config/main', {headers});
+    assert.equal(authenticatedFetch.status, 200);
+    const saved = (await authenticatedFetch.json()).data;
+    assert.equal(saved, main);
+    assert.equal(saved[807], '$');
+    assert.equal(require('node:crypto').createHash('md5').update(saved.slice(0,1184), 'ascii').digest('hex'),
+      'bd4a8426355824593a5e21ad759830c1');
     assert.equal(fs.readFileSync(projectFile, 'utf8'), changed);
     assert.equal(fs.readFileSync(path.join(root, 'apply-trace'), 'utf8'), 'sample\n');
     assert.equal((await fetch(base + '/status', {headers})).status, 200, 'Sync remains available after routing Push');

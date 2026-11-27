@@ -30,6 +30,8 @@ The project worker sends each request to the native GitLab CLI through stdin. At
 
 A launched GitLab write can succeed remotely even when its CLI returns an error or an incomplete response. Check the recorded project, pipeline or environment operation before any retry. A refusal before spawn has no remote side effect. Disconnecting a Wizard request leaves the existing job running. The job result can be observed again using its original operation identity.
 
+Configuration Push, direct configuration edits and deletion use the same Sync admission guard as native maintenance. Authenticated status reads remain available while the helper owns the operation. Push receives the uploaded ZIP in a private per-request temporary directory. The controller removes it after native settlement. If a process group cannot be confirmed stopped, reconcile the native operation before removing the corresponding `system-config-push-*` directory from the controller's temporary filesystem. A successful Push requiring a restart completes that restart after its response or after the initiating client disconnects.
+
 ## Storage and upgrade settlement
 
 Harvest and restore use local filesystem paths in an owned storage helper. Local rsync can spend time scanning directories or waiting for a filesystem flush without writing to stdout. The copy and its Docker attachment have no elapsed deadline. An operator can inspect the exact labelled helper while it runs. A disconnected client cannot establish its exit status. Completion requires a matching immutable container ID, terminal Docker state, released ownership, removal of the exact helper and, for coordinated backup, the native completion stamp. See the [recovery contract](../RECOVERY_CONTRACT.md) for inspection after interruption.

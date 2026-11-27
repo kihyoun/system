@@ -129,14 +129,24 @@ test(
   },
 );
 
-test('fast native exits retain a verifiable group identity', async (t) => {
+test('fast native exits retain group identity and release observers, descriptors and abort listeners across batches', async (t) => {
   const { options, runner } = fixture(t);
-
+  const { signal } = new AbortController();
+  await runner.run('/bin/true', [], { ...options, signal });
+  const descriptors = () => fs.readdirSync('/proc/self/fd').length;
+  const baseline = descriptors();
   for (let batch = 0; batch < 5; batch++) {
-    const results = await Promise.all(
-      Array.from({ length: 10 }, () => runner.run('/bin/true', [], options)),
-    );
-    assert(results.every((result) => result === ''));
+    const commands = Array.from({ length: 10 }, () => runner.start('/bin/true', [], { ...options, signal }));
+    const observers = commands.map(command => {
+      const detached = follow(command);
+      detached.subscription.unsubscribe();
+      return follow(command);
+    });
+    const results = await Promise.all(commands.map(command => command.result));
+    assert(results.every(result => result === ''));
+    assert(observers.every(observer => observer.completed() && observer.subscription.closed));
+    assert.equal(getEventListeners(signal, 'abort').length, 0);
+    await waitFor(() => descriptors() <= baseline);
   }
 });
 
