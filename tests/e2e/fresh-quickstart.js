@@ -270,7 +270,7 @@ async function run(candidate) {
 
     const loaded = JSON.parse(await candidate.inner(['image', 'inspect', spec.images.candidate.id, spec.images.wizard.id]));
     const facts = imageFacts(loaded, spec);
-    await write('registry.yml', 'version: 0.1\nlog:\n  level: error\nstorage:\n  filesystem:\n    rootdirectory: ' +
+    await write('registry.yml', 'version: 0.1\nlog:\n  level: error\ndatabase:\n  enabled: false\nstorage:\n  filesystem:\n    rootdirectory: ' +
       fixture + '/registry-store\nhttp:\n  addr: ' + registry + '\n');
     await candidate.inner(['run', '--detach', '--name', owned.mirrorName, '--label', ownerLabel + '=' + candidate.id,
       '--network', 'host', '--user', '0:0', '--memory', '256m', '--cpus', '0.5',
