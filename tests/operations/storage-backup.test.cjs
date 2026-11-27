@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
+const {exportFixture}=require('../shared/coordinated-backup-fixture');
 const core=require('../../apps/bootstrapper/dist/modules/storage/coordinatedBackup');
 const normalizePreview=require('../../apps/bootstrapper/dist/common/runtime/previewSettings').normalizePreview;
 const backup={...core,capture: state=>core.capture(state,normalizePreview),runWorkflow: options=>core.runWorkflow({...options,normalizePreview})};
@@ -19,7 +20,7 @@ function fixture(run) {
     fs.writeFileSync(path.join(state,'.projects.env/.wizard.env'),logo+"\nPROJECT_NAME='wizard'\n");
     const publish=generation=>{
       const snapshot=path.join(seed,'snapshots',generation);fs.mkdirSync(snapshot,{recursive:true});
-      fs.writeFileSync(path.join(snapshot,'manifest.json'),JSON.stringify({format:'system-bootstrapper-seed-v2',consistency:'gitlab-stopped',completedAt:'2026-01-01T00:00:00.000Z',gitlabImage:'gitlab/test:1',gitlabImageId:'sha256:'+'b'.repeat(64)}));
+      fs.writeFileSync(path.join(snapshot,'manifest.json'),JSON.stringify({format:'system-bootstrapper-seed-v2',consistency:'gitlab-stopped',entries:[],completedAt:'2026-01-01T00:00:00.000Z',gitlabImage:'gitlab/test:1',gitlabImageId:'sha256:'+'b'.repeat(64)}));
       if(fs.existsSync(path.join(seed,'current')))fs.unlinkSync(path.join(seed,'current'));
       fs.symlinkSync('snapshots/'+generation,path.join(seed,'current'));
     };
@@ -38,7 +39,7 @@ test('native lease spans exact capture, Harvest and export; prior generations re
       assert.equal(captured.seedAssociation.generation,'new');
       assert.deepEqual(captured.seedAssociation.configurationFiles,backup.checksums(backup.capture(options.state)));
       assert.ok(fs.existsSync(path.join(options.certbot,'.system-bootstrapper-certificate-lock')));
-      fs.writeFileSync(output,'fixture ZIP');
+      exportFixture(input,output);
     }});
     assert.equal(result.state,'ready');assert.equal(result.seed.status,'completed');
     assert.ok(fs.existsSync(path.join(options.seed,'snapshots/old/manifest.json')));
@@ -73,7 +74,7 @@ test('renewal lease conflicts fail before Harvest without removing another owner
 }));
 test('TLS cleanup failure cannot leave a ready pair claim',()=>fixture(options=>{
   assert.throws(()=>backup.runWorkflow({...options,harvest:()=>options.publish('new'),exporter:(input,output)=>{
-    fs.writeFileSync(output,'fixture ZIP');
+    exportFixture(input,output);
     fs.writeFileSync(path.join(options.certbot,'.system-bootstrapper-certificate-lock/other-owner'),'must not remove');
   }}),/certificate-lease-cleanup-failed/);
   const result=JSON.parse(fs.readFileSync(path.join(backup.directory(options.state,options.id),'status.json')));

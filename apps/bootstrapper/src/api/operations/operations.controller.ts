@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Get,
   Header,
@@ -36,8 +37,14 @@ export class OperationsController {
   @Post('command/backup')
   @HttpCode(202)
   @Header('Cache-Control', 'no-store')
-  backup() {
-    return this.operations.backup();
+  backup(@Body() body: unknown) {
+    return this.operations.backup(body);
+  }
+
+  @Get('backup/latest')
+  @Header('Cache-Control', 'no-store')
+  backupLatest() {
+    return { operation: this.operations.backupLatest() };
   }
 
   @Get('backup/:id')

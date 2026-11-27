@@ -6,6 +6,7 @@ import { RuntimeService } from '../runtime/runtime.service';
 import {
   startBackupWorkflow,
   backupWorkflowStatus,
+  backupWorkflowLatest,
   backupWorkflowDownload,
 } from './coordinatedBackupWorkflow';
 import { tokenOverview } from './tokenOverview';
@@ -42,19 +43,43 @@ export class OperationsService {
     }
   }
 
-  backup() {
+  backup(input?: unknown) {
+    const body = input === undefined ? {} : input;
+
+    if (
+      body === null ||
+      typeof body !== 'object' ||
+      Array.isArray(body) ||
+      Object.keys(body).some((key) => key !== 'protectSeed') ||
+      ('protectSeed' in body && typeof body.protectSeed !== 'boolean')
+    ) {
+      throw new SyncHttpError(400, { message: 'Invalid coordinated backup options.' });
+    }
+
     this.ensureIdle();
     this.runtime.status.harvestInProgress = true;
     try {
-      return startBackupWorkflow(this.child, () => {
-        this.runtime.status.harvestInProgress = false;
-      });
+      return startBackupWorkflow(
+        this.child,
+        () => {
+          this.runtime.status.harvestInProgress = false;
+        },
+        'protectSeed' in body && body.protectSeed === true,
+      );
     } catch {
       this.runtime.status.harvestInProgress = false;
       throw new SyncHttpError(409, {
         message:
           'The coordinated backup could not be started. Check backup storage and operation status.',
       });
+    }
+  }
+
+  backupLatest() {
+    try {
+      return backupWorkflowLatest();
+    } catch {
+      throw new SyncHttpError(409, { message: 'Backup status is unavailable.' });
     }
   }
 

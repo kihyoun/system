@@ -105,17 +105,26 @@ function EnglishSwitch() {
   return <button onClick={() => setLocale('en')}>English</button>;
 }
 it('translates an existing backup failure when switching languages without repeating the backup', async () => {
-  const request = vi.fn().mockRejectedValue(Error('operator backend secret'));
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ operation: null })
+    .mockRejectedValue(Error('operator backend secret'));
   render(
     <I18nProvider>
       <EnglishSwitch />
-      <BackupWorkflowDialog sync={{ diagnosticRequest: request }} onClose={vi.fn()} />
+      <BackupWorkflowDialog
+        sync={{ diagnosticRequest: request, downloadBackup: vi.fn() }}
+        onClose={vi.fn()}
+      />
     </I18nProvider>,
   );
-  fireEvent.click(screen.getByRole('button', { name: 'Seed 및 설정 백업' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('백업에 실패했습니다.');
+  const start = screen.getByRole('button', { name: 'Seed 및 설정 백업' });
+  await waitFor(() => expect(start).toBeEnabled());
+  fireEvent.click(start);
+  expect(await screen.findByRole('alert')).toHaveTextContent('백업 시작을 확인할 수 없습니다.');
   fireEvent.click(screen.getByRole('button', { name: 'English', hidden: true }));
-  expect(screen.getByRole('alert')).toHaveTextContent('Backup failed.');
-  expect(request).toHaveBeenCalledExactlyOnceWith('/command/backup', {});
+  expect(screen.getByRole('alert')).toHaveTextContent('Backup submission could not be confirmed.');
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenLastCalledWith('/command/backup', {});
   expect(document.body.textContent).not.toContain('operator backend secret');
 });

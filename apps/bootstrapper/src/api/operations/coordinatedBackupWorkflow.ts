@@ -3,38 +3,36 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { LifecycleProcess } from '../../common/runtime/managedChild';
 import { configDirectory } from '../../modules/configuration/statePaths';
-import * as native from '../../modules/storage/coordinatedBackup';
+import {
+  operationDirectory,
+  latestBackupId,
+  readBackupStatus,
+  writeStatus,
+  type BackupStatus,
+} from '../../modules/storage/backupRecord';
+import {
+  readBackupConfiguration,
+  verifyBackupAvailability,
+} from '../../modules/storage/backupPair';
 import { checkoutRoot, cliArguments } from '../../common/runtime/installationPaths';
+
 const active = new Set<string>();
-function operationDirectory(id: string): string {
-  if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) {
-    throw Error('invalid-backup-operation');
-  }
-
-  const parent = path.resolve(configDirectory(), '.coordinated-backups');
-  const root = path.resolve(parent, path.basename(id));
-
-  if (
-    path.dirname(root) !== parent ||
-    fs.lstatSync(parent).isSymbolicLink() ||
-    fs.lstatSync(root).isSymbolicLink()
-  ) {
-    throw Error('unsafe-backup-directory');
-  }
-
-  return root;
-}
 
 /** Call only after authentication and ordinary operation-busy guards. */
-export function startBackupWorkflow(child: LifecycleProcess, onFinished: () => void): any {
-  if (active.size || fs.existsSync(path.join(configDirectory(), '.storage-operation-lock'))) {
+export function startBackupWorkflow(
+  child: LifecycleProcess,
+  onFinished: () => void,
+  protectSeed = false,
+): BackupStatus {
+  const state = configDirectory();
+
+  if (active.size || fs.existsSync(path.join(state, '.storage-operation-lock'))) {
     throw Error('storage-operation-busy');
   }
 
   const id = crypto.randomBytes(16).toString('hex');
-  const root = native.directory(configDirectory(), id);
-  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  native.writeStatus(root, {
+  const root = operationDirectory(state, id, true);
+  writeStatus(root, {
     format: 'system-coordinated-backup-v1',
     id,
     state: 'working',
@@ -42,25 +40,27 @@ export function startBackupWorkflow(child: LifecycleProcess, onFinished: () => v
     startedAt: new Date().toISOString(),
     seed: null,
     configuration: { status: 'pending' },
+    retention: protectSeed ? 'protected' : 'managed',
   });
   active.add(id);
   const finish = () => {
-    active.delete(id);
     try {
-      const status = backupWorkflowStatus(id);
+      const status = readBackupStatus(state, id);
 
-      if (['working', 'interrupted'].includes(status.state)) {
-        native.writeStatus(root, {
+      if (status.state === 'working' || (status.state === 'ready' && !status.helperCompletedAt)) {
+        writeStatus(root, {
           ...status,
           state: 'interrupted',
           phase: 'needs-inspection',
-          error: 'backup-helper-completion-unconfirmed',
+          completedAt: new Date().toISOString(),
+          error: status.error ?? 'backup-helper-completion-unconfirmed',
           configuration: { status: 'unavailable' },
         });
       }
     } catch {
       // A removed or corrupt checkpoint remains unavailable to status readers.
     } finally {
+      active.delete(id);
       onFinished();
     }
   };
@@ -81,15 +81,16 @@ export function startBackupWorkflow(child: LifecycleProcess, onFinished: () => v
   return backupWorkflowStatus(id);
 }
 
-export function backupWorkflowStatus(id: string): any {
-  const root = operationDirectory(id);
-  const status = JSON.parse(fs.readFileSync(path.join(root, 'status.json'), 'utf8'));
+export function backupWorkflowStatus(id: string): BackupStatus {
+  const status = readBackupStatus(configDirectory(), id);
 
   if (status.state === 'ready' && !status.helperCompletedAt) {
     return {
       ...status,
       state: active.has(id) ? 'working' : 'interrupted',
       phase: active.has(id) ? 'releasing-leases' : 'needs-inspection',
+      elapsedMs: Math.max(0, Date.now() - Date.parse(status.startedAt)),
+      configuration: { status: 'unavailable' },
     };
   }
 
@@ -97,7 +98,13 @@ export function backupWorkflowStatus(id: string): any {
     return { ...status, state: 'interrupted', phase: 'needs-inspection' };
   }
 
-  return status;
+  return verifyBackupAvailability(configDirectory(), status);
+}
+
+export function backupWorkflowLatest(): BackupStatus | null {
+  const state = configDirectory();
+  const id = [...active][0] ?? latestBackupId(state);
+  return id ? backupWorkflowStatus(id) : null;
 }
 
 /** A response finish confirms transfer only; the browser must confirm saving. */
@@ -106,29 +113,5 @@ export function backupWorkflowDownload(id: string): {
   sha256: string;
   bytes: Buffer;
 } {
-  const status = backupWorkflowStatus(id);
-
-  if (status.state !== 'ready' || status.configuration.status !== 'ready') {
-    throw Error('configuration-backup-unavailable');
-  }
-
-  const filename = path.join(operationDirectory(id), 'bootstrapper.zip');
-  const descriptor = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-  try {
-    const stat = fs.fstatSync(descriptor);
-
-    if (!stat.isFile() || stat.size > 50 * 1024 * 1024) {
-      throw Error('configuration-backup-checksum-mismatch');
-    }
-
-    const bytes = fs.readFileSync(descriptor);
-
-    if (crypto.createHash('sha256').update(bytes).digest('hex') !== status.configuration.sha256) {
-      throw Error('configuration-backup-checksum-mismatch');
-    }
-
-    return { filename, sha256: status.configuration.sha256, bytes };
-  } finally {
-    fs.closeSync(descriptor);
-  }
+  return readBackupConfiguration(configDirectory(), id);
 }

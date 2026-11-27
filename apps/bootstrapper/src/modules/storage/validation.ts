@@ -71,13 +71,13 @@ function resolveHost(value: string, hostRoot = '/host') {
   );
   return selected;
 }
-function checkUuid(uuid: string | undefined, device: string) {
+function checkUuid(uuid: string | undefined, device: string, hostRoot: string) {
   if (!uuid) {
     return;
   }
 
   requireValue(/^[A-Za-z0-9-]+$/.test(uuid), 'invalid-filesystem-identity');
-  const file = '/host/dev/disk/by-uuid/' + uuid;
+  const file = hostRoot + '/dev/disk/by-uuid/' + uuid;
   let stat;
   try {
     stat = fs.statSync(file, { bigint: true });
@@ -163,8 +163,8 @@ export function validate(
     requireValue(covering(rows, selected).target === liveRow.target, 'nested-live-storage-mount');
   }
   requireValue(seedRow.options.includes('rw'), 'seed-target-not-writable');
-  checkUuid(spec.PERSISTENT_UUID, liveRow.device);
-  checkUuid(spec.SEED_UUID, seedRow.device);
+  checkUuid(spec.PERSISTENT_UUID, liveRow.device, hostRoot);
+  checkUuid(spec.SEED_UUID, seedRow.device, hostRoot);
   requireValue(
     !['vfat', 'msdos', '9p', 'drvfs'].includes(seedRow.type),
     'backup-requires-POSIX-filesystem',

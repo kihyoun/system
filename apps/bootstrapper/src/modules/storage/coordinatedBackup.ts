@@ -4,7 +4,20 @@ import crypto from 'node:crypto';
 import { ProcessRunner, nativeProcess } from '../../common/runtime/process';
 import { uncertainFailure } from '../../common/runtime/operationError';
 import { StorageError, preserveStorageFailure, requireValue } from './types';
-import { durableDirectory } from './manifest';
+import {
+  directory,
+  operationDirectory,
+  readBackupStatus,
+  readRecordFile,
+  writeStatus,
+  sha256,
+  type CompletedSeed,
+  type BackupStatus,
+} from './backupRecord';
+import { eligiblePairedSeeds, verifyBackupZip, type PairedSeedEligibility } from './backupPair';
+
+export { directory, writeStatus } from './backupRecord';
+export type { CompletedSeed, BackupStatus } from './backupRecord';
 import { helperLeaseReleased } from './lease';
 export type PreviewNormalizer = (input: unknown) => unknown;
 export interface ConfigurationCapture {
@@ -12,26 +25,6 @@ export interface ConfigurationCapture {
   projects: { filename: string; data: string }[];
   previewSetup?: unknown;
   seedAssociation?: Record<string, unknown>;
-}
-export interface CompletedSeed {
-  generation: string;
-  manifest: string;
-  manifestSha256: string;
-  completedAt: string;
-  gitlabImage: string;
-  gitlabImageId: string;
-}
-export interface BackupStatus {
-  format: string;
-  id: string;
-  startedAt: string;
-  state: string;
-  phase: string;
-  seed: (CompletedSeed & { location: string; status: string }) | null;
-  configuration: { status: string; filename?: string; sha256?: string; download?: string };
-  completedAt?: string;
-  helperCompletedAt?: string;
-  error?: string;
 }
 export interface BackupWorkflowOptions {
   state: string;
@@ -42,20 +35,8 @@ export interface BackupWorkflowOptions {
   harvest(token: string): void;
   exporter(input: string, output: string): void;
   normalizePreview: PreviewNormalizer;
+  afterPaired?(seed: CompletedSeed, eligible: PairedSeedEligibility): void;
   now?: () => string;
-}
-const sha256 = (bytes: string | Buffer) => crypto.createHash('sha256').update(bytes).digest('hex');
-export function directory(state: string, id: string) {
-  requireValue(/^[a-f0-9]{32}$/.test(id), 'invalid-backup-operation');
-  return path.join(state, '.coordinated-backups', id);
-}
-export function writeStatus(root: string, value: BackupStatus) {
-  fs.writeFileSync(path.join(root, '.status-next'), JSON.stringify(value) + '\n', {
-    mode: 0o600,
-    flush: true,
-  });
-  fs.renameSync(path.join(root, '.status-next'), path.join(root, 'status.json'));
-  durableDirectory(root);
 }
 export function capture(state: string, normalizePreview: PreviewNormalizer) {
   const names = fs
@@ -140,15 +121,19 @@ export function runWorkflow({
   harvest,
   exporter,
   normalizePreview,
+  afterPaired,
   seedTarget = seed,
   now = () => new Date().toISOString(),
 }: BackupWorkflowOptions): BackupStatus {
-  const root = directory(state, id);
+  const root = operationDirectory(state, id);
+  const initial = fs.existsSync(path.join(root, 'status.json'))
+    ? readBackupStatus(state, id)
+    : undefined;
   requireValue(
-    fs.realpathSync(root) === root && fs.statSync(root).isDirectory(),
-    'unsafe-backup-operation',
+    !initial || (initial.state === 'working' && initial.phase === 'preflight'),
+    'backup-operation-already-started',
   );
-  const startedAt = now();
+  const startedAt = initial?.startedAt ?? now();
   let result: BackupStatus = {
     format: 'system-coordinated-backup-v1',
     id,
@@ -157,6 +142,7 @@ export function runWorkflow({
     phase: 'capturing-configuration',
     seed: null,
     configuration: { status: 'pending' },
+    retention: initial?.retention === 'managed' ? 'managed' : 'protected',
   };
   const update = (changes: Partial<BackupStatus>) => {
     result = { ...result, ...changes };
@@ -236,18 +222,18 @@ export function runWorkflow({
       throw exportFailure;
     }
 
-    requireValue(
-      fs.lstatSync(output).isFile() && !fs.lstatSync(output).isSymbolicLink(),
-      'configuration-export-failed',
-    );
+    const bytes = readRecordFile(output, 50 * 1024 ** 2);
+    update({ phase: 'verifying-pair' });
+    verifyBackupZip(bytes, id, snapshot, files);
     update({
       state: 'ready',
+      pairAvailability: 'available',
       phase: 'awaiting-download',
       completedAt: now(),
       configuration: {
         status: 'ready',
         filename: 'bootstrapper.zip',
-        sha256: sha256(fs.readFileSync(output)),
+        sha256: sha256(bytes),
         download: 'not-confirmed',
       },
     });
@@ -313,6 +299,15 @@ export function runWorkflow({
 
   if (failure !== undefined) {
     throw failure;
+  }
+
+  if (result.seed && afterPaired) {
+    try {
+      afterPaired(result.seed, eligiblePairedSeeds(state, result.seed, seed));
+    } catch {
+      // The verified replacement and its ZIP remain recoverable when retention cannot finish.
+      update({ retentionError: 'seed-retention-incomplete' });
+    }
   }
 
   return result;
