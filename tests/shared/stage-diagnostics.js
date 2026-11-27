@@ -12,6 +12,7 @@ const REASONS = new Set([
   'historical-wizard-index-required',
   'historical-wizard-route-mismatch',
   ...guidedOperations.map(operation => 'public-upgrade-native-' + operation + '-failed'),
+  'prebuilt-layout-handoff-failed',
   'public-upgrade-fixture-credential-unverified',
   'public-upgrade-guided-credential-bootstrap-unverified',
   'public-upgrade-guided-credential-revocation-unverified',

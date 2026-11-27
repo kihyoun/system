@@ -138,6 +138,7 @@ function prepareSource(output, previous, env = process.env, execute = execFileSy
   required(/^[a-f0-9]{40}$/.test(env.CI_COMMIT_SHA || ''), 'public-upgrade-exact-source-required');
   try {
     git(['init', source]);
+    fs.chmodSync(path.join(source, '.git'), 0o700);
     git(['-C', source, 'fetch', '--depth=1', root, env.CI_COMMIT_SHA]);
     git(['-C', source, 'checkout', '--detach', env.CI_COMMIT_SHA]);
     git(['-C', source, 'fetch', '--depth=1', previous.source.repository, previous.source.revision]);
@@ -368,8 +369,15 @@ class NativeCLI {
     // containers from the restored candidate are not the selected public pair.
     await replaceControllerAndWait(candidate, baseline, previous.images.controller.imageId,
       previous.images.wizard.imageId, this.fixture);
-    if (guided) required((await this.invoke(['guided-credential-ready'])).ready === true,
-      'public-upgrade-guided-credential-bootstrap-unverified');
+    if (guided) {
+      try {
+        this.layoutHandoff = await require('./prebuilt-layout').verify(this, runtimeVolumes);
+      } catch {
+        throw Error('prebuilt-layout-handoff-failed');
+      }
+      required((await this.invoke(['guided-credential-ready'])).ready === true,
+        'public-upgrade-guided-credential-bootstrap-unverified');
+    }
   }
 
   async invoke(args) {
@@ -409,8 +417,10 @@ class NativeCLI {
     ])].map(code => [diagnostics.marker + code, 'public-upgrade-native-' + operation + '-' + code]),
     ...storageFailures.filter(storageWrapper)]);
     try {
-      const raw = await candidate.inner([...command, candidate.spec.images.candidate.id,
-        this.fixture + '/source/tests/e2e/public-upgrade-host.js', ...args], {timeout: 1200000, failureCodes});
+      const entry = this.layoutHandoff?.checkoutHydrated
+        ? this.fixture + '/source/apps/bootstrapper/dist/modules/testing/publicUpgradeHostEntry.js'
+        : this.fixture + '/source/tests/e2e/public-upgrade-host.js';
+      const raw = await candidate.inner([...command, candidate.spec.images.candidate.id, entry, ...args], {timeout: 1200000, failureCodes});
       return JSON.parse(raw.split('\n').at(-1));
     } catch (error) {
       if (['canceled-or-overall-timeout', 'readiness-timeout', 'candidate-overall-timeout', 'candidate-cleanup-timeout'].includes(error.message)) throw error;
@@ -697,6 +707,8 @@ async function run(candidate, expected, dependencies = {}) {
         if (guided) await routed.verifyRoutedBuild(candidate);
         required(JSON.stringify(await read(candidate)) === JSON.stringify(files), 'public-upgrade-original-configuration-not-restored');
       }
+      if (guided) required(native.layoutHandoff?.checkoutHydrated && native.layoutHandoff?.freshSelectionVerified &&
+        native.layoutHandoff?.releasedLayoutRefused, 'prebuilt-layout-handoff-failed');
       evidence = {fromVersion: fixture.edge.from, toVersion: fixture.edge.to,
         fromSourceRevision: fixture.metadata.source.revision, fromControllerImageId: oldController, fromWizardImageId: oldWizard,
         configurationPreserved: true, dataPreserved: true, runnerRegistryVerified: true, rollbackVerified: true,
@@ -719,6 +731,7 @@ async function run(candidate, expected, dependencies = {}) {
       }
     }
     candidate.evidence.publicUpgrade = evidence;
+    if (guided) candidate.evidence.prebuiltLayout = native.layoutHandoff;
   });
 }
 async function prepareGitlabMigration(candidate,expected) {

@@ -575,8 +575,29 @@ remote operation completed successfully.
 and before its existing cold database rollback. Preparation selects the explicit
 previous public release from the upgrade graph, verifies public manifest/config
 digests separately from recorded daemon IDs and source/job labels, and retains a
-clean target checkout with both releases' Git objects and Wizard gitlinks. No
-second platform is allocated.
+clean target checkout with both releases' Git objects and their declared Wizard
+tree or historical gitlink. The database migration is a separate check for an
+edge that preserves the already selected GitLab and Runner images. This stage
+uses the same restored platform.
+
+On the 2.0.1 to 2.1.0 edge, the still-running previous controller's own layout
+reader must accept its installed layout and refuse the nested target. The
+candidate takes the CLI tarball and receipt from the same pipeline's
+`test:npm-package` job. It checks the source commit, root tree, package job
+and hashes, verifies the installed archive with the shared CLI artifact
+verifier, then runs the packaged `prepare-checkout-runtime` command against the
+clean target checkout. The previous controller and Wizard must retain their
+exact container identities and start times through the handoff. The following
+guided operations use the compiled code from the verified package in that checkout.
+
+The same package exercises fresh Quickstart selection in a separate temporary
+filesystem within a network-disabled utility container. The check uses real
+Git objects, native persistence preparation and the host lifecycle's exact
+Compose request with `--no-build`. Fixture ports supply Ubuntu preflight and
+package installation, image registry responses for the prepared pair, Compose
+execution and HTTP responses. This check covers the package, checkout,
+selection and launch contract. Fresh Ubuntu provisioning, public image pulls
+and first-access readiness remain separate native verification steps.
 
 The stage runs the committed public CLI's actual `plan`, rejected unconfirmed
 `apply`, successful confirmed `apply`, and `status`. Apply retains independent

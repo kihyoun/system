@@ -110,6 +110,11 @@ async function prepare(){
     trackedManifest.checksum!==checksum)throw Error('Exact candidate source tree required.');
   const versionFile=execFileSync('git',['show',source.sourceRevision+':VERSION'],{cwd:root,encoding:'utf8'});
   const controllerMetadata=candidateBuildMetadata(versionFile,source.sourceRevision,process.env);
+  let prebuiltPackage;
+  if (sourceLayout === 'system-monorepo-v2') {
+    try { prebuiltPackage = require('./prebuilt-layout').packageInput(root, source, controllerMetadata.version, identity); }
+    catch { throw Error('prebuilt-layout-package-unverified'); }
+  }
   const wizardMetadata=candidateBuildMetadata(versionFile,snapshot.sourceRevision,process.env);
   const sharedSourceBundle=require('./shared-source-bundle').prepare(root,output,source);
   const guidedPreviewSettings=guidedSettings();
@@ -189,7 +194,7 @@ async function prepare(){
   const acmeImages=acmeRenewalAcceptance?require('./prepare-acme-images').prepare(output):undefined;
   if(acmeRenewalAcceptance)require('./local-acme').validate({acmeImages});
   const spec={sourceRevision:process.env.CI_COMMIT_SHA,sourceTree,wizardSourceRevision:snapshot.sourceRevision,
-    sourceLayout,wizardSourceTree,sharedSourceBundle,ciIdentity:identity,buildMetadata:{controller:controllerMetadata,wizard:wizardMetadata},
+    sourceLayout,wizardSourceTree,sharedSourceBundle,prebuiltPackage,ciIdentity:identity,buildMetadata:{controller:controllerMetadata,wizard:wizardMetadata},
     guidedPreviewAcceptance:true,guidedPreviewSettings,configurationExporter,recoveryAcceptance,privateWizardRecovery,acmeRenewalAcceptance,acmeImages,daemonImage:defaults.daemon,images:Object.fromEntries(Object.entries(images).filter(([role])=>!['helper','previousGitlab','previousRunner','previousHelper','proxy','firewall'].includes(role))),
     ...(hasFirewall?{firewallVerifier:images.firewall}:{}),cleanupImages,publicUpgrade, supportImages:{...publicUpgrade.images,proxy:images.proxy,helper:images.helper,previousGitlab:images.previousGitlab,previousRunner:images.previousRunner,previousHelper:images.previousHelper},gitlabUpgradeAcceptance:true,representativeMigration:true,fullAcceptance:true,readinessMilliseconds:600000};
   fs.writeFileSync(path.join(output,'spec.json'),JSON.stringify(spec,null,2)+'\n',{mode:0o600});
@@ -202,7 +207,7 @@ function preparationFailure(error){
     'previous-public-metadata-too-large','previous-public-release-identity-invalid','previous-public-image-reference-invalid',
     'previous-public-manifest-verification-failed','previous-public-manifest-identity-mismatch','previous-public-image-identity-mismatch',
     'public-upgrade-candidate-archive-config-invalid','public-upgrade-exact-source-required','previous-public-source-identity-mismatch',
-    'candidate-build-metadata-invalid','candidate-build-labels-mismatch','controller-build-version-mismatch','wizard-build-output-mismatch']);
+    'candidate-build-metadata-invalid','candidate-build-labels-mismatch','controller-build-version-mismatch','wizard-build-output-mismatch','prebuilt-layout-package-unverified']);
   return 'Candidate image preparation failed: '+(known.has(error?.message)?error.message:'candidate-preparation-failed')+'; see public build log.';
 }
 module.exports={defaults,identifiers,ciIdentity,wizardDockerfile,guidedSettings,privateWizardAcceptance,acmeAcceptance,verifyPreparedTrust,verifyPreparedBuildMetadata,preparationFailure};

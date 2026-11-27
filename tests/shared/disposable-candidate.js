@@ -668,6 +668,15 @@ function recover(report,exec=docker) {
     const clean=require('../../apps/bootstrapper/dist/modules/release/publicUpgradeEvidence').sanitizePublicUpgradeEvidence(report.evidence.publicUpgrade);
     if(clean)evidence.publicUpgrade=clean;
   }
+  const prebuiltLayout=report.evidence?.prebuiltLayout;
+  if(prebuiltLayout?.releasedLayoutRefused===true && prebuiltLayout.freshSelectionVerified===true &&
+    prebuiltLayout.checkoutHydrated===true && /^[a-f0-9]{64}$/.test(prebuiltLayout.packageSha256||'') &&
+    /^[a-f0-9]{40}$/.test(prebuiltLayout.sourceRevision||'') &&
+    ['pipelineId','packageJobId'].every(key=>Number.isSafeInteger(prebuiltLayout[key])&&prebuiltLayout[key]>0)) {
+    evidence.prebuiltLayout={releasedLayoutRefused:true,freshSelectionVerified:true,checkoutHydrated:true,
+      packageSha256:prebuiltLayout.packageSha256,sourceRevision:prebuiltLayout.sourceRevision,
+      pipelineId:prebuiltLayout.pipelineId,packageJobId:prebuiltLayout.packageJobId};
+  }
   if(report.evidence?.gitlabUpgradeFailure){const clean=require('../e2e/public-upgrade').sanitizeGitlabFailure(report.evidence.gitlabUpgradeFailure);if(clean)evidence.gitlabUpgradeFailure=clean;}
   let guidedPreviewReceipt;
   if(report.guidedPreviewReceipt!==undefined){

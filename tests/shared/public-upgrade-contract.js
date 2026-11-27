@@ -439,7 +439,8 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
       assert.deepEqual(args, ['restart', 'system_bootstrapper_1']);
       return '';
     }};
-  const native = {createCredential: async () => {}, initialize: async () => { events.push('initialize'); selected = [id('3'), id('4')]; },
+  const native = {layoutHandoff: {releasedLayoutRefused: true, checkoutHydrated: true, freshSelectionVerified: true,
+    packageSha256: 'd'.repeat(64)}, createCredential: async () => {}, initialize: async () => { events.push('initialize'); selected = [id('3'), id('4')]; },
     cli: async (operation, confirmation) => {
       events.push(operation);
       if (operation === 'plan') return {installedVersion: edge.from, targetVersion: edge.to, confirmPlanSha256: 'a'.repeat(64), ...(edge.databaseMigration ? {gitlabPrerequisite:{fromVersion:'19.5.3',toVersion:'19.6.1',checkpointSha256:'b'.repeat(64)}} : {})};
@@ -506,6 +507,7 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
     'recover', 'status', 'recover', 'status', 'restore-original', 'finish', 'revoke']);
   if (guidedEdge) {
     assert.deepEqual(visibleVersions,['predecessor','target','predecessor','predecessor','target']);
+    assert.deepEqual(candidate.evidence.prebuiltLayout, native.layoutHandoff);
     for (const proof of ['guidedPlanVerified', 'guidedCredentialRevoked', 'guidedPostBackupVerified',
       'guidedPostBackupFailureSeparated']) assert.equal(candidate.evidence.publicUpgrade[proof], true);
   }
@@ -872,6 +874,50 @@ test('fixed native diagnostic markers survive the real Docker sanitizer and nati
   }
 });
 
+test('prebuilt handoff input binds the immutable npm package to the reviewed source and pipeline', t => {
+  const {packageInput, imageFacts} = require('../e2e/prebuilt-layout');
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'verified-package-input-'));
+  t.after(() => fs.rmSync(temporary, {recursive: true, force: true}));
+  const directory = path.join(temporary, 'test-results/npm-package');
+  fs.mkdirSync(directory, {recursive: true});
+  const {hash, integrity} = require('../../apps/bootstrapper/dist/modules/release/npmIdentity');
+  const bytes = Buffer.from('prebuilt sample');
+  const source = {sourceRevision: 'a'.repeat(40), sourceTree: 'b'.repeat(40)};
+  const identity = {pipelineId: 43, candidateJobId: 15};
+  const receipt = {format: 'system-cli-source-v1', name: '@systembootstrapper/cli',
+    version: '2.1.0', ...source, pipelineId: identity.pipelineId, packageJobId: 14,
+    filename: 'systembootstrapper-cli-2.1.0.tgz', sha256: hash(bytes), integrity: integrity(bytes)};
+  const archive = path.join(directory, receipt.filename);
+  const receiptFile = path.join(directory, 'receipt.json');
+  const writeReceipt = value => fs.writeFileSync(receiptFile, JSON.stringify(value));
+  fs.writeFileSync(archive, bytes);
+  writeReceipt(receipt);
+  const load = () => packageInput(temporary, source, '2.1.0', identity);
+  assert.deepEqual(load(), {receipt, archive});
+  for (const changed of [{sourceTree: 'e'.repeat(40)}, {pipelineId: 42}, {packageJobId: identity.candidateJobId}]) {
+    writeReceipt({...receipt, ...changed});
+    assert.throws(load);
+  }
+  writeReceipt(receipt);
+  fs.writeFileSync(archive, 'substitute');
+  assert.throws(load);
+  fs.unlinkSync(archive);
+  fs.writeFileSync(path.join(directory, 'other'), bytes);
+  fs.symlinkSync('other', archive);
+  assert.throws(load);
+
+  const spec = {sourceRevision: source.sourceRevision, ciIdentity: identity,
+    images: {candidate: {id: id('5'), configDigest: id('5')}, wizard: {id: id('6'), configDigest: id('6')}}};
+  const inspect = ['5', '6'].map(value => ({Id: id(value), Os: 'linux', Architecture: 'amd64',
+    Config: {Labels: {'org.opencontainers.image.revision': source.sourceRevision,
+      'org.system-bootstrapper.source-revision': source.sourceRevision,
+      'org.system-bootstrapper.test-job': String(identity.candidateJobId), untrusted: 'private'}}}));
+  assert.deepEqual(Object.keys(imageFacts(inspect, spec)), ['controller', 'wizard']);
+  assert(!JSON.stringify(imageFacts(inspect, spec)).includes('private'));
+  inspect[1].Config.Labels['org.system-bootstrapper.test-job'] = '16';
+  assert.throws(() => imageFacts(inspect, spec));
+});
+
 test('guided fixture uses the production parser, dedicated journal and proper media binding', async () => {
   const {parseGuidedUpgrade} = require('../../apps/bootstrapper/dist/modules/host/guidedUpgradeEntry');
   const candidate = {id: 'a'.repeat(24), spec: {restore: {base: '/recovered-data/platform'},
@@ -894,12 +940,20 @@ test('guided fixture uses the production parser, dedicated journal and proper me
     return '{}';
   };
   const native = new NativeCLI(candidate);
+  const packagedEntry = '/recovered-data/platform/public-upgrade-fixture-' + candidate.id +
+    '/source/apps/bootstrapper/dist/modules/testing/publicUpgradeHostEntry.js';
   await native.guided('plan');
   await native.guided('apply', confirmation);
   await native.guided('status');
   await native.guided('backup', confirmation, native.backupFile('after'));
   await native.guided('recover-paired', confirmation);
   await native.guided('recover-credential', confirmation);
+  native.layoutHandoff = {checkoutHydrated: true};
+  candidate.inner = async args => {
+    assert.equal(args[args.indexOf('guided') - 1], packagedEntry);
+    return '{}';
+  };
+  await native.guided('status');
   assert.deepEqual(calls, ['plan', 'apply', 'status', 'backup', 'recover-paired', 'recover-credential']);
 });
 

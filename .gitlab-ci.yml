@@ -341,7 +341,7 @@ test:platform-candidate:
     RUNNER_SCRIPT_TIMEOUT: 390m
     RUNNER_AFTER_SCRIPT_TIMEOUT: 10m
   cache: []
-  dependencies: [prepare:wizard-source]
+  dependencies: [prepare:wizard-source, test:npm-package]
   timeout: 405m
   allow_failure: false
   before_script: *managed-runtime
