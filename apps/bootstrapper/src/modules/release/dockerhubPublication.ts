@@ -277,13 +277,70 @@ export function createDockerHubPublisher(evidence: ReturnType<typeof createEvide
       }
     }
     const auth = fs.mkdtempSync(path.join(os.tmpdir(), 'system-dockerhub-registry-'));
-    fs.chmodSync(auth, 0o700);
     const dockerEnv = { ...env, DOCKER_CONFIG: auth };
     const docker = (...args: string[]) => execute('docker', args, { env: dockerEnv });
     const inspect = (reference: string): InspectedImage =>
       JSON.parse(docker('image', 'inspect', reference))[0];
+    const localAlias = (reference: string): string | undefined => {
+      const listed = docker(
+        'image',
+        'ls',
+        '--no-trunc',
+        '--filter',
+        'reference=' + reference,
+        '--format',
+        '{{.ID}}',
+      ).trim();
+
+      if (!listed) {
+        return undefined;
+      }
+
+      if (!imageId(listed) || inspect(reference)?.Id !== listed) {
+        throw Error('public-publication-alias-identity-unverified');
+      }
+
+      return listed;
+    };
+    const removeAlias = (reference: string, expected: string) => {
+      let current = localAlias(reference);
+      let removalFailure: unknown;
+      for (let attempt = 0; current && attempt < 2; attempt++) {
+        if (current !== expected) {
+          throw Error('public-publication-alias-cleanup-ownership-changed');
+        }
+
+        try {
+          docker('image', 'rm', reference);
+          removalFailure = undefined;
+        } catch (error) {
+          removalFailure = error;
+        }
+        try {
+          current = localAlias(reference);
+        } catch (error) {
+          throw Error('public-publication-alias-cleanup-readback-unverified', {
+            cause:
+              removalFailure === undefined
+                ? error
+                : new AggregateError([removalFailure, error], 'alias-removal-and-readback-failed'),
+          });
+        }
+      }
+
+      if (current) {
+        throw Error(
+          current === expected
+            ? 'public-publication-alias-cleanup-incomplete'
+            : 'public-publication-alias-cleanup-ownership-changed',
+          { cause: removalFailure },
+        );
+      }
+    };
     const aliases: [string, string][] = [];
+    let publicationFailure: { error: unknown } | undefined;
     try {
+      fs.chmodSync(auth, 0o700);
       execute(
         'docker',
         ['login', '--username', env.CI_REGISTRY_USER, '--password-stdin', env.CI_REGISTRY!],
@@ -328,23 +385,20 @@ export function createDockerHubPublisher(evidence: ReturnType<typeof createEvide
           }
 
           const target = role.repository + ':' + tag;
-          const existing = docker(
-            'image',
-            'ls',
-            '--no-trunc',
-            '--filter',
-            'reference=' + target,
-            '--format',
-            '{{.ID}}',
-          );
+          const existing = localAlias(target);
 
-          if (existing) {
-            if (inspect(target).Id !== role.imageId) {
-              throw Error('Refusing to replace an unrelated local image alias.');
-            }
-          } else {
-            docker('tag', role.source, target);
+          if (existing && existing !== role.imageId) {
+            throw Error('Refusing to replace an unrelated local image alias.');
+          }
+
+          if (!existing) {
+            // Record verified absence before tag creation can lose its reply.
             aliases.push([target, role.imageId]);
+            docker('tag', role.source, target);
+
+            if (localAlias(target) !== role.imageId) {
+              throw Error('public-publication-created-alias-identity-unverified');
+            }
           }
 
           try {
@@ -400,14 +454,36 @@ export function createDockerHubPublisher(evidence: ReturnType<typeof createEvide
         sha256(bytes) + '  release.json\n',
       );
       return receipt;
+    } catch (error) {
+      publicationFailure = { error };
+      throw error;
     } finally {
-      fs.rmSync(auth, { recursive: true, force: true });
+      const failures: unknown[] = [];
       for (const [reference, expected] of aliases.reverse()) {
-        if (inspect(reference).Id !== expected) {
-          throw Error('Cannot clean a changed public publication alias.');
+        try {
+          removeAlias(reference, expected);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      try {
+        fs.rmSync(auth, { recursive: true, force: true });
+      } catch (error) {
+        failures.push(Error('public-publication-auth-cleanup-failed', { cause: error }));
+      }
+
+      if (failures.length > 0) {
+        if (publicationFailure) {
+          throw new AggregateError(
+            [publicationFailure.error, ...failures],
+            'public-publication-and-cleanup-failed',
+            { cause: publicationFailure.error },
+          );
         }
 
-        docker('image', 'rm', reference);
+        throw new AggregateError(failures, 'public-publication-cleanup-failed', {
+          cause: failures[0],
+        });
       }
     }
   }

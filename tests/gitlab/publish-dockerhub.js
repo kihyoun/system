@@ -58,10 +58,11 @@ async function main() {
     assert.throws(() => readEvidence(root, context(env), env));
   }
   writeRelease(released);
-  const published = new Map(), calls = [];
+  const published = new Map(), localAliases = new Map(), calls = [];
   let activeRelease = released;
   let privateAuth, pushFails = false, wrongWizard = false, wrongPlatform = false, conflictOnRecheck = false;
   let failWizardPushOnce = false, wrongAnonymousDigest = false, disconnectAfterCommit = false;
+  let afterTag, beforePush, removeAlias;
   const inspectManifest = async (repo, selector) => {
     if (conflictOnRecheck && selector.startsWith('sha-') && calls.some(call => call[1] === 'login'))
       return {digest: id('9'), configDigest: id('9')};
@@ -84,7 +85,27 @@ async function main() {
       assert(options.input === env.CI_REGISTRY_PASSWORD || options.input === env.DOCKERHUB_TOKEN);
       fs.writeFileSync(path.join(privateAuth, 'config.json'), 'private fixture auth');
     }
+    if (args[0] === 'tag') {
+      const [source, target] = args.slice(1);
+      const image = source === activeRelease.wizardRegistryReference ? activeRelease.wizardImageId : activeRelease.imageId;
+      localAliases.set(target, image);
+      afterTag?.(target);
+    }
+    if (args[0] === 'image' && args[1] === 'ls') {
+      const reference = args[args.indexOf('--filter') + 1].slice('reference='.length);
+      return localAliases.get(reference) || '';
+    }
+    if (args[0] === 'image' && args[1] === 'rm') {
+      const target = args[2];
+      assert.equal(args.length, 3);
+      assert(localAliases.has(target), 'Docker must remove an exact existing alias');
+      const apply = () => localAliases.delete(target);
+      if (removeAlias) removeAlias(target, apply);
+      else apply();
+    }
     if (args[0] === 'push') {
+      assert(localAliases.has(args[1]), 'Docker can only push a local alias');
+      beforePush?.(args[1]);
       if (pushFails) throw Error('fixture-push-failure');
       const isWizard = args[1].split(':')[0].endsWith('/wizard');
       if (isWizard && failWizardPushOnce) {
@@ -102,7 +123,11 @@ async function main() {
     }
     if (args[0] === 'image' && args[1] === 'inspect') {
       const isWizard = args[2].includes('wizard');
-      return JSON.stringify([{Id: isWizard ? (wrongWizard ? id('f') : activeRelease.wizardImageId) : activeRelease.imageId,
+      const image = args[2].includes('@')
+        ? (isWizard ? (wrongWizard ? id('f') : activeRelease.wizardImageId) : activeRelease.imageId)
+        : localAliases.get(args[2]);
+      assert(image, 'Docker inspect can only find existing references');
+      return JSON.stringify([{Id: image,
         Os: 'linux', Architecture: wrongPlatform ? 'arm64' : 'amd64', Config: {Labels: {
           'org.system-bootstrapper.test-job': String(activeRelease.candidateJobId), 'org.opencontainers.image.revision': isWizard ? wizard : sha,
           'org.system-bootstrapper.source-revision': sha}}}]);
@@ -219,6 +244,109 @@ async function main() {
     calls.length = 0;
     await assert.rejects(publish(env, root, execute, inspectManifest), /changed during/);
     assert(!calls.some(call => call[1] === 'push'), 'a changed tag is not deliberately replaced');
+    assert(!fs.existsSync(privateAuth));
+    conflictOnRecheck = false;
+
+    const commitTag = ':sha-' + sha + '-job-20';
+    const versionTag = ':v1.2.3';
+    const controllerCommit = env.DOCKERHUB_REPOSITORY + commitTag;
+    const controllerVersion = env.DOCKERHUB_REPOSITORY + versionTag;
+    const wizardCommit = env.DOCKERHUB_WIZARD_REPOSITORY + commitTag;
+    const wizardVersion = env.DOCKERHUB_WIZARD_REPOSITORY + versionTag;
+    const removals = () => calls.filter(call => call.slice(0, 3).join(' ') === 'docker image rm').map(call => call[3]);
+    const lostTagReply = Error('fixture-tag-reply-lost-after-creation');
+    localAliases.set(controllerCommit, activeRelease.imageId);
+    afterTag = reference => { if (reference === controllerVersion) throw lostTagReply; };
+    calls.length = 0;
+    await assert.rejects(publish(env, root, execute, inspectManifest), error => error === lostTagReply);
+    assert.deepEqual(removals(), [controllerVersion], 'a tag created before lost acknowledgment is still reclaimed');
+    assert.deepEqual([...localAliases], [[controllerCommit, activeRelease.imageId]], 'preexisting same-ID alias is preserved');
+    assert(!published.has(controllerVersion), 'a failed tag acknowledgment stops its push');
+    assert(!fs.existsSync(privateAuth));
+    afterTag = undefined;
+    published.clear();
+    localAliases.clear();
+
+    const primary = Error('fixture-wizard-push-connection-lost');
+    beforePush = reference => {
+      if (reference !== wizardVersion) return;
+      localAliases.set(wizardVersion, id('f'));
+      throw primary;
+    };
+    const removeAttempts = new Map();
+    removeAlias = (reference, apply) => {
+      const attempt = (removeAttempts.get(reference) || 0) + 1;
+      removeAttempts.set(reference, attempt);
+      if (reference === controllerVersion && attempt === 1) throw Error('fixture-remove-disconnected-before-delete');
+      apply();
+      if (reference === wizardCommit) throw Error('fixture-remove-reply-lost-after-delete');
+    };
+    calls.length = 0;
+    fs.rmSync(path.join(root, 'test-results/dockerhub'), {recursive: true, force: true});
+    await assert.rejects(publish(env, root, execute, inspectManifest), error => {
+      assert(error instanceof AggregateError);
+      assert.equal(error.cause, primary);
+      assert.equal(error.errors[0], primary);
+      assert.deepEqual(error.errors.slice(1).map(item => item.message), ['public-publication-alias-cleanup-ownership-changed']);
+      return true;
+    });
+    assert.deepEqual(removals(), [wizardCommit, controllerVersion, controllerVersion, controllerCommit],
+      'unchanged aliases get one retry and lost removals are recognized by readback');
+    const firstRemove = calls.findIndex(call => call.join(' ') === 'docker image rm ' + controllerVersion);
+    assert.deepEqual(calls.slice(firstRemove + 1, firstRemove + 4).map(call => call[2]), ['ls', 'inspect', 'rm'],
+      'cleanup verifies the alias again before its bounded retry');
+    assert.deepEqual([...localAliases], [[wizardVersion, id('f')]], 'a changed alias is preserved');
+    assert(!fs.existsSync(privateAuth), 'credential cleanup still runs after an alias ownership failure');
+    assert(!fs.existsSync(path.join(root, 'test-results/dockerhub/release.json')));
+    beforePush = undefined;
+    removeAlias = undefined;
+    await assert.rejects(publish(env, root, execute, inspectManifest), /unrelated local image alias/);
+    assert(!published.has(wizardVersion), 'a retry cannot push a preexisting unrelated alias');
+    assert.deepEqual([...localAliases], [[wizardVersion, id('f')]]);
+
+    localAliases.clear();
+    calls.length = 0;
+    const nativeRm = fs.rmSync;
+    fs.rmSync = (target, options) => {
+      if (target === privateAuth) throw Error('fixture-auth-delete-failure');
+      return nativeRm(target, options);
+    };
+    try {
+      await assert.rejects(publish(env, root, execute, inspectManifest), error => {
+        assert(error instanceof AggregateError);
+        assert.deepEqual(error.errors.map(item => item.message), ['public-publication-auth-cleanup-failed']);
+        return true;
+      });
+      assert.deepEqual(removals(), [wizardVersion], 'auth deletion failure cannot skip alias cleanup');
+      assert.deepEqual([...localAliases], []);
+    } finally {
+      fs.rmSync = nativeRm;
+      nativeRm(privateAuth, {recursive: true, force: true});
+    }
+
+    published.clear();
+    calls.length = 0;
+    const lostManifestReply = Error('fixture-anonymous-manifest-reply-lost');
+    const removeRefused = Error('fixture-remove-refused');
+    removeAlias = (reference, apply) => {
+      if (reference === controllerVersion) throw removeRefused;
+      apply();
+    };
+    const failReadback = async (repository, selector) => {
+      if (selector === id('7')) throw lostManifestReply;
+      return inspectManifest(repository, selector);
+    };
+    await assert.rejects(publish(env, root, execute, failReadback), error => {
+      assert(error instanceof AggregateError);
+      assert.equal(error.cause, lostManifestReply);
+      assert.equal(error.errors[0], lostManifestReply);
+      assert.equal(error.errors[1].message, 'public-publication-alias-cleanup-incomplete');
+      assert.equal(error.errors[1].cause, removeRefused);
+      return true;
+    });
+    assert.deepEqual(removals(), [controllerVersion, controllerVersion, controllerCommit],
+      'a persistent deletion failure stops at the retry bound and remaining aliases are still attempted');
+    assert.deepEqual([...localAliases], [[controllerVersion, activeRelease.imageId]]);
     assert(!fs.existsSync(privateAuth));
   } finally { fs.rmSync(root, {recursive: true, force: true}); }
 
