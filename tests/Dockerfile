@@ -14,7 +14,8 @@ COPY apps/bootstrapper/package.json apps/bootstrapper/package-lock.json ./apps/b
 RUN npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund
 COPY . .
 RUN npm --prefix apps/bootstrapper run build
-RUN npm --prefix apps/bootstrapper link --offline --ignore-scripts --no-audit --no-fund
+RUN cd apps/bootstrapper && npm link --offline --ignore-scripts --no-audit --no-fund \
+ && system-bootstrapper --version
 ENV SYSTEM_CLI_ARTIFACT=/candidate/assets/cli-companion/system-bootstrapper.tgz
 RUN system-bootstrapper ci image-compatibility /candidate
 RUN system-bootstrapper host-bootstrap refresh-ca --checkout /candidate
