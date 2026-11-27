@@ -23,7 +23,7 @@ function fixture(t,monorepo=false) {
  const runner={run(binary,args,options={}){calls.push({binary,args,options});let stdout='';
   if(binary==='git')return nativeProcess.run(binary,args,options);
   if(binary==='docker'&&args[1]==='image')stdout=JSON.stringify([image(args.at(-1))]);
-  if(failStartup&&args[0]===path.resolve(__dirname,'../../dist/cli/main.js')&&args[1]==='start')throw Error('failure');
+  if(failStartup&&args[0]===path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js')&&args[1]==='start')throw Error('failure');
   return {stdout,stderr:'',status:0};
  }};
  const guard=()=>api.initializationGuard(path.join(dir,'guard'));
@@ -43,9 +43,9 @@ for(const monorepo of [false,true])test('complete fresh '+(monorepo?'monorepo':'
  assert.deepEqual(result.sourceCommit,f.identity.sourceCommit);
  assert.equal(fs.readFileSync(path.join(f.root,'configuration/.release-images.env'),'utf8'),'BOOTSTRAPPER_IMAGE='+controller+'\nWIZARD_IMAGE='+wizard+'\n');
  assert.equal(fs.statSync(path.join(f.root,'configuration/.release-images.env')).mode&0o777,0o600);
- const startup=f.calls.filter(c=>c.args[0]===path.resolve(__dirname,'../../dist/cli/main.js')&&c.args[1]==='start');assert.equal(startup.length,1);assert.equal(startup[0].options.env.SYSTEM_BOOTSTRAPPER_SKIP_BUILD,'1');
+ const startup=f.calls.filter(c=>c.args[0]===path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js')&&c.args[1]==='start');assert.equal(startup.length,1);assert.equal(startup[0].options.env.SYSTEM_BOOTSTRAPPER_SKIP_BUILD,'1');
  assert(!f.calls.some(c=>c.args.includes('build')));assert(!fs.existsSync(path.join(f.root,'configuration/.docker.env')));
- assert.equal(f.calls.find(c=>c.args[0]===path.resolve(__dirname,'../../dist/cli/main.js')&&c.args[1]==='persistence').options.env.PERSISTENCE_CHECK_ONLY,'1');
+ assert.equal(f.calls.find(c=>c.args[0]===path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js')&&c.args[1]==='persistence').options.env.PERSISTENCE_CHECK_ONLY,'1');
 });
 test('image identities reject wrong platform, digest, source, job and monorepo/legacy confusion',t=>{
  const f=fixture(t,true);
@@ -81,7 +81,7 @@ test('accepted metadata refuses altered source, mixed layouts, image pair, candi
 });
 test('different candidate attempts refuse selectors and startup',t=>{
  const f=fixture(t);f.setJob(21);assert.throws(()=>f.service.install(f.args,f.checkout),/one-accepted-candidate-job/);
- assert(!fs.existsSync(path.join(f.root,'configuration/.release-images.env')));assert(!f.calls.some(c=>c.args[0]===path.resolve(__dirname,'../../dist/cli/main.js')&&c.args[1]==='start'));
+ assert(!fs.existsSync(path.join(f.root,'configuration/.release-images.env')));assert(!f.calls.some(c=>c.args[0]===path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js')&&c.args[1]==='start'));
 });
 test('candidate differing from metadata refuses writes, containerd exact manifest identity is supported',t=>{
  const f=fixture(t),filename=path.join(f.dir,'release.json');f.args.releaseMetadata=filename;f.metadata.acceptance.candidateJobId=21;

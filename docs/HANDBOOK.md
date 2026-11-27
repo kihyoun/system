@@ -77,7 +77,7 @@ below with that release's values. Public Docker Hub pulls do not require an
 account. The declared release targets `linux/amd64`.
 
 Install Git and check out that exact release including its Wizard source. New
-releases include wizard/ directly; submodule initialization below applies only
+releases include apps/wizard/ directly; submodule initialization below applies only
 to historical releases that record a Wizard gitlink:
 
 ```bash
@@ -657,7 +657,7 @@ adornment displayed beside an input is not a replacement for that prefix. Use
 hostnames without a scheme in the `*_HOST` fields. The generated GitLab and
 registry external URLs must be `https://gitlab.example.com` and
 `https://registry.example.com`, without `:5050`. The historical
-`config/system/.docker.env.example` contains `/live/...` paths without the `/ssl` mount
+`infrastructure/system/.docker.env.example` contains `/live/...` paths without the `/ssl` mount
 prefix; those paths are inactive in HTTP mode and must not be copied unchanged
 when enabling HTTPS. Review **General → Website** and
 replace the public operator examples before publishing your site.
@@ -1879,7 +1879,7 @@ migration results for an upgrade.
 
 ### 5.4 Example: a GitLab security patch is a system evolution
 
-The committed [security release profile](../config/gitlab/security-release.json)
+The committed [security release profile](../infrastructure/gitlab/security-release.json)
 declares a GitLab CE **19.5.3 → 19.6.1** transition and a GitLab Runner
 **19.5.1 → 19.6.0** transition with its matching helper. The linked upstream
 [patch advisory](https://docs.gitlab.com/releases/patches/patch-release-gitlab-19-6-1-released/)
@@ -1924,11 +1924,11 @@ private local script does not.
 To retain source independently, run these standard Git commands from the clean
 accepted checkout on your management host while its sources are available:
 
-New releases include ordinary wizard/ source in the System bundle. The conditional
+New releases include ordinary apps/wizard/ source in the System bundle. The conditional
 Wizard bundle commands apply only to a historical commit whose tree records a
 gitlink; preserve that exact second repository for its historical recovery.
 Source identity is layout-specific: shared releases record sourceLayout as
-system-monorepo-v1, sourceRevision as the System commit and wizardSourceTree as
+system-monorepo-v2, sourceRevision as the System commit and wizardSourceTree as
 the Wizard directory tree. A missing source layout retains the strict historical
 gitlink interpretation. Neither configuration imports nor Seed restores rewrite
 this evidence or published Git history.
@@ -1975,7 +1975,7 @@ independent management connection, rather than relying on a CI job to survive
 stopping the GitLab that coordinates it.
 
 For the declared CE 19.5.3 → 19.6.1 transition,
-[`config/gitlab/security-release.json`](../config/gitlab/security-release.json) contains the
+[`infrastructure/gitlab/security-release.json`](../infrastructure/gitlab/security-release.json) contains the
 allowed image pins. Before planning or entering downtime, pull all six image
 references: `fromImage`, `toImage`, `runner.fromImage`, `runner.toImage`,
 `runner.fromHelperImage` and `runner.helperImage`. These include both GitLab
@@ -2136,7 +2136,7 @@ After GitLab migration and acceptance, run the committed recovery exporter from
 the same clean accepted checkout:
 
 ```bash
-sudo node dist/modules/host/recoveryExportEntry.js --checkout "$PWD" \
+sudo node apps/bootstrapper/dist/modules/host/recoveryExportEntry.js --checkout "$PWD" \
   --persistence-env /etc/system-bootstrapper/persistence.env \
   --release /root/system-successor/release.json \
   --evidence /root/system-successor/candidate-results.json \

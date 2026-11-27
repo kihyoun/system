@@ -240,13 +240,13 @@ Harvest/Seed와 독립적입니다. 실제 구성 백업은 비공개로 보관�
 
 ## 검증
 
-저장소 루트에서 `npm run build`로 Sync를 빌드하세요. 격리된 API 회귀 검사
+저장소 루트에서 `npm --prefix apps/bootstrapper run build`로 Sync를 빌드하세요. 격리된 API 회귀 검사
 `node tests/gitlab/project-bootstrap.js`는 포트 8071을 사용하므로 폐기 가능한
 컨테이너/네트워크 네임스페이스에서 실행해야 합니다. 검증, 인증, 네임스페이스 충돌,
 경합하는 저장, 복구, 폴링, 구성 쓰기 차단 및 가져오기 왕복을 검사합니다.
 템플릿 생성은 `node tests/gitlab/application-templates.js`에서 검사합니다. 같은 픽스처는 네이티브 네임스페이스 페이지 순회, 소유한 저장소 생성, 사용자 수정 후 읽기 전용 영수증 복구, 중단된 API 쓰기 및 멱등적인 초기 파이프라인 생성도 검사합니다.
 
-Wizard 검사는 `wizard/package.json`에 선언된 Node/npm 버전을 사용하고
+Wizard 검사는 `apps/wizard/package.json`에 선언된 Node/npm 버전을 사용하고
 `npm ci`로 설치한 뒤 Wizard 디렉터리에서 `npm run lint`, `npm test`,
 `npm run build` 및 `npm run test:config-export`를 실행하세요. 테스트는 메타데이터,
 인증서/배포 설정, 키 검증 및 오래된 응답 무시를 검사합니다.

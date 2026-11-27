@@ -362,7 +362,7 @@ global.fetch = async (target, options) => {
       fs.writeFileSync(trace, '');
       fs.writeFileSync(options, JSON.stringify({credentialFile: credential, helperImage: helper,
         config: f.config, mainConfig: f.mainConfig, directory: f.directory, ...extra}), {mode: 0o600});
-      return spawnSync(process.execPath, ['--require', preload, path.resolve(__dirname, '../../dist/cli/main.js'), 'wizard-upgrade', 'build-plan', options],
+      return spawnSync(process.execPath, ['--require', preload, path.resolve(__dirname, '../../apps/bootstrapper/dist/cli/main.js'), 'wizard-upgrade', 'build-plan', options],
         {encoding: 'utf8', timeout: 30000});
     };
     const accepted = invoke({buildProfile: 'node24-vite8-overview-v3'});
@@ -496,7 +496,7 @@ global.fetch = async (target, options) => {
             assert.equal(value.build.cliArtifactSha256, old.artifact.sha256);
             return { environments: value.environments };
           };
-          app = await require('@nestjs/core').NestFactory.createApplicationContext(
+          app = await require('../../apps/bootstrapper/node_modules/@nestjs/core').NestFactory.createApplicationContext(
             require('../../apps/bootstrapper/dist/modules/wizard-environments/wizardEnvironments.module')
               .WizardEnvironmentsModule,
             { logger: false },

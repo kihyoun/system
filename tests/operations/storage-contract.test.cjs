@@ -52,7 +52,7 @@ test('only an exact owned image receives the temporary Seed mount',()=>{
   assert(args.includes('type=bind,src=/external-seed/seed,dst=/seed'));
   assert(args.includes('type=bind,src=/data/platform/gitlab/logs,dst=/srv/gitlab/log'));
   assert.throws(()=>operation.helperArguments(spec,'controller:latest',name,'harvest'),/invalid-helper-identity/);
-  assert(!fs.readFileSync(path.join(__dirname,'../../config/system/docker-compose.yml'),'utf8').includes(':/seed'));
+  assert(!fs.readFileSync(path.join(__dirname,'../../infrastructure/system/docker-compose.yml'),'utf8').includes(':/seed'));
 });
 test('local preparation is source-owned and independent of any backup path',t=>{
   const f=fixture(t);
@@ -260,7 +260,7 @@ test('a stopped or running GitLab must actually own every selected data source',
   assert(!calls.some(args=>['stop','exec','start'].includes(args[0])));
 });
 test('effective pinned runtime image remains available when an old configuration omits it',()=>{
-  const cube=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example')).subarray(0,1184);
+  const cube=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example')).subarray(0,1184);
   const selected='gitlab/gitlab-ce:fixed@sha256:'+'a'.repeat(64);
   assert.equal(operation.imageFromConfiguration(Buffer.concat([cube,Buffer.from('\nexport SYNC_ENABLE=true\n')]),selected),selected);
   assert.equal(operation.imageFromConfiguration(Buffer.concat([cube,Buffer.from('\nexport GITLAB_IMAGE="declared:fixed"\n')]),selected),'declared:fixed');

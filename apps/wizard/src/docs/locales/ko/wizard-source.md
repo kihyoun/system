@@ -1,18 +1,20 @@
 # 고정된 소스에서 Wizard 저장소 초기화
 
-System은 이제 `wizard/` 아래에 일반 Wizard 소스를 포함합니다. 새 체크아웃은
+System은 이제 `apps/wizard/` 아래에 일반 Wizard 소스를 포함합니다. 새 체크아웃은
 서브모듈 다운로드가 필요 없습니다. Wizard와 Sync는 별도 의존성, 테스트 및
 Docker 이미지를 유지합니다. 두 구성 요소를 하나의 System 커밋과 병합 요청에서
 변경하세요. 가져오기 커밋은 원래 Wizard 저장소를 병합 부모로 유지하므로 기존
 커밋, 작성자와 과거 gitlink를 추적할 수 있습니다. 과거 릴리스 복구를 위해
 기존 소스 저장소와 공개 태그도 보관하세요.
 
-새 소스 스냅샷은 버전 2와 `sourceLayout=system-monorepo-v1`을 사용합니다.
+새 소스 스냅샷은 버전 2와 `sourceLayout=system-monorepo-v2`을 사용합니다.
 `sourceRevision`은 System 커밋을, `wizardSourceTree`는 Wizard 트리를 식별합니다.
 과거 버전 1 스냅샷은 원래 별도 Wizard 커밋과 정확한 매니페스트 해시 규칙을
 유지합니다. 패키지는 커밋된 Git 객체만 읽으며 수정되거나 추적되지 않은 파일은
 읽지 않습니다. 기존 소스 가져오기는 명시적 작업으로 유지됩니다. 새로운 선택적
 Beta는 별도 빌드 대신 공유 System 후보를 사용합니다.
+
+검증기는 `system-monorepo-v1` 릴리스에서 저장소 루트의 일반 Wizard 트리인 `wizard/`를 확인합니다. v2 레이아웃에서는 `apps/wizard/`의 트리를 검증합니다.
 
 이 절차는 레거시 관리형 소스 절차입니다. 명시적으로 채택한
 [소스 우선 저장소](../templates/project-bootstrap/wizard-source-primary/README.md)는 자체 병합 요청으로
@@ -103,7 +105,7 @@ node tests/gitlab/source-import.js
 
 패키지 테스트는 폐기 가능한 Git 저장소를 만듭니다. 워크플로 테스트는 임시 비공개 구성과
 스텁 전송을 사용합니다. 네이티브 가져오기/상태 검사는 메모리 내 GitLab API 픽스처를 사용합니다.
-이 테스트들은 실행 중인 GitLab에 접속하거나 플랫폼을 변경하지 않습니다. `wizard/package.json`에
+이 테스트들은 실행 중인 GitLab에 접속하거나 플랫폼을 변경하지 않습니다. `apps/wizard/package.json`에
 선언된 Node/npm 버전으로 Wizard 검사를 실행하세요. `npm ci`, `npm run lint`, `npm test`,
 `npm run build`, `npm run test:config-export`를 사용합니다. 관리형 빌드 레시피는 일치하는
 소스 도구 체인 프로필을 선택합니다. 과거 예약은 정확한 레시피 해시를 유지합니다.

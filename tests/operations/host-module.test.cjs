@@ -1,6 +1,6 @@
-require('reflect-metadata');
+require('../../apps/bootstrapper/node_modules/reflect-metadata');
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {NestFactory}=require('@nestjs/core');
+const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core');
 const {HostModule,hostProcessRunner}=require('../../apps/bootstrapper/dist/modules/host/host.module');
 const {HostInstallService}=require('../../apps/bootstrapper/dist/modules/host/install');
 const {RuntimeInspectionService}=require('../../apps/bootstrapper/dist/modules/host/runtimeInspection');
@@ -91,7 +91,7 @@ test('compatibility storage argument parser preserves environment and selectors'
  assert.deepEqual(storageArguments(['restore','--image','accepted','--configuration-backup','/backup.zip','--check-only'],{PERSISTENCE_ENV_FILE:'/private/settings'},'/checkout'),{operation:'restore',image:'accepted',checkout:'/checkout',persistenceEnv:'/private/settings',configurationBackup:'/backup.zip',checkOnly:true});
  assert.throws(()=>storageArguments(['restore','--other'],{},'/checkout'),/arguments/);
  const {spawnSync}=require('node:child_process');
- const invalid=spawnSync(process.execPath,[path.resolve(__dirname,'../../dist/cli/main.js'),'restore','--checkout',path.resolve(__dirname,'../..'),'--other'],{encoding:'utf8'});
+ const invalid=spawnSync(process.execPath,[path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js'),'restore','--checkout',path.resolve(__dirname,'../..'),'--other'],{encoding:'utf8'});
  assert.equal(invalid.status,1);assert.equal(invalid.stdout,'');
  assert.equal(invalid.stderr,'System Bootstrapper: unknown-command-use-help\n');
 });
@@ -124,7 +124,7 @@ test('native controller lease preserves critical ownership, excludes contenders 
  const {spawn}=require('node:child_process');
  const gate=path.join(root,'release-orphan-worker');
  const worker='const fs=require("node:fs");const timer=setInterval(()=>{if(fs.existsSync(process.argv[1])||!fs.existsSync(process.argv[2]))clearInterval(timer)},20)';
- const coordinator=spawn(process.execPath,['-e',`const {ControllerLeaseService}=require(${JSON.stringify(require.resolve('../../dist/modules/host/controllerLease.service'))});const lease=new ControllerLeaseService();lease.acquire({root:process.argv[1]});lease.critical=true;lease.command([process.execPath,'-e',${JSON.stringify(worker)},process.argv[2],process.argv[1]]).catch(error=>{console.error(error.message);process.exitCode=1});`,root,gate],{stdio:['ignore','ignore','pipe']});
+ const coordinator=spawn(process.execPath,['-e',`const {ControllerLeaseService}=require(${JSON.stringify(require.resolve('../../apps/bootstrapper/dist/modules/host/controllerLease.service'))});const lease=new ControllerLeaseService();lease.acquire({root:process.argv[1]});lease.critical=true;lease.command([process.execPath,'-e',${JSON.stringify(worker)},process.argv[2],process.argv[1]]).catch(error=>{console.error(error.message);process.exitCode=1});`,root,gate],{stdio:['ignore','ignore','pipe']});
  let spawnError,stderr='';
  coordinator.on('error',error=>{spawnError=error;});
  coordinator.stderr.on('data',bytes=>{stderr+=bytes.toString();});
@@ -321,7 +321,7 @@ test('native checkpoint retains exact helper identity if Docker start or observa
 
 test('retained recovery publication advances both security images without losing earlier archives',()=>{
  const {RecoveryPublicationService}=require('../../apps/bootstrapper/dist/modules/host/recoveryPublication.service');
- const security=require('../../config/gitlab/security-release.json'), service=new RecoveryPublicationService();
+ const security=require('../../infrastructure/gitlab/security-release.json'), service=new RecoveryPublicationService();
  const old={archives:[{file:'images/old.tar.gz',imageId:'sha256:'+'1'.repeat(64)}],localImages:[{tag:'system_bootstrapper',imageId:'sha256:'+'1'.repeat(64)}],publicImages:[{reference:security.fromImage,tag:security.fromImage.split('@')[0]},{reference:security.runner.fromImage,tag:security.runner.fromImage.split('@')[0]}],currentController:{reference:'controller:old',imageId:'sha256:'+'1'.repeat(64)}};
  const before=structuredClone(old),archive={file:'images/new.tar.gz',imageId:'sha256:'+'2'.repeat(64)};
  const refresh=previous=>service.refresh(previous,archive,['a'.repeat(40),'b'.repeat(40),'c'.repeat(40)],'controller:new',archive.imageId,security.toImage,'sha256:'+'3'.repeat(64),'wizard:retained',security.runner.toImage,'sha256:'+'4'.repeat(64));
@@ -371,7 +371,7 @@ test('native paired runtime preserves immutable peers, lease ownership, readines
 
  const {parsePublicUpgradeInput}=require('../../apps/bootstrapper/dist/modules/host/publicUpgradeEntry');const parsed=parsePublicUpgradeInput(['--operation','status','--checkout','/source','--persistence-env','/selector','--plan-dir','/retained']);assert.equal(parsed.directory,'/retained');assert.equal(parsed.timeout,1200);assert.throws(()=>parsePublicUpgradeInput(['--operation','bad']),/invalid-public-upgrade-operation/);
  const {spawn}=require('node:child_process');
- const cancellationPath=path.resolve(__dirname,'../../dist/modules/host/operationCancellation');
+ const cancellationPath=path.resolve(__dirname,'../../apps/bootstrapper/dist/modules/host/operationCancellation');
  const child=spawn(process.execPath,['-e',`const {operationSignals}=require(${JSON.stringify(cancellationPath)});const before=process.listenerCount('SIGTERM');const owner=operationSignals();const timer=setInterval(()=>{},1000);owner.signal.addEventListener('abort',()=>{owner.close();clearInterval(timer);process.stdout.write('closed:'+String(process.listenerCount('SIGTERM')===before));});process.stdout.write('ready\\n');`],{stdio:['ignore','pipe','pipe']});
  let output='';await new Promise((resolve,reject)=>{child.stdout.on('data',bytes=>{output+=bytes;if(output.includes('ready')&&!output.includes('closed:'))child.kill('SIGTERM');});child.once('error',reject);child.once('close',(code,signal)=>{try{assert.equal(code,0);assert.equal(signal,null);assert(output.endsWith('closed:true'));resolve();}catch(error){reject(error);}});});
 
@@ -398,7 +398,7 @@ test('native promotion uses shared providers, preserves old image selectors and 
   const image=n=>'sha256:'+n.repeat(64),selected='gitlab@'+image('2'),release={sourceRevision:'a'.repeat(40),sourceTree:'b'.repeat(40),projectId:4,pipelineId:10,candidateJobId:20,imageId:image('1'),registryRepository:'registry.example.test/system/successor',registryReference:'registry.example.test/system/successor@'+image('7')},
     alias='system-successor:'+release.sourceRevision+'-job20';
   const config={_root:directory,_main:path.join(directory,'configuration/.docker.env'),GITLAB_IMAGE:scenario==='empty-image'?'':selected,GITLAB_HOST:'gitlab.example.test',GITLAB_DOMAIN_MODE:'2',BOOTSTRAPPER_IMAGE:'old:controller'};
-  const raw=Buffer.concat([fs.readFileSync(path.resolve(__dirname,'../../config/system/.docker.env.example')).subarray(0,1184),Buffer.from("\nexport BOOTSTRAPPER_IMAGE='old:controller'\nexport GITLAB_IMAGE='"+selected+"'\nexport SECRET='line one\nline two'\n")]);
+  const raw=Buffer.concat([fs.readFileSync(path.resolve(__dirname,'../../infrastructure/system/.docker.env.example')).subarray(0,1184),Buffer.from("\nexport BOOTSTRAPPER_IMAGE='old:controller'\nexport GITLAB_IMAGE='"+selected+"'\nexport SECRET='line one\nline two'\n")]);
   fs.writeFileSync(config._main,raw,{mode:0o600});const manifestBytes=Buffer.from('{}\n');fs.writeFileSync(path.join(directory,'recovery/images.json'),manifestBytes,{mode:0o600});
   for(const name of ['release','evidence','token'])fs.writeFileSync(path.join(directory,name),'private',{mode:0o600});
   const row=(Id,service,Image)=>({Id,Image,Config:{Labels:{'com.docker.compose.project':'system','com.docker.compose.service':service}},State:{Running:true,StartedAt:'before'},HostConfig:{RestartPolicy:{Name:'always'}},ExecIDs:[]});
@@ -441,7 +441,7 @@ test('native staged promotion authenticates retained candidate and preserves ori
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'staged-native-'));t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
  const checkpoint=path.join(directory,'recovery/controller-promotions/previous');fs.mkdirSync(checkpoint,{recursive:true});fs.mkdirSync(path.join(directory,'configuration'));
  const image=n=>'sha256:'+n.repeat(64),release={projectId:4,candidateJobId:29,sourceRevision:'a'.repeat(40),sourceTree:'b'.repeat(40),registryRepository:'registry.example.test/system/successor',registryReference:'registry.example.test/system/successor@'+image('7'),imageId:image('1')},target={...release,sourceRevision:'c'.repeat(40)},alias='system-successor:'+release.sourceRevision+'-job29';
- const before=Buffer.concat([fs.readFileSync(path.resolve(__dirname,'../../config/system/.docker.env.example')).subarray(0,1184),Buffer.from("\nexport BOOTSTRAPPER_IMAGE='old:controller'\nexport GITLAB_IMAGE='old:gitlab'\n")]),current=promotionAssignment(before,alias),config={_root:directory,_main:path.join(directory,'configuration/.docker.env'),BOOTSTRAPPER_IMAGE:alias};
+ const before=Buffer.concat([fs.readFileSync(path.resolve(__dirname,'../../infrastructure/system/.docker.env.example')).subarray(0,1184),Buffer.from("\nexport BOOTSTRAPPER_IMAGE='old:controller'\nexport GITLAB_IMAGE='old:gitlab'\n")]),current=promotionAssignment(before,alias),config={_root:directory,_main:path.join(directory,'configuration/.docker.env'),BOOTSTRAPPER_IMAGE:alias};
  const manifest={sourceCommit:'d'.repeat(40),publicImages:[],localImages:[],currentController:{reference:'original:archive',imageId:image('0')}},manifestBytes=Buffer.from(JSON.stringify(manifest));
  const write=(file,value)=>fs.writeFileSync(file,value,{mode:0o600});write(config._main,current);write(path.join(directory,'recovery/images.json'),manifestBytes);write(path.join(checkpoint,'manifest-before.json'),manifestBytes);write(path.join(checkpoint,'main-before.env'),before);
  const state={release,controllerAlias:alias,configurationBeforeSha256:bytesSha(before),configurationAfterSha256:bytesSha(current),newControllerId:'staged',oldGitLab:{imageId:image('2')},coldMaintenance:true,coldCheckpointSha256:'e'.repeat(64)};
@@ -456,7 +456,7 @@ test('native staged promotion authenticates retained candidate and preserves ori
 test('native promotion abort adopts before cleanup, resumes only the exact old generation and retains ambiguous outcomes',async t=>{
  const checkout=fs.mkdtempSync(path.join(os.tmpdir(),'native-abort-checkout-'));t.after(()=>fs.rmSync(checkout,{recursive:true,force:true}));fs.writeFileSync(path.join(checkout,'VERSION'),'2.0.0\n');
  const {PromotionAbortService}=require('../../apps/bootstrapper/dist/modules/host/promotionAbort.service'),{bytesSha}=require('../../apps/bootstrapper/dist/modules/host/releaseSelection.service');
- const before=Buffer.concat([fs.readFileSync(path.resolve(__dirname,'../../config/system/.docker.env.example')).subarray(0,1184),Buffer.from("\nexport BOOTSTRAPPER_IMAGE='old:controller'\n")]),after=Buffer.concat([before,Buffer.from('# accepted target\n')]),image=n=>'sha256:'+n.repeat(64);
+ const before=Buffer.concat([fs.readFileSync(path.resolve(__dirname,'../../infrastructure/system/.docker.env.example')).subarray(0,1184),Buffer.from("\nexport BOOTSTRAPPER_IMAGE='old:controller'\n")]),after=Buffer.concat([before,Buffer.from('# accepted target\n')]),image=n=>'sha256:'+n.repeat(64);
  for(const scenario of ['restored','early','compose-uncertain','readiness-uncertain','live-owner','changed-GitLab','changed-config','changed-checkpoint','foreign-helper','completed']){
   const state={format:'system-controller-promotion-v1',phase:scenario==='completed'?'controller-promoted-old-GitLab-preserved':'controller-start-started',release:{sourceRevision:'a'.repeat(40)},leaseOperation:'f'.repeat(32),configurationBeforeSha256:bytesSha(before),configurationAfterSha256:bytesSha(after),previousController:{imageId:image('0'),restartPolicy:{Name:'on-failure',MaximumRetryCount:3}},oldGitLab:{imageId:image('2')},coldCheckpointSha256:'e'.repeat(64),remoteCommandDeadlineUptime:102,remoteCommandBootId:'current-boot',coldPhase:scenario==='early'?'scheduling-ingress-stop-started':'old-controller-killed-before-cold-checkpoint'};
   const row=(Id,service,Image)=>({Id,Image,Config:{Labels:{'com.docker.compose.project':'system','com.docker.compose.service':service}},HostConfig:{RestartPolicy:{Name:'no'}},State:{Running:false,Paused:false,ExitCode:0,OOMKilled:false},ExecIDs:[]});

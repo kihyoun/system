@@ -8,8 +8,8 @@
 ## 테스트된 공개 릴리스 설치
 
 최종 사용자 설치에는 검토된 **완전한 컨트롤러** 이미지와 이에 일치하는 Wizard 웹 이미지를
-공개 Docker Hub 저장소에서 사용하세요. 컨트롤러는 `containers/controller/Dockerfile`에서 빌드하며
-Sync와 수명 주기 도구를 포함합니다. `containers/bootstrapper/Dockerfile`에서 빌드한 더 작은 런타임
+공개 Docker Hub 저장소에서 사용하세요. 컨트롤러는 `apps/bootstrapper/Dockerfile.controller`에서 빌드하며
+Sync와 수명 주기 도구를 포함합니다. `apps/bootstrapper/Dockerfile.runtime`에서 빌드한 더 작은 런타임
 기반 이미지는 부팅 가능한 컨트롤러가 아니므로 대신 사용하면 안 됩니다.
 
 릴리스의 정확한 System 소스 리비전과 각각 `@sha256:...`로 끝나는 두 불변 이미지 참조를
@@ -62,7 +62,7 @@ sudo system-bootstrapper host-bootstrap install-host --checkout "$PWD"
 ## 네이티브 호스트 런타임 준비
 
 호스트의 `start`, `stop`, `system-bootstrapper persistence --checkout "$PWD"`, 릴리스 설치 및 호스트 작업 진입점,
-교체/복원 도구는 첫 호출 **전에** Node와 컴파일된 루트 NestJS 패키지가 필요합니다. Docker만
+교체/복원 도구는 첫 호출 **전에** Node와 컴파일된 Bootstrapper 패키지가 필요합니다. Docker만
 설치하거나 초기화 도구에 `--install-host`를 전달해도 이 런타임은 준비되지 않습니다.
 아래 준비 경로 중 하나를 선택하여 시작 절차나 복구 절차 전에 완료하세요.
 
@@ -79,15 +79,13 @@ nvm으로 Node **24.22.0**을 설치합니다. 전용 설치 경로는
 
 ```sh
 SYSTEM_RELEASE_TAG='vMAJOR.MINOR.PATCH' # Exact reviewed public release
-sudo bash tools/quickstart/quickstart.sh --runtime-only "$SYSTEM_RELEASE_TAG"
-# The checkout must match the source revision in that release's verified metadata.
-test ! -e dist && test ! -e node_modules && test ! -e assets && \
-sudo cp -a /opt/system-bootstrapper-runtime/cli/node_modules/@systembootstrapper/cli/dist dist && \
-sudo cp -a /opt/system-bootstrapper-runtime/cli/node_modules/@systembootstrapper/cli/node_modules node_modules && \
-sudo cp -a /opt/system-bootstrapper-runtime/cli/node_modules/@systembootstrapper/cli/assets assets
+sudo bash infrastructure/quickstart/quickstart.sh --runtime-only "$SYSTEM_RELEASE_TAG"
+sudo system-bootstrapper host-bootstrap prepare-checkout-runtime --checkout "$PWD" \
+  --metadata /opt/system-bootstrapper-runtime/accepted-release.json \
+  --artifact /opt/system-bootstrapper-runtime/accepted-cli.tgz
 ```
 
-준비 과정은 기존 런타임 디렉터리를 덮어쓰지 않고 거부합니다. 오프라인 복구를 위해 이 디렉터리와 체크아웃의 `dist`, `node_modules`, `assets`를 보관하세요. 호환성 도구는 저장된 절대 Node 실행 파일을 직접 선택하며 복구 중 셸 프로필을 읽거나 nvm을 호출하거나 npm에 연결하지 않습니다. 일반 호스트 작업에는 `system-bootstrapper`를 사용하세요.
+이 명령은 승인된 CLI 아카이브와 선택한 소스 커밋 및 Wizard 트리를 검증합니다. 오프라인 복구를 위해 전용 Node 런타임과 준비된 `apps/bootstrapper` 디렉터리를 해당 체크아웃과 함께 보관하세요. 호스트 작업에는 설치된 `system-bootstrapper` 명령을 사용하세요. 이전 릴리스는 해당 체크아웃의 준비 절차를 따르세요.
 
 ### 사전 빌드된 컨트롤러 런타임 없이 소스 개발하기
 
@@ -111,11 +109,11 @@ nvm use 24.22.0
 printf '%s  %s\n' cc2f601cee82d9a5a233302fe307abc600727035fd7d2c3a3571755989e95008 "$NVM_DIR/.cache/bin/node-v24.22.0-linux-x64/node-v24.22.0-linux-x64.tar.xz" | sha256sum --check
 test "$(node --version)" = v24.22.0
 test "$(npm --version)" = 11.19.1
-npm ci --ignore-scripts
-npm run build
-npm link --ignore-scripts
+npm --prefix apps/bootstrapper ci --ignore-scripts
+npm --prefix apps/bootstrapper run build
+npm --prefix apps/bootstrapper link --ignore-scripts
 SYSTEM_NODE_BIN="$(dirname "$(command -v node)")"
-test -f dist/modules/host-lifecycle/entry.js
+test -f apps/bootstrapper/dist/modules/host-lifecycle/entry.js
 ```
 
 부팅 절차에 따라 운영 저장소를 선택한 다음 공개 이미지 설치 프로그램 대신

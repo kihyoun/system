@@ -1,3 +1,4 @@
+import { checkoutResource } from '../../common/runtime/checkoutLayout';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -15,8 +16,8 @@ export class DocumentationSourceCheckService {
   check(root: string): number {
     if (
       !fs
-        .readFileSync(path.join(root, 'config/releases/upgrade-paths.json'))
-        .equals(fs.readFileSync(path.join(root, 'wizard/src/docs/upgrade-paths.json')))
+        .readFileSync(checkoutResource(root, 'config/releases/upgrade-paths.json'))
+        .equals(fs.readFileSync(checkoutResource(root, 'wizard/src/docs/upgrade-paths.json')))
     ) {
       throw Error(
         'Bundled Wizard migration metadata is stale; regenerate from repository sources.',
@@ -25,7 +26,7 @@ export class DocumentationSourceCheckService {
 
     const content = record(
         JSON.parse(
-          fs.readFileSync(path.join(root, 'wizard/src/docs/content.json'), 'utf8'),
+          fs.readFileSync(checkoutResource(root, 'wizard/src/docs/content.json'), 'utf8'),
         ) as unknown,
       ),
       sources = record(content.sources);

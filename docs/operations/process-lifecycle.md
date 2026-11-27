@@ -37,8 +37,8 @@ Linux managed children give their group five seconds after a termination request
 From the repository root, build the locked backend and run the focused fixtures. The fixtures create synthetic files and child process groups.
 
 ```sh
-npm ci
-npm run build
+npm --prefix apps/bootstrapper ci
+npm --prefix apps/bootstrapper run build
 node --test --test-concurrency=2 tests/operations/managed-child.test.cjs tests/operations/process-input.test.cjs tests/bootstrapper/lifecycle.js tests/gitlab/upgrade-child.js tests/gitlab/upgrade-recovery.js
 ```
 

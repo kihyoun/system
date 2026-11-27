@@ -22,7 +22,11 @@ import { RuntimeService } from '../runtime/runtime.service';
 import { SyncHttpError, operationFailed } from '../http/syncHttpError';
 import * as wizardAliases from '../../modules/projects-routing/wizardAliases';
 import * as applicationAliases from '../../modules/projects-routing/applicationAliases';
-import { checkoutRoot, checkoutPath, cliArguments } from '../../common/runtime/installationPaths';
+import {
+  sourceCheckoutRoot,
+  checkoutPath,
+  cliArguments,
+} from '../../common/runtime/installationPaths';
 import { failureMessage } from '../../common/runtime/operationError';
 
 @Injectable()
@@ -113,12 +117,12 @@ export class ConfigurationService {
         process.execPath,
         cliArguments('configuration', [
           'push',
-          checkoutRoot(),
+          sourceCheckoutRoot(),
           process.env.SYSTEM_CONFIG_DIR || checkoutPath('config/system'),
           checkoutPath('bootstrapper.zip'),
         ]),
         {
-          cwd: checkoutRoot(),
+          cwd: sourceCheckoutRoot(),
           env: {
             ...process.env,
             SYSTEM_PUSH_IMPACT: typeof input?.impact === 'string' ? input.impact : '',
@@ -164,8 +168,8 @@ export class ConfigurationService {
       console.log('Stopping intermediate Services...');
       const out = execFileSync(
         process.execPath,
-        cliArguments('lifecycle', ['stop-intermediate', checkoutRoot()]),
-        { cwd: checkoutRoot() },
+        cliArguments('lifecycle', ['stop-intermediate', sourceCheckoutRoot()]),
+        { cwd: sourceCheckoutRoot() },
       );
       fs.writeFileSync(projectConfigPath(input.projectKey), input.data);
       this.runtime.status.needRestart = true;
@@ -198,8 +202,8 @@ export class ConfigurationService {
       console.log('Stopping intermediate services...');
       const out = execFileSync(
         process.execPath,
-        cliArguments('lifecycle', ['stop-intermediate', checkoutRoot()]),
-        { cwd: checkoutRoot() },
+        cliArguments('lifecycle', ['stop-intermediate', sourceCheckoutRoot()]),
+        { cwd: sourceCheckoutRoot() },
       );
       fs.writeFileSync(mainConfigPath(), file.data);
       this.runtime.status.needRestart = true;
@@ -225,10 +229,10 @@ export class ConfigurationService {
         process.execPath,
         cliArguments('configuration', [
           'delete-projects',
-          checkoutRoot(),
+          sourceCheckoutRoot(),
           process.env.SYSTEM_CONFIG_DIR || checkoutPath('config/system'),
         ]),
-        { cwd: checkoutRoot() },
+        { cwd: sourceCheckoutRoot() },
       );
       this.runtime.status.needRestart = true;
       return {
@@ -250,8 +254,8 @@ export class ConfigurationService {
       console.log('Stopping intermediate services...');
       const out = execFileSync(
         process.execPath,
-        cliArguments('lifecycle', ['stop-intermediate', checkoutRoot()]),
-        { cwd: checkoutRoot() },
+        cliArguments('lifecycle', ['stop-intermediate', sourceCheckoutRoot()]),
+        { cwd: sourceCheckoutRoot() },
       );
       console.log('Unlink ../systen/.docker.env');
       fs.unlinkSync(mainConfigPath());

@@ -9,8 +9,8 @@ Existing installations, DNS/HTTPS and recovery use the explicit paths below.
 
 For an end-user installation, use a reviewed **complete controller** image and
 its matching Wizard web image from public Docker Hub repositories. The controller
-is built from `containers/controller/Dockerfile`, including Sync and the lifecycle tools. The
-smaller runtime base built from `containers/bootstrapper/Dockerfile` is not a bootable
+is built from `apps/bootstrapper/Dockerfile.controller`, including Sync and the lifecycle tools. The
+smaller runtime base built from `apps/bootstrapper/Dockerfile.runtime` is not a bootable
 controller and must not be substituted for it.
 
 Choose a release's exact System source revision and both immutable image
@@ -69,7 +69,7 @@ platform acceptance are separate steps.
 ## Prepare the host operations runtime
 
 Host CLI `start` and `stop`, `system-bootstrapper persistence --checkout "$PWD"`, the release installer
-and replacement/restore tools require Node and the compiled root backend package **before**
+and replacement/restore tools require Node and the compiled Bootstrapper package **before**
 their first call. Installing Docker alone, or passing `--install-host` to an
 initializer, does not prepare this runtime. Choose one preparation path below;
 complete it before the Boot section or a recovery procedure.
@@ -88,19 +88,13 @@ Then prepare the runtime before invoking any host lifecycle, persistence or inst
 
 ```sh
 SYSTEM_RELEASE_TAG='vMAJOR.MINOR.PATCH' # Exact reviewed public release
-sudo bash tools/quickstart/quickstart.sh --runtime-only "$SYSTEM_RELEASE_TAG"
-# The checkout must match the source revision in that release's verified metadata.
-test ! -e dist && test ! -e node_modules && test ! -e assets && \
-sudo cp -a /opt/system-bootstrapper-runtime/cli/node_modules/@systembootstrapper/cli/dist dist && \
-sudo cp -a /opt/system-bootstrapper-runtime/cli/node_modules/@systembootstrapper/cli/node_modules node_modules && \
-sudo cp -a /opt/system-bootstrapper-runtime/cli/node_modules/@systembootstrapper/cli/assets assets
+sudo bash infrastructure/quickstart/quickstart.sh --runtime-only "$SYSTEM_RELEASE_TAG"
+sudo system-bootstrapper host-bootstrap prepare-checkout-runtime --checkout "$PWD" \
+  --metadata /opt/system-bootstrapper-runtime/accepted-release.json \
+  --artifact /opt/system-bootstrapper-runtime/accepted-cli.tgz
 ```
 
-The preparation refuses an existing runtime directory instead of overwriting it.
-Keep that directory and the checkout's `dist` and
-`node_modules` and `assets` for offline recovery. The installed CLI selects the
-saved absolute Node executable directly; they do not source a shell profile,
-invoke nvm or contact npm during recovery. Use the installed `system-bootstrapper` command for normal host operations.
+The command verifies the accepted CLI archive and the selected source commit and Wizard tree. Keep the dedicated Node runtime and the prepared `apps/bootstrapper` directory with that checkout for offline recovery. Use the installed `system-bootstrapper` command for host operations. For an earlier release, follow the preparation commands in its own checkout.
 
 ### Source development without a prebuilt controller runtime
 
@@ -125,11 +119,11 @@ nvm use 24.22.0
 printf '%s  %s\n' cc2f601cee82d9a5a233302fe307abc600727035fd7d2c3a3571755989e95008 "$NVM_DIR/.cache/bin/node-v24.22.0-linux-x64/node-v24.22.0-linux-x64.tar.xz" | sha256sum --check
 test "$(node --version)" = v24.22.0
 test "$(npm --version)" = 11.19.1
-npm ci --ignore-scripts
-npm run build
-npm link --ignore-scripts
+npm --prefix apps/bootstrapper ci --ignore-scripts
+npm --prefix apps/bootstrapper run build
+npm --prefix apps/bootstrapper link --ignore-scripts
 SYSTEM_NODE_BIN="$(dirname "$(command -v node)")"
-test -f dist/modules/host-lifecycle/entry.js
+test -f apps/bootstrapper/dist/modules/host-lifecycle/entry.js
 ```
 
 After selecting working storage as described under Boot, use this source-build

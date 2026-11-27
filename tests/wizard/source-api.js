@@ -12,8 +12,8 @@ let server, application;
 const child = require('child_process');
 child.execSync = child.execFile = child.spawn = () => { throw Error('API fixture forbids shell/container calls'); };
 process.env.SYNC_USER = 'fixture'; process.env.SYNC_PASS = 'fixture-password';
-const bootstrap = require(path.join(source, 'dist/modules/project-workflow/projectWorkflow'));
-const {wizardConfiguration, wizardCi} = require(path.join(source, 'dist/api/projects/defaultWizard'));
+const bootstrap = require(path.join(source, 'apps/bootstrapper/dist/modules/project-workflow/projectWorkflow'));
+const {wizardConfiguration, wizardCi} = require(path.join(source, 'apps/bootstrapper/dist/api/projects/defaultWizard'));
 const repository = {id: 99, path: 'root/wizard', defaultBranch: 'main', systemProject: true,
   ciPath: '.system-bootstrapper/ci.yml', generatedCi: wizardCi()};
 bootstrap.writeReceipt(path.join(root, 'system/.projects.env/.wizard.env'), wizardConfiguration({WIZARD_HOST: 'localhost'}),
@@ -21,7 +21,7 @@ bootstrap.writeReceipt(path.join(root, 'system/.projects.env/.wizard.env'), wiza
 let finish; let calls = 0;
 bootstrap.rails = () => { calls++; return new Promise(resolve => { finish = () => resolve({importCommit: 'imported'}); }); };
 const log = console.log; console.log = () => {};
-const {bootstrap: startSync} = require(path.join(source, 'dist/api/bootstrap'));
+const {bootstrap: startSync} = require(path.join(source, 'apps/bootstrapper/dist/api/bootstrap'));
 (async () => {
   application = await startSync({port: 0, host: '127.0.0.1'});
   server = application.getHttpServer();

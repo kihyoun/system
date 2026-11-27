@@ -7,7 +7,7 @@ Weder der Ubuntu-Release-Name noch die Userspace-Distribution eines Images beleg
 Kompatibilität. Führen Sie die Repository-Vorprüfung **auf diesem Linux-x86_64-Host**
 aus, bevor Sie ein MongoDB-Image auswählen, den Host-Kernel ändern oder eine
 CI-Datenbank aktivieren:
-Verwende die von Quickstart vorbereitete festgelegte Node-Laufzeit. Bereite bei einem Quellcheckout zuerst die gemeinsamen Dienste mit `npm ci` und `npm run build` vor.
+Verwende die von Quickstart vorbereitete festgelegte Node-Laufzeit. Bereite bei einem Quellcheckout zuerst die gemeinsamen Dienste mit `npm --prefix apps/bootstrapper ci` und `npm --prefix apps/bootstrapper run build` vor.
 
 ```sh
 system-bootstrapper host-bootstrap container-preflight --checkout "$PWD" --mongodb-version 8.0.37

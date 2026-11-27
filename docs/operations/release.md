@@ -8,7 +8,7 @@ profile, lifecycle evidence policy and process port without running HTTP.
 entry points to the compiled module. `ReleaseService.publishDockerHub` promotes
 the same frozen accepted pair, verifies public anonymous manifests and preserves
 immutable tags without rebuilding either image.
-Build the root backend package before using that entry point; it does not download
+Build the Bootstrapper package before using that entry point; it does not download
 or compile dependencies during publication or recovery.
 
 The lifecycle policy is required. Historical receipts use the historical guided

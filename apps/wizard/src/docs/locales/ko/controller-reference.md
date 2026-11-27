@@ -7,14 +7,14 @@ Quickstart는 Node와 operations를 자동으로 준비합니다. 수동 소스/
 설치하며 누락된 운영 런타임은 설치하지 않습니다. 유지보수 전에 검증된 Node 설치,
 `dist`, `node_modules`, `assets`를 오프라인으로 사용할 수 있게 보관하세요.
 
-공개 **컨트롤러 릴리스**는 `containers/controller/Dockerfile`에서 빌드한 전체 이미지로, 오케스트레이션
+공개 **컨트롤러 릴리스**는 `apps/bootstrapper/Dockerfile.controller`에서 빌드한 전체 이미지로, 오케스트레이션
 코드, Sync 서비스, 패키징된 Wizard 소스 및 런타임 도구를 포함합니다. 별도로 빌드한
 Wizard 웹 이미지가 함께 제공됩니다. 새 호스트는 컨트롤러나 Wizard 이미지를 빌드하거나
 Alpine 빌드 패키지를 해석하지 않고 승인된 이미지를 가져올 수 있습니다. 승인된 컨트롤러에는
 사전 빌드된 Sync와 operations가 포함되며 시작 시 npm 설치나 TypeScript 컴파일을 하지 않습니다.
 [릴리스 설치](../Prepare-Host.md#install-a-tested-public-release)를 확인하세요.
 
-`containers/bootstrapper/Dockerfile`에서 빌드하는 독립 실행형 **런타임 베이스**에는 공유 도구만
+`apps/bootstrapper/Dockerfile.runtime`에서 빌드하는 독립 실행형 **런타임 베이스**에는 공유 도구만
 있습니다. 베이스 이미지가 레지스트리에 게시되어 있어도 전체 컨트롤러를 대체할 수
 없습니다. 두 이미지는 CI에서 각각 유용하지만, 검증된 전체 컨트롤러와 일치하는
 Wizard만이 공개 시작 릴리스를 이룹니다.
@@ -33,7 +33,7 @@ Docker 데몬 호스트에서 [기본 호스트 호환성 검사 및 로그 정�
 `HostInstallService`를 가져옵니다. 설치 또는 오프라인
 유지보수 전에 Node.js 24.22.0과 빌드된 operations 패키지를 준비하세요.
 이 진입점은 의존성을 다운로드하거나 코드를 컴파일하지 않습니다.
-하위 진입점 `node dist/modules/host/entry.js`는 같은 이미지 플래그를 받고
+하위 진입점 `node apps/bootstrapper/dist/modules/host/entry.js`는 같은 이미지 플래그를 받고
 호출 디렉터리에서 체크아웃을 결정합니다. CLI는
 `--controller IMAGE@sha256:...`와 `--wizard IMAGE@sha256:...`를 받고 선택적으로
 `--persistence-env FILE`을 받습니다. `--install-host`는 필요할 때 커밋된 호스트 설치
@@ -491,12 +491,12 @@ sudo docker stop --timeout 30 system_bootstrapper_1
 sudo env PERSISTENT_DIR=/var/lib/system-bootstrapper/platform \
   NGINX_IMAGE=nginx@sha256:REPLACE_WITH_64_HEX_DIGEST \
   docker --host unix:///var/run/docker.sock compose --compatibility \
-  --env-file /dev/null -p system -f config/system/docker-compose.yml \
+  --env-file /dev/null -p system -f infrastructure/system/docker-compose.yml \
   run --rm --no-deps --pull never web nginx -t
 sudo env PERSISTENT_DIR=/var/lib/system-bootstrapper/platform \
   NGINX_IMAGE=nginx@sha256:REPLACE_WITH_64_HEX_DIGEST \
   docker --host unix:///var/run/docker.sock compose --compatibility \
-  --env-file /dev/null -p system -f config/system/docker-compose.yml \
+  --env-file /dev/null -p system -f infrastructure/system/docker-compose.yml \
   up --no-deps --no-build --pull never -d web
 ```
 
@@ -675,7 +675,7 @@ GitLab 마이그레이션 성공 후 VM 삭제나 이후 호스트 교체에 의
 입력을 갱신하세요.
 
 ```sh
-sudo node dist/modules/host/recoveryExportEntry.js --checkout "$PWD" \
+sudo node apps/bootstrapper/dist/modules/host/recoveryExportEntry.js --checkout "$PWD" \
   --persistence-env /etc/system-bootstrapper/persistence.env \
   --release /root/successor/release.json \
   --evidence /root/successor/candidate-results.json \

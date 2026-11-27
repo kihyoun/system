@@ -7,8 +7,8 @@ An Ubuntu release name or an image's userspace distribution does not establish
 compatibility. Run the repository preflight **on that Linux x86_64 host** before
 choosing a MongoDB image, changing a host kernel, or enabling a CI database.
 Use the pinned Node runtime prepared by Quickstart. For a source checkout, prepare
-the shared services first with `npm ci` and
-`npm run build`:
+the shared services first with `npm --prefix apps/bootstrapper ci` and
+`npm --prefix apps/bootstrapper run build`:
 
 ```sh
 system-bootstrapper host-bootstrap container-preflight --checkout "$PWD" --mongodb-version 8.0.37

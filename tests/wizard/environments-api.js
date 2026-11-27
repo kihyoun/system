@@ -13,12 +13,12 @@ let forbiddenTransports = 0;
 child.execSync = child.execFile = child.spawn = () => {forbiddenTransports++; throw Error('Environment API fixture forbids shell calls');};
 process.env.SYNC_USER = 'fixture'; process.env.SYNC_PASS = 'fixture-password';
 process.env.SYSTEM_WIZARD_ENVIRONMENT_IMAGE = 'sha256:' + 'f'.repeat(64);
-const bootstrap = require(path.join(source, 'dist/modules/project-workflow/projectWorkflow'));
-const Helper = require(path.join(source, 'dist/common/configurationSignature')).default;
-const {wizardConfiguration, wizardCi} = require(path.join(source, 'dist/modules/project-workflow/projectConfiguration'));
-const {environmentAdapters} = require(path.join(source, 'dist/modules/wizard-environments/nativeEnvironment.adapter'));
+const bootstrap = require(path.join(source, 'apps/bootstrapper/dist/modules/project-workflow/projectWorkflow'));
+const Helper = require(path.join(source, 'apps/bootstrapper/dist/common/configurationSignature')).default;
+const {wizardConfiguration, wizardCi} = require(path.join(source, 'apps/bootstrapper/dist/modules/project-workflow/projectConfiguration'));
+const {environmentAdapters} = require(path.join(source, 'apps/bootstrapper/dist/modules/wizard-environments/nativeEnvironment.adapter'));
 const env = {environmentAdapters};
-const legacy = require(path.join(source, 'dist/modules/project-lifecycle/buildRecipe.service')).generate(Helper.textLogo);
+const legacy = require(path.join(source, 'apps/bootstrapper/dist/modules/project-lifecycle/buildRecipe.service')).generate(Helper.textLogo);
 const file = path.join(root, 'system/.projects.env/.wizard.env');
 fs.writeFileSync(path.join(root, 'system/.docker.env'), Helper.textLogo + 'WIZARD_HOST="production.example"\nWIZARD_ENABLE="false"\nGITLAB_REGISTRY_URL="https://registry.example"\nGITLAB_REGISTRY_DOMAIN_MODE="2"\n');
 bootstrap.writeReceipt(file, wizardConfiguration({WIZARD_HOST: 'production.example'}), {
@@ -36,7 +36,7 @@ env.environmentAdapters.certificate = async () => {};
 env.environmentAdapters.applyRoutes = async () => {applied++;};
 bootstrap.rails = value => {calls++; input = value; return new Promise(resolve => {finish = resolve;});};
 const log = console.log; console.log = () => {};
-const {bootstrap: startSync} = require(path.join(source, 'dist/api/bootstrap'));
+const {bootstrap: startSync} = require(path.join(source, 'apps/bootstrapper/dist/api/bootstrap'));
 const tick = () => new Promise(resolve => setTimeout(resolve, 3));
 (async () => {
   application = await startSync({port: 0, host: '127.0.0.1'});

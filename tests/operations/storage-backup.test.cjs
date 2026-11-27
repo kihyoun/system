@@ -8,7 +8,7 @@ const core=require('../../apps/bootstrapper/dist/modules/storage/coordinatedBack
 const normalizePreview=require('../../apps/bootstrapper/dist/common/runtime/previewSettings').normalizePreview;
 const backup={...core,capture: state=>core.capture(state,normalizePreview),runWorkflow: options=>core.runWorkflow({...options,normalizePreview})};
 const seedOperation=require('../../apps/bootstrapper/dist/modules/storage/lease');
-const logo=fs.readFileSync(path.join(__dirname,'../../src/common/configurationSignature.ts'),'utf8').match(/return `([\s\S]*?)`;/)[1];
+const logo=fs.readFileSync(path.join(__dirname,'../../apps/bootstrapper/src/common/configurationSignature.ts'),'utf8').match(/return `([\s\S]*?)`;/)[1];
 const helperName='system-storage-harvest-'+'a'.repeat(24);
 function fixture(run) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'coordinated-backup-'));

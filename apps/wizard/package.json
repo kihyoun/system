@@ -22,8 +22,8 @@
     "eslint": "eslint .",
     "build:config-export": "rolldown scripts/export-configuration.ts --platform node --format cjs --file build-tools/export-configuration.cjs --no-codeSplitting",
     "test:config-export": "npm run build:config-export && node --test tests/offline/export-configuration.test.cjs",
-    "format": "prettier --config ../.prettierrc --ignore-path ../.prettierignore --write \"src/**/*.{ts,tsx,js,jsx}\"",
-    "format:check": "prettier --config ../.prettierrc --ignore-path ../.prettierignore --check \"src/**/*.{ts,tsx,js,jsx}\""
+    "format": "prettier --config ../../.prettierrc --ignore-path ../../.prettierignore --write \"src/**/*.{ts,tsx,js,jsx}\"",
+    "format:check": "prettier --config ../../.prettierrc --ignore-path ../../.prettierignore --check \"src/**/*.{ts,tsx,js,jsx}\""
   },
   "dependencies": {
     "@emotion/react": "11.14.0",

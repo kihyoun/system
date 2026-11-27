@@ -120,7 +120,7 @@ Laufzeitimage-/Digest-Änderungen bilden ein Laufzeitpaket. Hauptversionsänderu
 getrennt. Npm verwaltet Manifeste mit ihren npm-Lockfiles; auch deren Aktualisierung
 benötigt Freigabe. Native Dockerfile-, Compose- und GitLab-CI-Manager erfassen Image-
 Referenzen; eng begrenzte Regex-Manager erfassen den Pin `ARG IMAGE=node:...@sha256:...`
-in `containers/controller/Dockerfile`, den Docker-CLI-Standard für die Runner-Registrierung und die
+in `apps/bootstrapper/Dockerfile.controller`, den Docker-CLI-Standard für die Runner-Registrierung und die
 aktuellen BuildKit-Treiber-Pins für Wizard-Build/-Prüfung. Gruppierung erfolgt pro Repository,
 nicht als projektübergreifende Transaktion. Die npm-Manifeste und Lockfiles des eingebetteten
 Wizards werden gemeinsam mit Sync und dem Operations-CLI erfasst. Maintainer bündeln

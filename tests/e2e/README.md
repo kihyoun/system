@@ -33,7 +33,7 @@ host, image archives, image extraction and GitLab's data volume; Docker's volume
 does not enforce a disk quota. Disk/RAM checks and a lease must happen outside
 this driver before invocation. Smoke scenarios use an internal outer network.
 The guided scenario uses the exact existing System candidate commit transported
-as a private Git bundle. It verifies the commit tree and native `wizard/` tree,
+as a private Git bundle. It verifies the commit tree and native `apps/wizard/` tree,
 pushes only into its existing owned disposable project with `ci.skip`, and uses
 the existing prebuilt helper and Wizard images. It creates no additional System
 build or candidate pipeline. Ordinary application Review/Beta tests remain.
@@ -610,7 +610,7 @@ Preparation copies the
 exact candidate's Node binary, compiled application, Docker/Compose binaries, musl
 loader and declared C++/GCC libraries with native filesystem APIs. The copied fixture
 runtime retains the complete `dist/`, dependencies and packaged assets, including
-the compiled native child entries, plus the exact `config/gitlab/security-release.json`.
+the compiled native child entries, plus the exact `infrastructure/gitlab/security-release.json`.
 Read-only mounts
 supply that runtime at an explicit path in both the helper and historical
 controller; no Node installation in the old image is assumed. The existing runtime

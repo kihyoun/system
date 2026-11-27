@@ -1,6 +1,6 @@
 # 공유 System Beta 인수 검증
 
-폐기 가능한 플랫폼 시나리오는 기존 System 후보, 네이티브 `wizard/` 트리와 정확하게
+폐기 가능한 플랫폼 시나리오는 기존 System 후보, 네이티브 `apps/wizard/` 트리와 정확하게
 준비된 helper/Wizard 이미지를 사용합니다. 비공개 Git bundle이 실제 커밋을 보존합니다.
 가져오기는 커밋과 트리 식별자를 검증한 뒤 기존 소유 테스트 프로젝트에 `ci.skip`으로
 푸시합니다. 별도 Wizard 저장소, 소스 빌드, Review 수명 주기나 중복 전체 System CI는

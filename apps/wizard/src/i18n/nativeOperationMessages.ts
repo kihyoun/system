@@ -94,6 +94,16 @@ const messages: [string, string, string][] = [
     '공유 System 기본 브랜치를 보호하세요.',
   ],
   [
+    'Unsupported System source layout.',
+    'Das Quelllayout des Systems wird nicht unterstützt.',
+    '지원하지 않는 System 소스 레이아웃입니다.',
+  ],
+  [
+    'The selected System source must contain the regular Wizard tree at its declared path.',
+    'Die gewählte Systemquelle muss den regulären Wizard-Baum am angegebenen Pfad enthalten.',
+    '선택한 System 소스의 지정된 경로에 일반 Wizard 트리가 있어야 합니다.',
+  ],
+  [
     'The selected System source must contain the regular Wizard tree.',
     'Die gewählte System-Quelle muss den regulären Wizard-Baum enthalten.',
     '선택한 System 소스에는 일반 Wizard 트리가 있어야 합니다.',

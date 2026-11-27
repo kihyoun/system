@@ -1,6 +1,6 @@
 # Operation boundaries and recovery
 
-The root package contains one shared TypeScript/Nest application. HTTP and CLI
+The Bootstrapper package contains one shared TypeScript/Nest application. HTTP and CLI
 adapters invoke the same capability services; they do not implement parallel workflows.
 The public npm CLI exposes installation, storage, lifecycle, accepted promotion
 and release recovery commands. Quickstart installs the named `system-bootstrapper` command. A configured host
@@ -63,7 +63,7 @@ never arbitrary shell or source execution. Consult the
 
 ## Bootstrap, native dependencies and supervision boundaries
 
-- **Before Node exists:** `tools/quickstart/quickstart.sh` prepares the pinned,
+- **Before Node exists:** `infrastructure/quickstart/quickstart.sh` prepares the pinned,
   checksum-verified Node runtime and verifies the tested bundled npm CLI tarball.
   It installs that artifact offline with lifecycle scripts disabled, then delegates
   host setup to Nest. Source developers prepare dependencies/builds before
@@ -77,7 +77,7 @@ never arbitrary shell or source execution. Consult the
 - **GitLab authentication transition:** the initial temporary administrator token
   requires a minimal Rails invocation inside GitLab. Native services own token
   lifecycle and subsequent provisioning orchestration. The sole owned Ruby
-  exception is `tools/gitlab/bootstrap-token.rb`; native API and embedded PostgreSQL
+  exception is `infrastructure/gitlab/bootstrap-token.rb`; native API and embedded PostgreSQL
   adapters handle later provisioning and inspection.
   Literal configuration readers never execute shell expansions. Direct upstream
   image entrypoints remain dependency interfaces, including NGINX template
@@ -91,12 +91,12 @@ never arbitrary shell or source execution. Consult the
   documentation tools act during builds/CI. Reserved `wizard-build` recipes,
   hashes and cleanup generations identify installed user projects. Replacing
   their exact bytes with runtime-dependent wrappers would break adoption and
-  compatibility. New monorepo source is ordinary `wizard/`; old gitlink receipts
+  compatibility. New monorepo source is ordinary `apps/wizard/`; old gitlink receipts
   remain separate commit identities.
 - **Offline documentation:** `DocumentationModule` exports the shared
   `DocumentationExportService`. The `system-bootstrapper docs export [--check]`
   authoring command bundles complete Markdown and local images using
-  `docs/wizard-docs-catalog.json`. Build the pinned root package first. Existing Docs component acceptance
+  `docs/wizard-docs-catalog.json`. Build the pinned Bootstrapper package first. Existing Docs component acceptance
   checks the native exporter and complete translated chapter sources.
 
 ## Verification map

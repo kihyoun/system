@@ -8,7 +8,7 @@ Quickstart는 Node와 operations를 자동으로 준비합니다. 수동 소스/
 `dist`, `node_modules`, `assets`를 오프라인으로 사용할 수 있게 보관하세요.
 
 복구 입력은 별도로 유지됩니다. Wizard 구성 백업, 완료된 Harvest Seed 및 기록된
-Wizard 트리가 포함된 System 소스가 필요합니다. 새 모노레포 릴리스는 일반 `wizard/`
+Wizard 트리가 포함된 System 소스가 필요합니다. 새 모노레포 릴리스는 일반 `apps/wizard/`
 디렉터리를 사용합니다. 과거 gitlink 릴리스는 정확한 별도 Wizard 커밋도 필요합니다. 구성은 Harvest에
 복사되지 않으며 Wizard는 서비스 데이터 다운로드를 제공하지 않습니다.
 
@@ -24,7 +24,7 @@ JSON과 ZIP 내보내기에는 비밀 정보가 있습니다. 실행 중인 구�
 일반 JSON 백업은 `recovery`를 포함합니다. ZIP에는 같은 객체가 `bootstrapper.json`과
 `recovery.json`에 포함되며 짧은 `RECOVERY.md` 가이드도 있습니다. 버전 형식은
 `system-configuration-recovery-v1`입니다. 저장소가 관리하는
-`wizard/scripts/export-configuration.ts`는 가져오기/백업과 같은 Wizard 모델을
+`apps/wizard/scripts/export-configuration.ts`는 가져오기/백업과 같은 Wizard 모델을
 실행하며, 사용 가능하면 인증된 가져오기 응답의 `recoveryObservation`도 포함합니다.
 이 항목이 없는 기존 JSON/ZIP 백업도 계속 사용할 수 있습니다.
 

@@ -9,14 +9,14 @@ Halten Sie die geprüfte Node-Installation, `dist` und
 `node_modules` und `assets` vor Wartungsbeginn offline verfügbar.
 
 Ein öffentliches **Controller-Release** ist das vollständige Image aus
-`containers/controller/Dockerfile`: Orchestrierungscode, Sync-Dienst, paketierter Wizard-Quellcode
+`apps/bootstrapper/Dockerfile.controller`: Orchestrierungscode, Sync-Dienst, paketierter Wizard-Quellcode
 und Laufzeitwerkzeuge. Dazu gehört ein separat gebautes Wizard-Web-Image.
 Ein neuer Host kann diese freigegebenen Images laden, ohne Controller- oder
 Wizard-Images zu bauen oder ihre Alpine-Build-Pakete aufzulösen. Der akzeptierte Controller enthält vorgebautes Sync und operations; beim Start
 werden weder npm-Abhängigkeiten installiert noch TypeScript-Dateien kompiliert. Siehe
 [Release-Installation](../Prepare-Host.md#install-a-tested-public-release).
 
-Die eigenständige **Laufzeitbasis** aus `containers/bootstrapper/Dockerfile` enthält nur die
+Die eigenständige **Laufzeitbasis** aus `apps/bootstrapper/Dockerfile.runtime` enthält nur die
 gemeinsamen Werkzeuge. Sie kann den vollständigen Controller nicht ersetzen, auch wenn ein Basis-
 Image in einer Registry veröffentlicht wurde. Beide Images haben nützliche Aufgaben in CI;
 nur ein getesteter vollständiger Controller und der passende Wizard bilden das öffentliche Start-
@@ -36,7 +36,7 @@ Host-Einstiegspunkt für eine leere Installation. Er löst `HostInstallService` 
 gemeinsamen eigenständigen Nest-Anwendungskontext auf. Bereiten
 Sie Node.js 24.22.0 und das gebaute Operations-Paket vor Installation oder Offline-
 Wartung vor; dieser Einstiegspunkt lädt keine Abhängigkeiten und kompiliert keinen Code.
-Der untergeordnete Einstiegspunkt `node dist/modules/host/entry.js` akzeptiert
+Der untergeordnete Einstiegspunkt `node apps/bootstrapper/dist/modules/host/entry.js` akzeptiert
 dieselben Image-Optionen und leitet den Checkout aus dem Aufrufverzeichnis ab. Die CLI erwartet
 `--controller IMAGE@sha256:...` und `--wizard IMAGE@sha256:...` sowie optional
 `--persistence-env FILE`. `--install-host` installiert Docker/Compose bei Bedarf über das
@@ -542,12 +542,12 @@ Sie anschließend ausschließlich `web` über die eingecheckte Compose-Definitio
 sudo env PERSISTENT_DIR=/var/lib/system-bootstrapper/platform \
   NGINX_IMAGE=nginx@sha256:REPLACE_WITH_64_HEX_DIGEST \
   docker --host unix:///var/run/docker.sock compose --compatibility \
-  --env-file /dev/null -p system -f config/system/docker-compose.yml \
+  --env-file /dev/null -p system -f infrastructure/system/docker-compose.yml \
   run --rm --no-deps --pull never web nginx -t
 sudo env PERSISTENT_DIR=/var/lib/system-bootstrapper/platform \
   NGINX_IMAGE=nginx@sha256:REPLACE_WITH_64_HEX_DIGEST \
   docker --host unix:///var/run/docker.sock compose --compatibility \
-  --env-file /dev/null -p system -f config/system/docker-compose.yml \
+  --env-file /dev/null -p system -f infrastructure/system/docker-compose.yml \
   up --no-deps --no-build --pull never -d web
 ```
 
@@ -744,7 +744,7 @@ Aktualisieren Sie nach erfolgreicher GitLab-Migration die aufbewahrten Wiederher
 die VM löschen oder auf einen späteren Hostaustausch vertrauen:
 
 ```sh
-sudo node dist/modules/host/recoveryExportEntry.js --checkout "$PWD" \
+sudo node apps/bootstrapper/dist/modules/host/recoveryExportEntry.js --checkout "$PWD" \
   --persistence-env /etc/system-bootstrapper/persistence.env \
   --release /root/successor/release.json \
   --evidence /root/successor/candidate-results.json \

@@ -183,7 +183,7 @@ async function test(name, callback) { const fixture = new Fixture(); try { await
     await assert.rejects(f.apply(), /EEXIST/); assert.equal(f.containers.size, 1);
     assert.equal(hash(f.originalConfig), hash(fs.readFileSync(f.config)));
   });
-  const {NestFactory}=require('../../node_modules/@nestjs/core');
+  const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core');
   const {ProductionModule}=require('../../apps/bootstrapper/dist/modules/project-lifecycle/production.module');
   const {DeploymentEvidenceService}=require('../../apps/bootstrapper/dist/modules/project-lifecycle/deploymentEvidence.service');
   const app=await NestFactory.createApplicationContext(ProductionModule.register(),{logger:false,abortOnError:false});

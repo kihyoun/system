@@ -187,8 +187,8 @@ test('a stopped native client keeps its stage and leases until explicit terminat
     'require("node:fs").writeFileSync('+JSON.stringify(started)+',String(process.pid));'+
     'process.kill(process.pid,"SIGSTOP"); setInterval(()=>{},1000);\n',{mode:0o755});
   const child=spawn(process.execPath,['-e',`
-    const {harvest}=require(${JSON.stringify(require.resolve('../../dist/modules/storage/copy'))});
-    const {nativeProcess}=require(${JSON.stringify(require.resolve('../../dist/common/runtime/process'))});
+    const {harvest}=require(${JSON.stringify(require.resolve('../../apps/bootstrapper/dist/modules/storage/copy'))});
+    const {nativeProcess}=require(${JSON.stringify(require.resolve('../../apps/bootstrapper/dist/common/runtime/process'))});
     const paths=${JSON.stringify(f.paths)};
     try {
       harvest(paths,{monotonicSeconds:()=>0,log:()=>{},process:{run(binary,args,opts){

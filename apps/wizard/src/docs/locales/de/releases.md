@@ -31,13 +31,15 @@ Veröffentlichung. Jedes stabile Release liefert:
 - `quickstart.sh`, gebunden an das Release-Tag, und `release-notes.md`.
 
 Das öffentliche Manifestformat bleibt `system-accepted-release-v1`. Releases aus
-dem gemeinsamen Repository nennen ausdrücklich `sourceLayout: system-monorepo-v1`
+dem gemeinsamen Repository nennen ausdrücklich `sourceLayout: system-monorepo-v2`
 und den exakten `wizardSourceTree`. Historische Releases enthalten den separaten
 Wizard-Gitlink. Alle Daten stammen aus dem akzeptierten Kandidaten derselben
 Pipeline, der Docker-Hub-Veröffentlichung und passenden Quellveröffentlichungsnachweisen. Interne
 Rohnachweise, private Registry-URLs, Konfiguration, Seeds, Zugangsdaten und Betriebslogs
 sind keine Release-Artefakte. Metadaten und Prüfsumme stammen beide aus dem vertrauten
 GitHub-Release; die Prüfsumme erkennt inkonsistente Übertragung, ist aber keine unabhängige Signaturidentität.
+
+Die Prüfung akzeptiert auch `system-monorepo-v1` für Releases mit dem regulären Wizard-Baum unter `wizard/`. Das Layout v2 bindet den Baum unter `apps/wizard/`.
 
 Beispielabruf für eine ausdrücklich ausgewählte Version:
 
@@ -330,7 +332,7 @@ ablauf. Hashes verbinden eine konsistente Veröffentlichung; eine beigelegte
 Prüfsumme ist keine unabhängige Signatur. Kein Nutzercheck deaktiviert native
 Merge- oder Abnahmegates des Herausgebers.
 
-`config/releases/upgrade-paths.json` mit jedem unterstützten Release pflegen. Nur
+`infrastructure/releases/upgrade-paths.json` mit jedem unterstützten Release pflegen. Nur
 explizit ausgeführte aufsteigende Übergänge, Voraussetzungen, geordnete Schritte
 und den benannten Kandidaten-Test hinzufügen; verpflichtende Zwischen-Releases
 beibehalten. CLI und Offline-Wizard verwenden dieselben Metadaten. Docs exportieren,

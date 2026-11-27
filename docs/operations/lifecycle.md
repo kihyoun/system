@@ -16,7 +16,7 @@ retain their dedicated contracts; the lifecycle service invokes their individual
 bounded entry points rather than chaining old service shell scripts.
 
 Sync and default-Wizard registration use the prebuilt shared backend runtime. Build
-the root backend package before starting a controller; startup never downloads npm
+the Bootstrapper package before starting a controller; startup never downloads npm
 packages or rebuilds the runtime. The foreground Sync child has no wall-clock deadline. Each
 asynchronous native command owns a separate process group. SIGINT/SIGTERM cancel
 that group, wait for it to settle and escalate only that owned group when needed.

@@ -34,11 +34,11 @@ Die [Testanleitung](../tests/README.md) beschreibt die isolierten Prüfbefehle.
 
 ## Gemeinsame Betriebslaufzeit
 
-Das Rootpaket stellt Funktionsmodule unter `src/modules/`, HTTP-Adapter unter
-`src/api/`, CLI-Adapter unter `src/cli/` und gemeinsame Laufzeitinfrastruktur unter
-`src/common/` bereit. Die öffentliche CLI `system-bootstrapper` verwendet dieselben
+Das Bootstrapper-Paket stellt Funktionsmodule unter `apps/bootstrapper/src/modules/`, HTTP-Adapter unter
+`apps/bootstrapper/src/api/`, CLI-Adapter unter `apps/bootstrapper/src/cli/` und gemeinsame Laufzeitinfrastruktur unter
+`apps/bootstrapper/src/common/` bereit. Die öffentliche CLI `system-bootstrapper` verwendet dieselben
 Dienste wie die authentifizierte Sync-API. React bleibt als eigenes Frontend unter
-`wizard/`. Ein Nest-Kontext startet keinen HTTP-Server und erteilt keine
+`apps/wizard/`. Ein Nest-Kontext startet keinen HTTP-Server und erteilt keine
 Deployment-Berechtigung. Dienste verwenden injizierte Prozess-, Konfigurations- und Nachweisadapter.
 
 - `HostLifecycleModule` prüft produktiven Speicher und koordiniert Host-Start/-Stopp
@@ -73,7 +73,7 @@ Bereiten Sie die [Host-Laufzeit](../Prepare-Host.md#prepare-the-host-operations-
 Quickstart übernimmt dies; Quellcodeentwickler bauen die Laufzeit vor Host-Befehlen.
 Behalten Sie Node, kompilierte Operationen und Abhängigkeiten für Offline-Recovery.
 Der erste Quickstart und der minimale Ruby-Aufruf für den ersten GitLab-Token
-sind ausdrücklich erlaubte Ausnahmen unter `tools/`. OS-/Certbot-Koordination und
+sind ausdrücklich erlaubte Ausnahmen unter `infrastructure/quickstart/`, `infrastructure/gitlab/`. OS-/Certbot-Koordination und
 eigenständige Kindprozess-Guardians sind native TypeScript-Dienste; bytegenaue
 historische Rezepte bleiben unter `templates/`. GitLabs eigene deklarative Ruby-Konfiguration bleibt eine Upstream-Dienstschnittstelle. Docker/Compose, NGINX, Git und `flock` bleiben native
 Ausführungsgrenzen. Wizard-HTTP-Endpunkte, gespeicherte Konfiguration und Harvest/Seed bleiben kompatibel.
@@ -182,7 +182,7 @@ NGINX-Ziel oder das Zurücksetzen eines Images kann keine Datenbankmigration rü
 machen. Akzeptierter Checkout, Images, Zugangsdaten und Wiederherstellungseingaben
 müssen während GitLabs Ausfall unabhängig vom aktualisierten Dienst zugänglich bleiben.
 
-Das [deklarierte Release-Profil](../config/gitlab/security-release.json) und seine Tests definieren
+Das [deklarierte Release-Profil](../infrastructure/gitlab/security-release.json) und seine Tests definieren
 die unterstützte Migration. Neue Versionen oder Komponentenänderungen benötigen weiterhin
 eigene Abnahmekriterien und erfolgreiche Prüfungen; vorhandene Werkzeuge belegen nicht,
 dass jedes mögliche Upgrade sicher ist.
@@ -247,16 +247,16 @@ Containerdefinitionen sind reproduzierbar; GitLab-Repositorys, Datenbanken, Regi
 
 | Pfad | Zweck in der vorhandenen Implementierung |
 | --- | --- |
-| `src/api/` | Authentifizierte Sync-HTTP-Adapter für Konfiguration, Projekte, Betrieb und Diagnose. |
-| `src/cli/` | Benannter CLI-Dispatcher und abhängigerkeitsfreier Einstieg für die CA-Prüfung vor der Installation. |
-| `src/modules/` | Funktionsmodule, injizierbare Dienste und typisierte native Adapter für HTTP, CLI und Worker. |
-| `src/common/` | Gemeinsame Konfigurationssignatur, Validierung und Laufzeitinfrastruktur. |
-| `config/` | Öffentliche Compose-Definitionen, GitLab-Konfiguration, Release-Regeln und CA-Herkunft. Laufzeitgeheimnisse bleiben getrennt. |
+| `apps/bootstrapper/src/api/` | Authentifizierte Sync-HTTP-Adapter für Konfiguration, Projekte, Betrieb und Diagnose. |
+| `apps/bootstrapper/src/cli/` | Benannter CLI-Dispatcher und abhängigerkeitsfreier Einstieg für die CA-Prüfung vor der Installation. |
+| `apps/bootstrapper/src/modules/` | Funktionsmodule, injizierbare Dienste und typisierte native Adapter für HTTP, CLI und Worker. |
+| `apps/bootstrapper/src/common/` | Gemeinsame Konfigurationssignatur, Validierung und Laufzeitinfrastruktur. |
+| `infrastructure/` | Öffentliche Compose-Definitionen, GitLab-Konfiguration, Release-Regeln und CA-Herkunft. Laufzeitgeheimnisse bleiben getrennt. |
 | `templates/` | NGINX- und Projektvorlagen einschließlich bytegenau erhaltener historischer Build-Rezepte. |
-| `containers/` | Image-Definitionen für Controller und Bootstrapper. |
-| `tools/` | Die zwei dokumentierten Bootstrap-Ausnahmen: erster Quickstart und Erzeugung des ersten GitLab-Admin-Tokens. |
-| `wizard/` | Eigenständiges React-Frontend innerhalb desselben System-Quellreleases. |
-| `dist/`, `assets/` | Generierte kompilierte Anwendung und geprüfte Laufzeit-/Quellartefakte; keine separat gepflegten Skripte. |
+| `apps/bootstrapper/Dockerfile.controller`, `apps/bootstrapper/Dockerfile.runtime` | Image-Definitionen für Controller und Bootstrapper. |
+| `infrastructure/quickstart/`, `infrastructure/gitlab/` | Die zwei dokumentierten Bootstrap-Ausnahmen: erster Quickstart und Erzeugung des ersten GitLab-Admin-Tokens. |
+| `apps/wizard/` | Eigenständiges React-Frontend innerhalb desselben System-Quellreleases. |
+| `apps/bootstrapper/dist/`, `assets/` | Generierte kompilierte Anwendung und geprüfte Laufzeit-/Quellartefakte; keine separat gepflegten Skripte. |
 | `.gitlab-ci.yml` | Kurzer Dokumentationspfad; erforderliche Komponenten-, Image- und kurzlebige Plattformprüfungen; Image-Veröffentlichung und optionaler GitHub-Spiegel. |
 | [tests/](../tests/README.md) | Komponentenübersicht, isolierte Testbefehle und explizite Grenzen für Live-Integration. |
 | [Prepare-Host.md](../Prepare-Host.md) | Hostinstallation, Auswahl von Dienst-Images und Start. |

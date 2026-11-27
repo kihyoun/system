@@ -183,7 +183,7 @@ Migrationsergebnisse für Quell- und Zielversion.
 
 ### 5.4 Beispiel: Ein GitLab-Sicherheitspatch ist eine Systemweiterentwicklung
 
-Das eingecheckte [Sicherheitsrelease-Profil](../config/gitlab/security-release.json)
+Das eingecheckte [Sicherheitsrelease-Profil](../infrastructure/gitlab/security-release.json)
 deklariert einen Übergang von GitLab CE **19.5.3 → 19.6.1** sowie von GitLab
 Runner **19.5.1 → 19.6.0** mit passendem Helfer. Die verlinkte
 [Patch-Mitteilung](https://docs.gitlab.com/releases/patches/patch-release-gitlab-19-6-1-released/)
@@ -240,7 +240,7 @@ Neue Releases enthalten regulären wizard/-Quellcode im System-Bundle. Die bedin
 Wizard-Bundle-Befehle gelten nur für historische Commits mit Gitlink im Baum;
 bewahre dieses exakte zweite Repository für deren historische Wiederherstellung.
 Die Quellidentität hängt vom Aufbau ab: gemeinsame Releases speichern sourceLayout
-als system-monorepo-v1, sourceRevision als System-Commit und wizardSourceTree als
+als system-monorepo-v2, sourceRevision als System-Commit und wizardSourceTree als
 Baum des Wizard-Verzeichnisses. Ohne Quelllayout bleibt die strenge historische
 Gitlink-Auslegung erhalten. Weder Konfigurationsimporte noch Seed-Wiederherstellung
 schreiben diese Belege oder veröffentlichte Git-Historie um.
@@ -291,7 +291,7 @@ Administrationsverbindung aus, statt darauf zu vertrauen, dass ein CI-Job das
 Stoppen des GitLab überlebt, das ihn koordiniert.
 
 Für den deklarierten Übergang CE 19.5.3 → 19.6.1 enthält
-[`config/gitlab/security-release.json`](../config/gitlab/security-release.json) die zulässigen
+[`infrastructure/gitlab/security-release.json`](../infrastructure/gitlab/security-release.json) die zulässigen
 Image-Festlegungen. Rufen Sie vor der Planung oder dem Beginn der Ausfallzeit
 alle sechs Image-Referenzen ab: `fromImage`, `toImage`, `runner.fromImage`,
 `runner.toImage`, `runner.fromHelperImage` und `runner.helperImage`. Diese
@@ -468,7 +468,7 @@ Wiederherstellungsexporter aus demselben unveränderten freigegebenen Checkout
 aus:
 
 ```bash
-sudo node dist/modules/host/recoveryExportEntry.js --checkout "$PWD" \
+sudo node apps/bootstrapper/dist/modules/host/recoveryExportEntry.js --checkout "$PWD" \
   --persistence-env /etc/system-bootstrapper/persistence.env \
   --release /root/system-successor/release.json \
   --evidence /root/system-successor/candidate-results.json \

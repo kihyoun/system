@@ -9,7 +9,7 @@ native entry point with source builds disabled. An accepted image pair must come
 from one candidate job; both classic Docker and containerd image identities are
 checked against the accepted manifest/config evidence.
 
-New source receipts use `sourceLayout: system-monorepo-v1`, `sourceCommit` for the
+New source receipts use `sourceLayout: system-monorepo-v2`, `sourceCommit` for the
 System commit and `wizardSourceTree` for the Wizard tree. Historical receipts keep
 `wizardSourceRevision` as a separate commit. Mixed source layouts are rejected.
 The existing installation receipt schema and statuses are retained.
@@ -19,11 +19,11 @@ same compiled implementation through a standalone Nest context. Native CLI
 handlers validate flags and delegate to shared services; source/image acceptance,
 preflight, backup polling, update and recovery all remain TypeScript operations.
 
-Prepare the supported Node runtime and compiled root backend package before offline
+Prepare the supported Node runtime and compiled Bootstrapper package before offline
 maintenance. Maintenance commands never install packages or compile sources.
 Fresh Quickstart prepares pinned Node through its isolated nvm installation and
 installs the verified bundled CLI tarball from that accepted release offline. Manual release
-hosts use `tools/quickstart/quickstart.sh --runtime-only vMAJOR.MINOR.PATCH`; the retained absolute Node path
+hosts use `infrastructure/quickstart/quickstart.sh --runtime-only vMAJOR.MINOR.PATCH`; the retained absolute Node path
 and installed package support recovery without npm or network access. Developers
 can build from the repository root and run
 `node --test tests/operations/host-install.test.cjs` from the repository root.

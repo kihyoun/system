@@ -9,8 +9,8 @@ Vorhandene Installationen, DNS/HTTPS und Wiederherstellung nutzen die folgenden 
 
 Verwenden Sie für eine Endbenutzerinstallation ein geprüftes **vollständiges Controller**-Image und
 das passende Wizard-Web-Image aus öffentlichen Docker-Hub-Repositorys. Der Controller
-wird aus `containers/controller/Dockerfile` gebaut und enthält Sync und die Lebenszykluswerkzeuge. Die
-kleinere Laufzeitbasis aus `containers/bootstrapper/Dockerfile` ist kein startfähiger
+wird aus `apps/bootstrapper/Dockerfile.controller` gebaut und enthält Sync und die Lebenszykluswerkzeuge. Die
+kleinere Laufzeitbasis aus `apps/bootstrapper/Dockerfile.runtime` ist kein startfähiger
 Controller und darf nicht an dessen Stelle verwendet werden.
 
 Wählen Sie die exakte System-Quellcodeversion eines Releases und beide unveränderlichen Image-
@@ -69,7 +69,7 @@ Plattformabnahme sind separate Schritte.
 ## Native Host-Laufzeit vorbereiten
 
 Host-`start`, `stop`, `system-bootstrapper persistence --checkout "$PWD"`, der Release-Installer
-und Ersatz-/Wiederherstellungswerkzeuge benötigen Node und kompilierte NestJS-Suite im Repository-Root
+und Ersatz-/Wiederherstellungswerkzeuge benötigen Node und das kompilierte Bootstrapper-Paket
 **vor** ihrem ersten Aufruf. Docker-Installation allein oder `--install-host` am
 Initialisierer bereiten diese Laufzeit nicht vor. Wählen Sie einen der folgenden
 Wege und schließen Sie ihn vor dem Startabschnitt oder einem Recovery-Verfahren ab.
@@ -88,15 +88,13 @@ Danach vor jedem Host-Lebenszyklus-, Persistenz- oder Installationseinstieg ausf
 
 ```sh
 SYSTEM_RELEASE_TAG='vMAJOR.MINOR.PATCH' # Exact reviewed public release
-sudo bash tools/quickstart/quickstart.sh --runtime-only "$SYSTEM_RELEASE_TAG"
-# The checkout must match the source revision in that release's verified metadata.
-test ! -e dist && test ! -e node_modules && test ! -e assets && \
-sudo cp -a /opt/system-bootstrapper-runtime/cli/node_modules/@systembootstrapper/cli/dist dist && \
-sudo cp -a /opt/system-bootstrapper-runtime/cli/node_modules/@systembootstrapper/cli/node_modules node_modules && \
-sudo cp -a /opt/system-bootstrapper-runtime/cli/node_modules/@systembootstrapper/cli/assets assets
+sudo bash infrastructure/quickstart/quickstart.sh --runtime-only "$SYSTEM_RELEASE_TAG"
+sudo system-bootstrapper host-bootstrap prepare-checkout-runtime --checkout "$PWD" \
+  --metadata /opt/system-bootstrapper-runtime/accepted-release.json \
+  --artifact /opt/system-bootstrapper-runtime/accepted-cli.tgz
 ```
 
-Ein vorhandenes Laufzeitverzeichnis wird nicht überschrieben. Bewahre dieses Verzeichnis sowie `dist` und `node_modules` und `assets` des Checkouts für Offline-Recovery auf. Kompatibilitätswerkzeuge wählen die gespeicherte absolute Node-Datei direkt; sie laden kein Shell-Profil, rufen nvm nicht auf und kontaktieren npm nicht während der Wiederherstellung. Verwende `system-bootstrapper` für normale Hostbefehle.
+Der Befehl prüft das akzeptierte CLI-Archiv sowie den ausgewählten Quellcommit und Wizard-Baum. Bewahren Sie die eigene Node-Laufzeit und das vorbereitete Verzeichnis `apps/bootstrapper` mit diesem Checkout für die Offline-Wiederherstellung auf. Verwenden Sie für Hostoperationen den installierten Befehl `system-bootstrapper`. Folgen Sie bei älteren Releases den Vorbereitungsbefehlen im jeweiligen Checkout.
 
 ### Quellcodeentwicklung ohne vorgebauten Controller-Laufzeitinhalt
 
@@ -122,11 +120,11 @@ nvm use 24.22.0
 printf '%s  %s\n' cc2f601cee82d9a5a233302fe307abc600727035fd7d2c3a3571755989e95008 "$NVM_DIR/.cache/bin/node-v24.22.0-linux-x64/node-v24.22.0-linux-x64.tar.xz" | sha256sum --check
 test "$(node --version)" = v24.22.0
 test "$(npm --version)" = 11.19.1
-npm ci --ignore-scripts
-npm run build
-npm link --ignore-scripts
+npm --prefix apps/bootstrapper ci --ignore-scripts
+npm --prefix apps/bootstrapper run build
+npm --prefix apps/bootstrapper link --ignore-scripts
 SYSTEM_NODE_BIN="$(dirname "$(command -v node)")"
-test -f dist/modules/host-lifecycle/entry.js
+test -f apps/bootstrapper/dist/modules/host-lifecycle/entry.js
 ```
 
 Wählen Sie den Speicher für Arbeitsdaten wie im Startabschnitt beschrieben. Verwenden Sie

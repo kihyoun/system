@@ -9,9 +9,9 @@ fs.mkdirSync(path.join(root, 'sync'));
 fs.mkdirSync(path.join(root, 'system/.projects.env'), {recursive: true});
 process.env.SYSTEM_CONFIG_DIR = path.join(root, 'system');
 process.chdir(path.join(root, 'sync'));
-const bootstrap = require(path.join(source, 'dist/modules/project-workflow/projectWorkflow'));
-const {wizardConfiguration, wizardCi} = require(path.join(source, 'dist/api/projects/defaultWizard'));
-const {initializeWizardSource, previewWizardSource} = require(path.join(source, 'dist/api/projects/wizardSourceWorkflow'));
+const bootstrap = require(path.join(source, 'apps/bootstrapper/dist/modules/project-workflow/projectWorkflow'));
+const {wizardConfiguration, wizardCi} = require(path.join(source, 'apps/bootstrapper/dist/api/projects/defaultWizard'));
+const {initializeWizardSource, previewWizardSource} = require(path.join(source, 'apps/bootstrapper/dist/api/projects/wizardSourceWorkflow'));
 const config = path.join(root, 'system/.projects.env/.wizard.env');
 const data = wizardConfiguration({WIZARD_HOST: 'localhost'});
 const repository = {id: 99, namespaceId: 1, path: 'root/wizard', defaultBranch: 'main',

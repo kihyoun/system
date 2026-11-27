@@ -7,18 +7,18 @@ Tests sind nach der geprüften Infrastrukturkomponente gruppiert. Native TypeScr
 Aus einem sauberen versionierten Checkout mit verfügbarem Node, Git, tar und Docker:
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-npm run build
-node dist/cli/main.js project-ci package "$PWD" "$PWD/assets/cli-companion"
+npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund
+npm --prefix apps/bootstrapper run build
+node apps/bootstrapper/dist/cli/main.js project-ci package "$PWD" "$PWD/assets/cli-companion"
 export SYSTEM_CLI_ARTIFACT="$PWD/assets/cli-companion/systembootstrapper-cli-$(cat VERSION).tgz"
-node dist/cli/main.js source-prepare "$PWD"
-node dist/cli/main.js ci prepare-context "$PWD"
+node apps/bootstrapper/dist/cli/main.js source-prepare "$PWD"
+node apps/bootstrapper/dist/cli/main.js ci prepare-context "$PWD"
 docker build -f tests/Dockerfile -t system-component-tests - < .test-context/context.tar
 docker run --rm --network none system-component-tests all
 docker run --rm --network none system-component-tests sync
 ```
 
-Binde weder Docker-Socket noch private Konfiguration, Host-Netzwerk oder Plattform-Volumes in dieses Kind ein. Bereite die festgelegte Node-Laufzeit und das Operations-Paket vor der Quellpaketierung vor; der erste Quickstart ist der einzige Shell-Einstieg vor Node. Der Kontext enthält nur erlaubte Blobs aus dem aktuellen versionierten Git-Baum einschließlich des regulären `wizard/`-Baums für `system-monorepo-v1`. Historische Gitlink-Quellen benötigen zusätzlich den validierten separaten Wizard-Snapshot und exakte rekursive Submodule (`git submodule update --init --recursive`). Er schließt Git-Metadaten, private/ignorierte/unversionierte Dateien und Arbeitskopieänderungen aus. Committe den beabsichtigten Code vor der Paketierung; kein Ersatzweg sendet den gesamten Checkout.
+Binde weder Docker-Socket noch private Konfiguration, Host-Netzwerk oder Plattform-Volumes in dieses Kind ein. Bereite die festgelegte Node-Laufzeit und das Operations-Paket vor der Quellpaketierung vor; der erste Quickstart ist der einzige Shell-Einstieg vor Node. Der Kontext enthält nur erlaubte Blobs aus dem aktuellen versionierten Git-Baum einschließlich des regulären `apps/wizard/`-Baums für `system-monorepo-v2`. Historische Gitlink-Quellen benötigen zusätzlich den validierten separaten Wizard-Snapshot und exakte rekursive Submodule (`git submodule update --init --recursive`). Er schließt Git-Metadaten, private/ignorierte/unversionierte Dateien und Arbeitskopieänderungen aus. Committe den beabsichtigten Code vor der Paketierung; kein Ersatzweg sendet den gesamten Checkout.
 
 Das Image nutzt per Digest festgelegtes Node 24.22.0/npm 11.19.1 auf Debian Bookworm/glibc, mit Python für unabhängige ZIP-/TOML-Fixture-Orakel und Shell-/nativen Werkzeugen für Prozess- und historische Formatprüfungen. Eine Ruby-Testlaufzeit wird nicht installiert. Es installiert die versionierte Root-Lockdatei und baut die gemeinsame NestJS-Anwendung. Die schnellen Prüfungen führen ESLint und Prettier ohne automatische Korrektur aus. Laufzeit- und Bibliotheksversionen werden beim Bau ausgegeben. Diese Fixture-Abhängigkeiten implementieren keine Plattformoperationen.
 
@@ -28,10 +28,10 @@ Konfigurationsexporter des gebauten Wizards vor dem Start der vollständigen Pla
 Die Prüfung umfasst den ersten Save/Fetch/Backup-Rundlauf, den exakten Erhalt des
 Serverbelegs und selektives Routing, wenn Fetch die abgeleiteten Repository-Metadaten ergänzt.
 Für einen separaten Lauf bauen Sie den Wizard-Exporter mit `npm run build:config-export`
-im committeten `wizard/`-Verzeichnis und führen anschließend Folgendes aus:
+im committeten `apps/wizard/`-Verzeichnis und führen anschließend Folgendes aus:
 
 ```sh
-node tests/wizard/configuration-routing-export.js --exporter wizard/build-tools/export-configuration.cjs
+node tests/wizard/configuration-routing-export.js --exporter apps/wizard/build-tools/export-configuration.cjs
 ```
 
 Das Image setzt `SYSTEM_TEST_ISOLATED=1` und ruft `node tests/run.js` auf. Wählen Sie
@@ -164,7 +164,7 @@ Tags und Ressourcengrenzen bleiben für vollständige Prüfungen unverändert.
 Bilde Auswahl- und Dokumentationsregressionen mit dem festgelegten Operations-YAML-Parser, Node und Git nach, ohne Docker oder zusätzliche Lint-Pakete:
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
+npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund
 node tests/gitlab/ci-selection.js
 node tests/gitlab/check-documentation.js
 ```
@@ -220,7 +220,7 @@ sobald der Daemon erreichbar ist. Ersetzen Sie dies niemals durch globale Docker
 
 ## Schranken für Gesamtsystem und Plattform
 
-`test:candidate-image` baut `containers/controller/Dockerfile` aus versionierten Laufzeit-Blobs
+`test:candidate-image` baut `apps/bootstrapper/Dockerfile.controller` aus versionierten Laufzeit-Blobs
 und dem validierten Wizard-Snapshot unter Verwendung von `.candidate-context/`. Beide Kontext-
 paketierer unterstützen GNU- und BusyBox-tar. Das vollständige Image installiert festgelegte Sync-
 Abhängigkeiten und kompiliert Sync. Ein socketfreies, netzwerkdeaktiviertes Kind prüft
@@ -231,7 +231,7 @@ Bilden Sie Paketierung und Bau nach Vorbereitung des Wizard-Snapshots nach:
 
 ```sh
 system-bootstrapper ci prepare-candidate "$PWD"
-docker build -f containers/controller/Dockerfile -t system-candidate:local - < .candidate-context/context.tar
+docker build -f apps/bootstrapper/Dockerfile.controller -t system-candidate:local - < .candidate-context/context.tar
 ```
 
 `test:platform-candidate` führt dann einen separat autorisierten privilegierten verwerfbaren

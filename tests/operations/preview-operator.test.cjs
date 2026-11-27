@@ -1,8 +1,8 @@
 'use strict';
-require('reflect-metadata');
+require('../../apps/bootstrapper/node_modules/reflect-metadata');
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-const {NestFactory} = require('@nestjs/core');
+const {NestFactory} = require('../../apps/bootstrapper/node_modules/@nestjs/core');
 const {PreviewOperatorModule} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/previewOperator.module');
 const {PreviewOperatorService} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/previewOperator.service');
 test('operator delegates to shared setup, rejects unsafe files and observes terminal job failure', async () => {

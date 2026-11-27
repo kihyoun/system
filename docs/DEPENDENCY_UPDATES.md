@@ -115,7 +115,7 @@ runtime-image/digest changes share a runtime batch. Major changes remain separat
 Npm manages manifests with their npm lockfiles; lockfile refresh requires approval
 too. Native Dockerfile, Compose and GitLab CI managers cover image references;
 narrowly scoped regex managers cover the `ARG IMAGE=node:...@sha256:...` pin
-in `containers/controller/Dockerfile`, the Runner registration Docker CLI default and the
+in `apps/bootstrapper/Dockerfile.controller`, the Runner registration Docker CLI default and the
 current Wizard build/verify BuildKit driver pins. Grouping is per repository, not a cross-project transaction.
 The embedded Wizard npm manifests and lockfiles are discovered alongside Sync and
 the operations CLI. Maintainers combine approved updates and other agreed work in

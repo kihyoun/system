@@ -1,12 +1,12 @@
 'use strict';
-require('reflect-metadata');
+require('../../apps/bootstrapper/node_modules/reflect-metadata');
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {execFileSync,spawnSync}=require('node:child_process');
-const {NestFactory}=require('@nestjs/core');
+const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core');
 const {StorageModule}=require('../../apps/bootstrapper/dist/modules/storage/storage.module');
 const {StorageService}=require('../../apps/bootstrapper/dist/modules/storage/storage.service');
 const {StorageLease,assertHelperReleased}=require('../../apps/bootstrapper/dist/modules/storage/lease');
@@ -20,19 +20,19 @@ test('Nest service and standalone entry use the same startup barrier and busy ex
   const app=await NestFactory.createApplicationContext(StorageModule.register({normalizePreview:value=>value}),{logger:false});
   try {
     const service=app.get(StorageService),operation=await service.run({action:'startup-begin',ownerPid:process.pid,environment});
-    const result=spawnSync(process.execPath,[path.join(__dirname,'../../dist/cli/main.js'),'storage','startup-begin',String(process.pid)],{env:environment,encoding:'utf8'});
+    const result=spawnSync(process.execPath,[path.join(__dirname,'../../apps/bootstrapper/dist/cli/main.js'),'storage','startup-begin',String(process.pid)],{env:environment,encoding:'utf8'});
     assert.equal(result.status,75,result.stderr);assert.match(result.stderr,/storage-operation-busy/);
     await service.run({action:'startup-finish',environment:{...environment,SYSTEM_STARTUP_OPERATION:operation}});
     assert(!fs.existsSync(path.join(root,'.storage-operation-lock')));
   } finally {await app.close();}
 });
 test('CLI redacts malformed private input',t=>{
-  const result=spawnSync(process.execPath,[path.join(__dirname,'../../dist/cli/main.js'),'storage','validate'],{env:{...process.env,SYSTEM_STORAGE_SPEC:'secret-do-not-print'},encoding:'utf8'});
+  const result=spawnSync(process.execPath,[path.join(__dirname,'../../apps/bootstrapper/dist/cli/main.js'),'storage','validate'],{env:{...process.env,SYSTEM_STORAGE_SPEC:'secret-do-not-print'},encoding:'utf8'});
   assert.equal(result.status,1);assert.match(result.stderr,/seed-operation-failed/);assert(!result.stderr.includes('secret-do-not-print'));
 });
 test('fresh configuration import retains environment lease and rejects overwrite',t=>{
   const root=fixture(t),state=path.join(root,'state'),zip=path.join(root,'backup.zip');fs.mkdirSync(state);
-  const main=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example')).subarray(0,1184).toString()+'\nGITLAB_IMAGE=gitlab:fixture\n';
+  const main=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example')).subarray(0,1184).toString()+'\nGITLAB_IMAGE=gitlab:fixture\n';
   execFileSync('python3',['-c','import zipfile,sys\nwith zipfile.ZipFile(sys.argv[1],"w") as z:\n z.writestr(".docker.env",sys.argv[2])\n z.writestr(".projects.env/.example.env","PROJECT_NAME=example\\n")',zip,main]);
   const held=new StorageLease(state,{operation:'restore'});held.acquireEnvironment();const before=fs.statSync(held.environment).ino;
   try {importFreshConfiguration(zip,state);assert.equal(fs.statSync(held.environment).ino,before);
@@ -88,7 +88,7 @@ test('native launch preserves exact missing-media, busy, nonempty and corrupt-Se
     for(const directory of ['configuration','wizard-public','templates','synctemplates','ssl','runners','gitlab/config','gitlab/logs','gitlab/data','host/letsencrypt'])fs.mkdirSync(path.join(live,directory),{recursive:true});
     fs.mkdirSync(seed,{recursive:true});fs.mkdirSync(bin);
     fs.writeFileSync(path.join(live,'.system-bootstrapper-volume'),'system-bootstrapper-persistence-v1\n');
-    fs.writeFileSync(path.join(live,'configuration/.docker.env'),fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example')).subarray(0,1184).toString()+'\nGITLAB_IMAGE=gitlab:fixture\n');
+    fs.writeFileSync(path.join(live,'configuration/.docker.env'),fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example')).subarray(0,1184).toString()+'\nGITLAB_IMAGE=gitlab:fixture\n');
     if(code==='seed-target-unavailable')fs.rmSync(path.join(host,'external-seed'),{recursive:true});
     if(code==='storage-operation-busy')new StorageLease(path.join(live,'configuration'),{
       helperName:'wizard-environments',operation:'a'.repeat(48),imageId:'sha256:'+'b'.repeat(64),

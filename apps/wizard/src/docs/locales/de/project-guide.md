@@ -287,14 +287,14 @@ kein Ort für Zugangsdaten oder exportierte Konfigurationen.
 
 ## Prüfung
 
-Baue Sync aus dem Repository-Root mit `npm run build`. Die isolierte API-Regression
+Baue Sync aus dem Repository-Root mit `npm --prefix apps/bootstrapper run build`. Die isolierte API-Regression
 `node tests/gitlab/project-bootstrap.js` verwendet Port 8071 und muss in einem
 entbehrlichen Container/Netzwerk-Namensraum laufen. Sie prüft Validierung,
 Authentifizierung, Namensraumkonflikte, konkurrierendes Speichern, Wiederaufnahme,
 Statusabfragen, den Ausschluss von Konfigurationsschreibvorgängen und Abrufen-Rundläufe.
 Die Vorlagenerzeugung wird durch `node tests/gitlab/application-templates.js` geprüft. Dieselbe Fixture prüft native Namespace-Seitennavigation, die Erstellung eigener Repositories, schreibgeschützte Nachweiswiederherstellung nach Benutzeränderungen, unterbrochene API-Schreibvorgänge und idempotente initiale Pipeline-Erstellung.
 
-Verwende für Wizard-Prüfungen die in `wizard/package.json` deklarierten Node-/npm-Versionen,
+Verwende für Wizard-Prüfungen die in `apps/wizard/package.json` deklarierten Node-/npm-Versionen,
 installiere mit `npm ci` und führe dann `npm run lint`, `npm test`, `npm run build`
 und `npm run test:config-export` im Wizard-Verzeichnis aus. Die Tests prüfen
 Metadaten, Zertifikats-/Deployment-Einstellungen, Schlüsselvalidierung und das

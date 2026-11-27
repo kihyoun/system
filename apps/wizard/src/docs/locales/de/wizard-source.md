@@ -1,18 +1,20 @@
 # Das Wizard-Repository aus festgelegtem Quellcode initialisieren
 
-System enthält jetzt reguläre Wizard-Quellen unter `wizard/`. Ein frischer Checkout
+System enthält jetzt reguläre Wizard-Quellen unter `apps/wizard/`. Ein frischer Checkout
 benötigt kein Submodul. Wizard und Sync behalten getrennte Abhängigkeiten, Tests
 und Docker-Images. Ändere beide Komponenten in einem System-Commit und Merge Request.
 Der Importcommit enthält das ursprüngliche Wizard-Repository als Merge-Elternteil;
 Commits, Autoren und historische Gitlinks bleiben erreichbar. Bewahre das historische
 Quellrepository und veröffentlichte Tags für alte Releases auf.
 
-Neue Quellpakete verwenden Version 2 und `sourceLayout=system-monorepo-v1`.
+Neue Quellpakete verwenden Version 2 und `sourceLayout=system-monorepo-v2`.
 `sourceRevision` bezeichnet den System-Commit, `wizardSourceTree` den Wizard-Baum.
 Historische Version-1-Pakete behalten ihren separaten Wizard-Commit und die exakte
 Manifest-Hashbildung. Pakete lesen nur versionierte Git-Objekte, keine geänderten
 oder unversionierten Dateien. Alte Quellimporte bleiben ausdrücklich; neue
 optionale Beta verwendet den gemeinsamen System-Kandidaten ohne separaten Build.
+
+Die Prüfung akzeptiert auch `system-monorepo-v1` für Releases mit dem regulären Wizard-Baum unter `wizard/`. Das Layout v2 bindet den Baum unter `apps/wizard/`.
 
 Dies ist der bisherige Ablauf für verwalteten Quellcode. Ein ausdrücklich
 übernommenes [quellcodeführendes Repository](../templates/project-bootstrap/wizard-source-primary/README.md)
@@ -122,7 +124,7 @@ Der Pakettest erstellt entbehrliche Git-Repositories. Der Ablauftest verwendet
 eine temporäre private Konfiguration und einen simulierten Transport.
 Der native Import-/Statustest verwendet eine GitLab-API-Fixture im Arbeitsspeicher. Diese
 Tests kontaktieren niemals das laufende GitLab und verändern die Plattform nicht.
-Führe die Wizard-Prüfungen mit den in `wizard/package.json` deklarierten
+Führe die Wizard-Prüfungen mit den in `apps/wizard/package.json` deklarierten
 Node-/npm-Versionen aus: `npm ci`, `npm run lint`, `npm test`, `npm run build`
 und `npm run test:config-export`. Das verwaltete Build-Rezept wählt das passende
 Quellcode-Werkzeugkettenprofil; historische Reservierungen behalten ihre exakten

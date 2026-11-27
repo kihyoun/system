@@ -338,7 +338,7 @@ test('native recovery archive publishes complete private bytes and cleans failed
 });
 
 test('recovery operation shares offline authority and refuses legacy loading before I/O', async () => {
-  const { NestFactory } = require('@nestjs/core');
+  const { NestFactory } = require('../../apps/bootstrapper/node_modules/@nestjs/core');
   const { HostModule, RecoveryOperationService, RecoveryManifestService, RecoveryImageService } = require('../../apps/bootstrapper/dist/modules/host');
   const { parseRecoveryInput } = require('../../apps/bootstrapper/dist/modules/host/recoveryEntry');
   const input = parseRecoveryInput(['load', '--directory', '/retained', '--checkout', '/source', '--configuration', '/saved/main.sh']);

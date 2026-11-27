@@ -9,20 +9,20 @@ fs.mkdirSync(path.join(root, 'sync'));
 fs.mkdirSync(path.join(root, 'system/.projects.env'), {recursive: true});
 process.env.SYSTEM_CONFIG_DIR = path.join(root, 'system');
 process.chdir(path.join(root, 'sync'));
-const bootstrap = require(path.join(source, 'dist/modules/project-workflow/projectWorkflow'));
-const {ensureDefaultWizard} = require(path.join(source, 'dist/api/projects/defaultWizard'));
-const {wizardConfiguration, wizardCi} = require(path.join(source, 'dist/modules/project-workflow/projectConfiguration'));
-const Helper = require(path.join(source, 'dist/common/configurationSignature')).default;
-const {environmentAdapters} = require(path.join(source, 'dist/modules/wizard-environments/nativeEnvironment.adapter'));
-const {WizardEnvironmentsModule} = require(path.join(source, 'dist/modules/wizard-environments/wizardEnvironments.module'));
-const {WizardEnvironmentWorkflowService} = require(path.join(source, 'dist/modules/wizard-environments/wizardEnvironmentWorkflow.service'));
-const {NestFactory} = require('@nestjs/core');
+const bootstrap = require(path.join(source, 'apps/bootstrapper/dist/modules/project-workflow/projectWorkflow'));
+const {ensureDefaultWizard} = require(path.join(source, 'apps/bootstrapper/dist/api/projects/defaultWizard'));
+const {wizardConfiguration, wizardCi} = require(path.join(source, 'apps/bootstrapper/dist/modules/project-workflow/projectConfiguration'));
+const Helper = require(path.join(source, 'apps/bootstrapper/dist/common/configurationSignature')).default;
+const {environmentAdapters} = require(path.join(source, 'apps/bootstrapper/dist/modules/wizard-environments/nativeEnvironment.adapter'));
+const {WizardEnvironmentsModule} = require(path.join(source, 'apps/bootstrapper/dist/modules/wizard-environments/wizardEnvironments.module'));
+const {WizardEnvironmentWorkflowService} = require(path.join(source, 'apps/bootstrapper/dist/modules/wizard-environments/wizardEnvironmentWorkflow.service'));
+const {NestFactory} = require('../../apps/bootstrapper/node_modules/@nestjs/core');
 const env = {environmentAdapters};
 let application;
 const certificateAdapter = env.environmentAdapters.certificate;
 const tlsFixture = path.join('/ssl', 'wizard-environment-fixture-' + process.pid);
-const builds = require(path.join(source, 'dist/api/projects/wizardBuildWorkflow'));
-const legacy = require(path.join(source, 'dist/modules/project-lifecycle/buildRecipe.service')).generate(Helper.textLogo);
+const builds = require(path.join(source, 'apps/bootstrapper/dist/api/projects/wizardBuildWorkflow'));
+const legacy = require(path.join(source, 'apps/bootstrapper/dist/modules/project-lifecycle/buildRecipe.service')).generate(Helper.textLogo);
 const file = path.join(root, 'system/.projects.env/.wizard.env');
 const mainFile = path.join(root, 'system/.docker.env');
 const platform = {WIZARD_HOST: 'production.example', WIZARD_ENABLE: 'true'};
@@ -79,7 +79,7 @@ const installed = () => ({environments: {...input.environments, activationCommit
   assert.equal(preview.capabilities.productionDeployment, false);
   assert.equal(calls + dns + certificates + applied, 0, 'preview/status-idle must have no external side effects');
   assert(!JSON.stringify(preview).includes('RUN npm'));
-  const {readEnvironmentReceipt} = require(path.join(source, 'dist/modules/wizard-environments/receipt'));
+  const {readEnvironmentReceipt} = require(path.join(source, 'apps/bootstrapper/dist/modules/wizard-environments/receipt'));
   const unobserved = clone(baseReceipt);
   Object.assign(unobserved.wizardWorkflow.build, {pipeline: null, artifact: null, publishing: null});
   unobserved.repository.generatedCi = null; unobserved.extension = {retained: true};
@@ -108,7 +108,7 @@ const installed = () => ({environments: {...input.environments, activationCommit
   reset();
   preview = env.previewWizardEnvironments();
   // Existing native Harvest/upgrade barriers also exclude the standalone path.
-  const {StorageLease} = require(path.join(source, 'dist/modules/storage/lease'));
+  const {StorageLease} = require(path.join(source, 'apps/bootstrapper/dist/modules/storage/lease'));
   const harvestLease = new StorageLease(path.join(root, 'system'), {helperName: 'fixture-harvest', operation: '4'.repeat(48), imageId: process.env.SYSTEM_WIZARD_ENVIRONMENT_IMAGE});
   assert.throws(() => env.configureWizardEnvironments({previewHash: preview.previewHash, settings: enabled(preview)}), /storage-operation-busy/);
   assert.equal(workflow.inspect().operationLease.owner, 'foreign');
@@ -156,7 +156,7 @@ const installed = () => ({environments: {...input.environments, activationCommit
   assert.equal(fs.readFileSync(mainFile, 'utf8'), main);
   // Simulate a helper checkpoint arriving while Rails is in flight.
   let receipt = saved();
-  receipt.wizardWorkflow.environments.deployments = {review: {pending: require(path.join(source, 'dist/modules/project-lifecycle/state')).record({action: 'deploy', kind: 'review', projectId: 99, pipelineId: 10, jobId: 11, sourceCommit: '8'.repeat(40), mrIid: 1, operation: input.environments.operation}, settings.review.host, 'registry.example/root/wizard@sha256:' + 'e'.repeat(64))}};
+  receipt.wizardWorkflow.environments.deployments = {review: {pending: require(path.join(source, 'apps/bootstrapper/dist/modules/project-lifecycle/state')).record({action: 'deploy', kind: 'review', projectId: 99, pipelineId: 10, jobId: 11, sourceCommit: '8'.repeat(40), mrIid: 1, operation: input.environments.operation}, settings.review.host, 'registry.example/root/wizard@sha256:' + 'e'.repeat(64))}};
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^# BOOTSTRAPPER_PROJECT=.*$/m, '# BOOTSTRAPPER_PROJECT=' + Buffer.from(JSON.stringify(receipt)).toString('base64')));
   finish(installed()); await wait(started); assert.equal(started.state, 'complete', started.message);
   assert.equal(workflow.inspect().operationLease, undefined, 'Settled owned work must release only its own storage barrier');
@@ -307,7 +307,7 @@ const installed = () => ({environments: {...input.environments, activationCommit
   reset();
   const nativeSettings = enabled(env.previewWizardEnvironments());
   const nativeFiles = ['.gitlab/primary.yml', '.gitlab/delivery/environment.sh'].map(path => ({path, sha256: '5'.repeat(64)}));
-  const nativeEnvironment = require(path.join(source, 'dist/modules/project-lifecycle/sourcePrimaryEnvironment')).sourcePrimaryEnvironment(
+  const nativeEnvironment = require(path.join(source, 'apps/bootstrapper/dist/modules/project-lifecycle/sourcePrimaryEnvironment')).sourcePrimaryEnvironment(
     {phase: 'ready', operation: '1'.repeat(48), settings: nativeSettings, settingsHash: hash(nativeSettings),
       deployments: {review: {lastPipelineId: 43, stoppedThroughPipelineId: 43}, beta: {lastPipelineId: 44, stoppedThroughPipelineId: 44}}},
     {operation: '2'.repeat(48), helperImage: process.env.SYSTEM_WIZARD_ENVIRONMENT_IMAGE,
@@ -355,7 +355,7 @@ const installed = () => ({environments: {...input.environments, activationCommit
   assert.equal(nullablePrimaryStatus.state, 'complete', nullablePrimaryStatus.message);
   assert.equal(saved().wizardWorkflow.build.artifact, null);
   assert.equal(env.previewWizardEnvironments().capabilities.canUpdate, false);
-  const {verifiedPrimaryBuild} = require(path.join(source, 'dist/modules/wizard-environments/contextPolicy'));
+  const {verifiedPrimaryBuild} = require(path.join(source, 'apps/bootstrapper/dist/modules/wizard-environments/contextPolicy'));
   assert.equal(verifiedPrimaryBuild({version: 1, mode: 'source-primary', phase: 'candidate-verified', recipeHash: legacy.recipeHash, pipeline: {}, artifact: {}, publishing: {status: 'failed'}}), false);
   fs.writeFileSync(file, primaryBaseline);
   // A launched mutation without an exact complete reply keeps its own intent
@@ -411,8 +411,8 @@ const installed = () => ({environments: {...input.environments, activationCommit
   fs.writeFileSync(file, primaryBaseline);
   // The named standalone command resolves the same providers without an HTTP listener.
   const http = require('node:http'), originalListen = http.Server.prototype.listen;
-  const {applicationCommand} = require(path.join(source, 'dist/cli/applicationCommands'));
-  const {wizardEnvironmentsMain} = require(path.join(source, 'dist/modules/wizard-environments/entry'));
+  const {applicationCommand} = require(path.join(source, 'apps/bootstrapper/dist/cli/applicationCommands'));
+  const {wizardEnvironmentsMain} = require(path.join(source, 'apps/bootstrapper/dist/modules/wizard-environments/entry'));
   const originalLog = console.log;
   let cliPreview;
   http.Server.prototype.listen = () => {throw Error('Standalone environment CLI must not bind HTTP');};
@@ -456,7 +456,7 @@ const installed = () => ({environments: {...input.environments, activationCommit
   // Actual SIGKILL cannot execute cleanup and never makes an elapsed lease free.
   const killedOperation = '7'.repeat(48);
   const childCode = `const {NativeEnvironmentOperationLeaseAdapter}=require(process.argv[1]); const lease=new NativeEnvironmentOperationLeaseAdapter({mainFile:()=>process.argv[2]}); lease.acquire(process.argv[3],process.argv[4]); process.kill(process.pid,'SIGKILL');`;
-  const killed = require('child_process').spawnSync(process.execPath, ['-e', childCode, path.join(source, 'dist/modules/wizard-environments/operationLease.adapter'), mainFile, killedOperation, process.env.SYSTEM_WIZARD_ENVIRONMENT_IMAGE], {timeout: 10000, encoding: 'utf8'});
+  const killed = require('child_process').spawnSync(process.execPath, ['-e', childCode, path.join(source, 'apps/bootstrapper/dist/modules/wizard-environments/operationLease.adapter'), mainFile, killedOperation, process.env.SYSTEM_WIZARD_ENVIRONMENT_IMAGE], {timeout: 10000, encoding: 'utf8'});
   assert.equal(killed.signal, 'SIGKILL');
   assert.equal(workflow.inspect().operationLease.operation, killedOperation);
   assert.equal(workflow.inspect().operationLease.completion, 'running');

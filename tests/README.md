@@ -10,21 +10,21 @@ or starts a platform automatically.
 From a clean committed checkout, with Node, Git, tar and Docker available:
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-npm run build
-node dist/cli/main.js project-ci package "$PWD" "$PWD/assets/cli-companion"
+npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund
+npm --prefix apps/bootstrapper run build
+node apps/bootstrapper/dist/cli/main.js project-ci package "$PWD" "$PWD/assets/cli-companion"
 export SYSTEM_CLI_ARTIFACT="$PWD/assets/cli-companion/systembootstrapper-cli-$(cat VERSION).tgz"
-node dist/cli/main.js source-prepare "$PWD"
-node dist/cli/main.js ci prepare-context "$PWD"
+node apps/bootstrapper/dist/cli/main.js source-prepare "$PWD"
+node apps/bootstrapper/dist/cli/main.js ci prepare-context "$PWD"
 docker build -f tests/Dockerfile -t system-component-tests - < .test-context/context.tar
 docker run --rm --network none system-component-tests all
 docker run --rm --network none system-component-tests sync
 ```
 
 Do not mount the Docker socket, private configuration, host network or platform
-volumes into this child. Prepare the pinned Node runtime and root backend package before source packaging;
+volumes into this child. Prepare the pinned Node runtime and Bootstrapper package before source packaging;
 the initial Quickstart is the only pre-Node shell entry. The context contains only allowlisted blobs from the current committed
-Git tree, including the ordinary `wizard/` tree for `system-monorepo-v1`.
+Git tree, including the ordinary `apps/wizard/` tree for `system-monorepo-v2`.
 Historical gitlink sources additionally require the validated separate Wizard
 snapshot and exact recursive submodules (`git submodule update --init --recursive`).
 It excludes
@@ -34,7 +34,7 @@ intended code before packaging; no fallback sends the entire checkout.
 The image uses digest-pinned Node 24.22.0/npm 11.19.1 on Debian Bookworm/glibc,
 with Python for independent ZIP/TOML fixture oracles and shell/native utilities
 for process and historical-format checks. No Ruby test runtime is installed.
-It installs the committed root lockfile and builds the shared NestJS application.
+It installs the committed Bootstrapper lockfile and builds the shared NestJS application.
 The fast checks run ESLint and Prettier without autofix. Runtime and shared-library versions are printed
 during construction. These fixture dependencies do not implement platform operations.
 
@@ -44,10 +44,10 @@ configuration exporter before starting the full platform. It verifies the first
 Save/Fetch/Backup round trip, exact server receipt preservation and selective
 routing when Fetch fills the derived repository annotation. To run it separately,
 build the Wizard exporter with `npm run build:config-export` in the committed
-`wizard/` directory, then run:
+`apps/wizard/` directory, then run:
 
 ```sh
-node tests/wizard/configuration-routing-export.js --exporter wizard/build-tools/export-configuration.cjs
+node tests/wizard/configuration-routing-export.js --exporter apps/wizard/build-tools/export-configuration.cjs
 ```
 
 The image sets `SYSTEM_TEST_ISOLATED=1` and invokes `node tests/run.js`. Select
@@ -177,7 +177,7 @@ Reproduce the selection and documentation regressions with the pinned operations
 Node and Git, without Docker or additional lint packages:
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
+npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund
 node tests/gitlab/ci-selection.js
 node tests/gitlab/check-documentation.js
 ```
@@ -207,7 +207,7 @@ is provisioned by the tests.
 
 `prepare:wizard-source` also checks the bundled Docs against the complete public
 guide sources before packaging. To update the reader, edit the original guides,
-build the pinned root backend package, run `system-bootstrapper docs export`, and commit the generated Wizard catalog
+build the pinned Bootstrapper package, run `system-bootstrapper docs export`, and commit the generated Wizard catalog
 in the same System commit. `system-bootstrapper docs check` checks source drift and
 full-text preservation; the existing `node tests/wizard/docs-source.js` check also
 exercises the shared native exporter, chapter/link coverage and offline images.
@@ -235,7 +235,7 @@ once the daemon is reachable. Never replace this with global Docker pruning.
 
 ## Full-System and platform gates
 
-`test:candidate-image` builds `containers/controller/Dockerfile` from committed runtime blobs
+`test:candidate-image` builds `apps/bootstrapper/Dockerfile.controller` from committed runtime blobs
 and the validated Wizard snapshot, using `.candidate-context/`. Both context
 packagers support GNU and BusyBox tar. The complete image installs pinned Sync
 dependencies and compiles Sync. A socket-free, network-disabled child checks
@@ -246,7 +246,7 @@ Reproduce packaging and construction after preparing the Wizard snapshot:
 
 ```sh
 system-bootstrapper ci prepare-candidate "$PWD"
-docker build -f containers/controller/Dockerfile -t system-candidate:local - < .candidate-context/context.tar
+docker build -f apps/bootstrapper/Dockerfile.controller -t system-candidate:local - < .candidate-context/context.tar
 ```
 
 `test:platform-candidate` then runs a separately authorized privileged disposable

@@ -42,7 +42,7 @@ The current fixes cover these distinct paths:
 | `fast-uri` | Transitive URI/schema processing in the Angular toolchain. | A compatible `3.1.9` lockfile selection corrects URI normalization and scheme handling. |
 
 The `minimatch` overrides are limited to `eslint`, `@eslint/config-array` and
-`@typescript-eslint/typescript-estree` in the root backend package and Wizard. Their parent releases
+`@typescript-eslint/typescript-estree` in the Bootstrapper package and Wizard. Their parent releases
 still request the affected 10.x line. Version 11 removes regular-expression
 construction APIs; these callers use the retained `Minimatch`/`match` APIs.
 Validate the actual project lint/configuration traversal on the declared Node

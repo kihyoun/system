@@ -212,7 +212,7 @@ ssh -N -o ExitOnForwardFailure=yes \
 `*_HOST` 필드에는 스킴 없는 호스트 이름을 사용하세요.
 생성되는 GitLab 및 레지스트리 외부 URL은 `https://gitlab.example.com`과
 `https://registry.example.com`이어야 하며 `:5050`을 넣으면 안 됩니다.
-과거의 `config/system/.docker.env.example`에는 `/live/...` 경로가 있으며 `/ssl` 마운트 접두사가 없습니다.
+과거의 `infrastructure/system/.docker.env.example`에는 `/live/...` 경로가 있으며 `/ssl` 마운트 접두사가 없습니다.
 HTTP 모드에서는 비활성이지만 HTTPS를 활성화할 때 그대로 복사하면 안 됩니다.
 **일반 → 웹사이트**를 검토하고 사이트 공개 전에 운영자 예시를 바꾸세요.
 

@@ -6,7 +6,7 @@ const path = require('node:path');
 const { HostLifecycleService } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/lifecycle.service');
 const { HostLifecycleModule } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/hostLifecycle.module');
 const { HostPersistenceService } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/persistence.service');
-const { NestFactory } = require('@nestjs/core');
+const { NestFactory } = require('../../apps/bootstrapper/node_modules/@nestjs/core');
 function fixture(t, active = true, failure = false, runtime = {version: '2.0.0', cli: true}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-lifecycle-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

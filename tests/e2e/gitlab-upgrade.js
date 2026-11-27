@@ -1,7 +1,7 @@
 'use strict';
 // Runs only inside the owned private candidate, after cold recovery has proved
 // existing database, repository, registry, TLS and encrypted-state identity.
-const release=require('../../config/gitlab/security-release.json');
+const release=require('../../infrastructure/gitlab/security-release.json');
 const recovery=require('./recovery');
 const trust=require('../../apps/bootstrapper/dist/modules/host-bootstrap/caVerification.service');
 function sanitizeEvidence(value){

@@ -14,7 +14,7 @@ async function run(input, dependencies = {}) {
       !Array.isArray(input.args) || input.args.some(value => typeof value !== 'string' || /[\0\r\n]/.test(value)))
     throw Error('Invalid isolated ACME host input.');
   const selectedPaths = basePaths(input.base), paths = dependencies.paths || selectedPaths;
-  const {NestFactory} = require('../../node_modules/@nestjs/core');
+  const {NestFactory} = require('../../apps/bootstrapper/node_modules/@nestjs/core');
   const {HostCertificateService} = require('../../apps/bootstrapper/dist/modules/host-bootstrap/certificate.service');
   const {ManagedChildProcess} = require('../../apps/bootstrapper/dist/common/runtime/managedChild');
   const native = dependencies.native || new ManagedChildProcess();

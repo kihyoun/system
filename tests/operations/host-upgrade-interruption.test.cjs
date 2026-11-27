@@ -72,7 +72,7 @@ test('native callback worker handles separate attempts without retaining request
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-worker-'));
   const child = spawn(
     process.execPath,
-    [path.resolve(__dirname, '../../dist/modules/host/publicUpgradePlanEntry.js'), '--worker'],
+    [path.resolve(__dirname, '../../apps/bootstrapper/dist/modules/host/publicUpgradePlanEntry.js'), '--worker'],
     { stdio: ['pipe', 'pipe', 'ignore'] },
   );
   const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();

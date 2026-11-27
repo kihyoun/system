@@ -10,7 +10,7 @@ available offline before maintenance.
 
 The recovery inputs remain separate: a Wizard configuration backup, a completed
 Harvest Seed, and the recorded System source with its Wizard tree. New monorepo
-releases use the ordinary `wizard/` directory; historical gitlink releases also
+releases use the ordinary `apps/wizard/` directory; historical gitlink releases also
 require their exact separate Wizard commit. Configuration is not copied into Harvest, and no service-data download
 is provided by the Wizard.
 
@@ -27,7 +27,7 @@ The original Cube header and its strict format validation remain unchanged.
 Normal JSON backup includes `recovery`; ZIP includes the same object in
 `bootstrapper.json` and `recovery.json`, plus a short `RECOVERY.md` guide. The
 versioned format is `system-configuration-recovery-v1`. The repository-owned
-`wizard/scripts/export-configuration.ts` executes the same Wizard model used by
+`apps/wizard/scripts/export-configuration.ts` executes the same Wizard model used by
 Fetch/Backup, including an authenticated Fetch response's `recoveryObservation`
 when available. Existing JSON/ZIP backups without these entries remain usable.
 

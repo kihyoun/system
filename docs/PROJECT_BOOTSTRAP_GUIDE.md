@@ -257,7 +257,7 @@ for credentials or exported configuration.
 
 ## Verification
 
-Build the shared backend with `npm run build` from the repository root. The isolated API regression
+Build the shared backend with `npm --prefix apps/bootstrapper run build` from the repository root. The isolated API regression
 `node tests/gitlab/project-bootstrap.js` uses port 8071 and must run in a
 disposable container/network namespace. It covers validation, authentication,
 namespace conflicts, competing Save, recovery, polling, configuration-write
@@ -266,7 +266,7 @@ pagination, owned repository creation, read-only receipt recovery after user edi
 interrupted API writes and idempotent initial pipeline creation. Template generation is covered by
 `node tests/gitlab/application-templates.js`.
 
-For Wizard checks, use the Node/npm versions declared in `wizard/package.json`,
+For Wizard checks, use the Node/npm versions declared in `apps/wizard/package.json`,
 install with `npm ci`, then run `npm run lint`, `npm test`, `npm run build` and
 `npm run test:config-export` from the Wizard directory. Tests cover metadata,
 certificate/deployment settings, key validation and ignored stale responses.

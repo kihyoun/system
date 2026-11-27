@@ -140,7 +140,7 @@ System 파이프라인을 시작하지 않습니다. 실제 설정, 연결, Beta
 
 ### 5.4 예시: GitLab 보안 패치도 시스템 진화입니다
 
-커밋된 [보안 릴리스 프로필](../config/gitlab/security-release.json)은 GitLab CE
+커밋된 [보안 릴리스 프로필](../infrastructure/gitlab/security-release.json)은 GitLab CE
 **19.5.3 → 19.6.1** 전환과 일치하는 Helper를 포함한 GitLab Runner **19.5.1 → 19.6.0**
 전환을 선언합니다. 연결된 업스트림
 [패치 공지](https://docs.gitlab.com/releases/patches/patch-release-gitlab-19-6-1-released/)와
@@ -179,10 +179,10 @@ A를 중지하기 전에 승인된 소스와 필수 도구를 업그레이드 �
 소스를 독립적으로 보관하려면 소스를 사용할 수 있는 동안 관리 호스트의 깨끗한 승인
 체크아웃에서 다음 표준 Git 명령을 실행하세요.
 
-새 릴리스는 일반 wizard/ 소스를 System bundle에 포함합니다. 조건부 Wizard bundle
+새 릴리스는 일반 apps/wizard/ 소스를 System bundle에 포함합니다. 조건부 Wizard bundle
 명령은 트리에 gitlink를 기록한 과거 커밋에만 적용됩니다. 해당 과거 버전을 복구하려면
 정확한 두 번째 저장소도 보존하세요. 소스 식별 정보는 레이아웃에 따라 다릅니다.
-공유 릴리스는 sourceLayout을 system-monorepo-v1로, sourceRevision을 System 커밋으로,
+공유 릴리스는 sourceLayout을 system-monorepo-v2로, sourceRevision을 System 커밋으로,
 wizardSourceTree를 Wizard 디렉터리 트리로 기록합니다. 소스 레이아웃이 없으면 엄격한
 과거 gitlink 해석이 유지됩니다. 구성 가져오기나 Seed 복원은 이러한 증거나 공개된
 Git 이력을 다시 작성하지 않습니다.
@@ -228,7 +228,7 @@ GitLab을 중지할 때 CI 작업이 살아남으리라 의존하지 말고, 호
 실행하세요.
 
 선언된 CE 19.5.3 → 19.6.1 전환에 허용되는 이미지 고정값은
-[`config/gitlab/security-release.json`](../config/gitlab/security-release.json)에 있습니다. 계획하거나 중단에
+[`infrastructure/gitlab/security-release.json`](../infrastructure/gitlab/security-release.json)에 있습니다. 계획하거나 중단에
 들어가기 전에 여섯 이미지 참조를 모두 가져오세요. `fromImage`, `toImage`, `runner.fromImage`,
 `runner.toImage`, `runner.fromHelperImage`, `runner.helperImage`입니다. 두 GitLab 버전과
 이전 및 대상 Runner/Helper 쌍이 포함됩니다. 먼저 저장된 19.5.3 GitLab 선택을 보존하면서
@@ -374,7 +374,7 @@ GitLab 마이그레이션과 승인 후 같은 깨끗한 승인 체크아웃에�
 실행하세요.
 
 ```bash
-sudo node dist/modules/host/recoveryExportEntry.js --checkout "$PWD" \
+sudo node apps/bootstrapper/dist/modules/host/recoveryExportEntry.js --checkout "$PWD" \
   --persistence-env /etc/system-bootstrapper/persistence.env \
   --release /root/system-successor/release.json \
   --evidence /root/system-successor/candidate-results.json \

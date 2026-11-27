@@ -106,7 +106,7 @@ system-bootstrapper renovate verify --config /secure/operator/renovate.json \
 런타임 이미지/다이제스트 변경은 런타임 배치로 묶습니다. 주 버전 변경은 분리합니다.
 Npm은 매니페스트와 npm 잠금 파일을 함께 관리하며 잠금 파일 갱신도 승인이 필요합니다.
 기본 Dockerfile, Compose, GitLab CI 관리자가 이미지 참조를 처리합니다. 좁은 범위의
-정규식 관리자가 `ARG IMAGE=node:...@sha256:...` 고정을 `containers/controller/Dockerfile`에서 처리하고,
+정규식 관리자가 `ARG IMAGE=node:...@sha256:...` 고정을 `apps/bootstrapper/Dockerfile.controller`에서 처리하고,
 Runner 등록의 Docker CLI 기본값, 현재 Wizard 빌드/검증 BuildKit 드라이버 고정을 처리합니다.
 그룹화는 저장소별이며 프로젝트 간 트랜잭션이 아닙니다. 포함된 Wizard의 npm 매니페스트와
 잠금 파일은 Sync 및 Operations CLI와 함께 탐색됩니다. 관리자는 승인된 업데이트와

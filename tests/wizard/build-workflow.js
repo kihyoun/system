@@ -11,9 +11,9 @@ const mainConfig = path.join(root, 'system/.docker.env');
 fs.writeFileSync(mainConfig, 'GITLAB_REGISTRY_URL=http://registry.localhost\nGITLAB_REGISTRY_DOMAIN_MODE=0\n');
 process.env.SYSTEM_CONFIG_DIR = path.join(root, 'system');
 process.chdir(path.join(root, 'sync'));
-const bootstrap = require(path.join(source, 'dist/modules/project-workflow/projectWorkflow'));
-const {wizardConfiguration, wizardCi} = require(path.join(source, 'dist/api/projects/defaultWizard'));
-const {previewWizardBuild, activateWizardBuild, refreshWizardBuild} = require(path.join(source, 'dist/api/projects/wizardBuildWorkflow'));
+const bootstrap = require(path.join(source, 'apps/bootstrapper/dist/modules/project-workflow/projectWorkflow'));
+const {wizardConfiguration, wizardCi} = require(path.join(source, 'apps/bootstrapper/dist/api/projects/defaultWizard'));
+const {previewWizardBuild, activateWizardBuild, refreshWizardBuild} = require(path.join(source, 'apps/bootstrapper/dist/api/projects/wizardBuildWorkflow'));
 const file = path.join(root, 'system/.projects.env/.wizard.env');
 const data = wizardConfiguration({WIZARD_HOST: 'localhost'});
 const receipt = {operation: 'registration', namespaceId: 1, defaultProject: true, template: 'wizard', state: 'complete',

@@ -308,7 +308,7 @@ runner. It never deploys Production or changes System's Wizard source selection 
 
 Source-primary jobs and managed image/browser builds use the shared native
 `node24-vite8-typed-v6` runtime. The committed System
-[Mozilla CA source](../config/ca/cacert-2026-10-20.crt) is staged at
+[Mozilla CA source](../../infrastructure/ca/cacert-2026-10-20.crt) is staged at
 the generated project path `.system-bootstrapper/build-v2/bootstrapper/ca/cacert-2026-10-20.crt`.
 The portable `refresh-ca` operation selects this project layout. Its image-only refresh verifies
 the bundle checksum and removes obsolete OpenSSL certificate hash links before

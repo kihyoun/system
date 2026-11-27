@@ -37,7 +37,7 @@ Registry 감사만으로 비공개 호스팅 제공자의 경고 목록을 읽�
 | Angular build/Vite | Angular 스타터의 빌드 및 개발 서버 도구입니다. | 안정 버전 Angular build/CLI `22.2.6`은 패치된 Vite 계열을 선택합니다. |
 | `fast-uri` | Angular 도구 체인에서 간접 의존성으로 수행하는 URI/스키마 처리입니다. | 호환되는 잠금 파일 선택 버전 `3.1.9`가 URI 정규화와 스킴 처리를 수정합니다. |
 
-`minimatch` 재정의는 루트 백엔드 패키지와 Wizard의 `eslint`, `@eslint/config-array`,
+`minimatch` 재정의는 Bootstrapper 패키지와 Wizard의 `eslint`, `@eslint/config-array`,
 `@typescript-eslint/typescript-estree`에 한정됩니다. 상위 패키지 릴리스는 여전히 영향을 받는
 10.x 계열을 요청합니다. 버전 11은 정규 표현식 생성 API를 제거하지만, 이 호출자들은
 유지되는 `Minimatch`/`match` API를 사용합니다. 이 재정의를 변경할 때는 선언된 Node

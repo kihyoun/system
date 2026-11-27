@@ -112,7 +112,7 @@ festgelegte Node-24-/npm-Werkzeugkette, Installation per Lockdatei, Lint, Vitest
 TypeScript-/Vite-Build, Konfigurationsexportprüfungen und Playwright-Browserprüfungen.
 Browsernachweise enthalten die dargestellte Oberfläche, Projekte, SPA-Navigation,
 eine Konfigurations-ZIP und die exakte Cube-Prüfung. Die genau festgelegten Versionen
-stehen in `wizard/package.json` und im verwalteten Rezept.
+stehen in `apps/wizard/package.json` und im verwalteten Rezept.
 Das reguläre CLI-Paket wird mit SourceSnapshot v3 unter `.gitlab/cli` übertragen
 und anhand seines exakten Quell-/Versions-/Hashnachweises geprüft. Jobs
 installieren es offline und rufen `system-bootstrapper project-ci` auf; eine

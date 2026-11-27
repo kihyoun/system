@@ -31,7 +31,7 @@ function fixture(profile = 'node24-vite8-overview-v3', companion) {
   fs.writeFileSync(config, text);
   fs.writeFileSync(mainConfig, logo + "\nexport GITLAB_HOST='gitlab.example.test'\nexport GITLAB_REGISTRY_URL='https://registry.example.test'\nexport GITLAB_REGISTRY_DOMAIN_MODE='2'\nexport WIZARD_IMAGE='" + oldImage + "'\n");
   const scripts = [...recipe.files, {path: b.ci, content: '# native CI\n'}, {path: '.gitlab/delivery/environment.sh', content: fs.readFileSync(path.resolve(__dirname, '../../templates/project-bootstrap/wizard-environments/historical/source-primary-v1.sh'), 'utf8')}];
-  if(profile==='node24-vite8-cli-v7'){const {cliArtifactFiles,selectedCliArtifact}=require('../../apps/bootstrapper/dist/modules/project-ci/cliArtifact');for(const file of cliArtifactFiles(companion || selectedCliArtifact()))scripts.push({path:file.path,content:file.bytes});scripts.push({path:'.gitlab/producer-v3.json',content:fs.readFileSync(path.resolve(__dirname,'../../wizard/.gitlab/producer-v3.json'))});}
+  if(profile==='node24-vite8-cli-v7'){const {cliArtifactFiles,selectedCliArtifact}=require('../../apps/bootstrapper/dist/modules/project-ci/cliArtifact');for(const file of cliArtifactFiles(companion || selectedCliArtifact()))scripts.push({path:file.path,content:file.bytes});scripts.push({path:'.gitlab/producer-v3.json',content:fs.readFileSync(path.resolve(__dirname,'../../apps/wizard/.gitlab/producer-v3.json'))});}
   const input = {version: 1, projectId: 7, projectPath: 'team/system-wizard', namespaceId: 9, defaultBranch: 'master', pipelineId: 31, sourceCommit: sha,
     imageRef: image, helperImage, ciFiles: scripts.map(file => ({path: file.path, sha256: b.hash(file.content)}))};
   const rows = {
@@ -81,7 +81,7 @@ async function buildUpdate(f, profile = 'node24-vite8-ca-v4', inspectRetained) {
   const imageRef = image.replace('b'.repeat(64), 'f'.repeat(64));
   const scripts = [...target.files, {path: b.ci, content: '# reviewed native CI\n'},
     {path: '.gitlab/delivery/environment.sh', content: fs.readFileSync(path.resolve(__dirname, '../../templates/project-bootstrap/wizard-environments/historical/source-primary-v1.sh'), 'utf8')}];
-  if(profile==='node24-vite8-cli-v7'){const {cliArtifactFiles,selectedCliArtifact}=require('../../apps/bootstrapper/dist/modules/project-ci/cliArtifact');for(const file of cliArtifactFiles(selectedCliArtifact()))scripts.push({path:file.path,content:file.bytes});scripts.push({path:'.gitlab/producer-v3.json',content:fs.readFileSync(path.resolve(__dirname,'../../wizard/.gitlab/producer-v3.json'))});}
+  if(profile==='node24-vite8-cli-v7'){const {cliArtifactFiles,selectedCliArtifact}=require('../../apps/bootstrapper/dist/modules/project-ci/cliArtifact');for(const file of cliArtifactFiles(selectedCliArtifact()))scripts.push({path:file.path,content:file.bytes});scripts.push({path:'.gitlab/producer-v3.json',content:fs.readFileSync(path.resolve(__dirname,'../../apps/wizard/.gitlab/producer-v3.json'))});}
   const input = {...f.input, sourceCommit, pipelineId, imageRef, buildProfile: target.profile,
     ciFiles: scripts.map(file => ({path: file.path, sha256: b.hash(file.content)}))};
   f.rows['projects/7/repository/branches/master'].commit.id = sourceCommit;
@@ -728,7 +728,7 @@ async function bindingRefresh(f) {
     await assert.rejects(()=>service.current(nativeApiContext,scopedDirectory,7,'foreign/wizard','controller-private-token'),/project-mismatch/);
   } finally {fs.rmSync(scopedDirectory,{recursive:true,force:true});}
   const {SourcePrimaryOperationService}=require('../../apps/bootstrapper/dist/modules/gitlab-provision/sourcePrimaryOperation.service');
-  const invalidNativeActivation=require('child_process').spawnSync(process.execPath,[path.resolve(__dirname,'../../dist/modules/gitlab-provision/entry.js'),'activate','--checkout',nativeApiContext.checkout],{input:'{}',encoding:'utf8'});
+  const invalidNativeActivation=require('child_process').spawnSync(process.execPath,[path.resolve(__dirname,'../../apps/bootstrapper/dist/modules/gitlab-provision/entry.js'),'activate','--checkout',nativeApiContext.checkout],{input:'{}',encoding:'utf8'});
   assert.equal(invalidNativeActivation.status,1);assert.equal(invalidNativeActivation.stdout,'');assert(invalidNativeActivation.stderr.includes('operation did not complete'));
   let authorized=0;
   const nativeActivation=new SourcePrimaryOperationService({async ensure(){authorized++;return {context:nativeApiContext,configDirectory:'/private/config',credential:{token:'admin-only-for-scoped-token'}};}},{async current(context,directory,id,projectPath,administrator){assert.equal(administrator,'admin-only-for-scoped-token');assert.equal(id,7);assert.equal(projectPath,'team/wizard');return {token:'scoped-operation-token'};}},{async request(context,token){assert(['admin-only-for-scoped-token','scoped-operation-token'].includes(token));return {status:200,value:{id:7}};}},{create(context,directory,id,operation,token){assert.equal(token,'scoped-operation-token');assert(/^[a-f0-9]{64}$/.test(operation));return {owned:true};}},{validate(){},async activate(input,project,session){assert(session.owned);return {environments:{phase:'ready'}};}});
@@ -737,7 +737,7 @@ async function bindingRefresh(f) {
   await assert.rejects(()=>nativeActivation.execute(nativeApiContext.checkout,{...nativeActivationInput,namespaceId:88}),/project-binding|project binding/);assert.equal(authorized,1);
   const {GitlabNativeContextService}=require('../../apps/bootstrapper/dist/modules/gitlab-provision/nativeContext.service');
   const {GitlabCredentialService}=require('../../apps/bootstrapper/dist/modules/gitlab-provision/credential.service');
-  const {NestFactory}=require('../../node_modules/@nestjs/core'), {GitlabProvisionModule}=require('../../apps/bootstrapper/dist/modules/gitlab-provision/gitlabProvision.module');
+  const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core'), {GitlabProvisionModule}=require('../../apps/bootstrapper/dist/modules/gitlab-provision/gitlabProvision.module');
   const provisioningModule=await NestFactory.createApplicationContext(GitlabProvisionModule,{logger:false});try {assert(provisioningModule.get(GitlabCredentialService));} finally {await provisioningModule.close();}
 
   const {main:credentialCommand}=require('../../apps/bootstrapper/dist/modules/gitlab-provision/entry');

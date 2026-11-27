@@ -1,3 +1,4 @@
+import { checkoutResource } from '../../common/runtime/checkoutLayout';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -157,9 +158,9 @@ export class DocumentationExportService {
 
   export(root: string, check = false): number {
     const content = this.build(root),
-      output = path.join(root, 'wizard/src/docs/content.json'),
-      graph = fs.readFileSync(path.join(root, 'config/releases/upgrade-paths.json')),
-      graphOutput = path.join(root, 'wizard/src/docs/upgrade-paths.json'),
+      output = checkoutResource(root, 'wizard/src/docs/content.json'),
+      graph = fs.readFileSync(checkoutResource(root, 'config/releases/upgrade-paths.json')),
+      graphOutput = checkoutResource(root, 'wizard/src/docs/upgrade-paths.json'),
       serialized = JSON.stringify(content, null, 2) + '\n';
 
     if (check) {

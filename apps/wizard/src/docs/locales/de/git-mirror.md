@@ -123,7 +123,7 @@ erfolgreichen GitHub-Lesezugriff benötigen, um fortzufahren.
 
 ## Vereinbarung des Helfers
 
-`node dist/modules/mirror/entry.js ci` läuft in einem Checkout, dessen `origin` auf das gewünschte primäre GitLab-Projekt zeigt. Bereite zuerst die festgelegte Node-Laufzeit und das kompilierte Operations-Paket vor. Das gemeinsame `MirrorModule` verwaltet Transport, Sperren und Bereinigung über native Git- und OpenSSH-Werkzeuge. Die Konfiguration stammt aus dem geschützten CI-Job:
+`node apps/bootstrapper/dist/modules/mirror/entry.js ci` läuft in einem Checkout, dessen `origin` auf das gewünschte primäre GitLab-Projekt zeigt. Bereite zuerst die festgelegte Node-Laufzeit und das kompilierte Operations-Paket vor. Das gemeinsame `MirrorModule` verwaltet Transport, Sperren und Bereinigung über native Git- und OpenSSH-Werkzeuge. Die Konfiguration stammt aus dem geschützten CI-Job:
 
 | Variable | Erforderlicher Wert |
 | --- | --- |

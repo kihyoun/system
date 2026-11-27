@@ -106,7 +106,7 @@ Current source imports select the source-bound `node24-vite8-cli-v7` profile: th
 pinned Node 24/npm toolchain, locked install, lint, Vitest, TypeScript/Vite build,
 configuration-export checks and Playwright browser checks. Browser evidence
 includes rendered UI, Projects, SPA navigation, a configuration ZIP and exact
-Cube validation. Use `wizard/package.json` and the managed recipe for the exact
+Cube validation. Use `apps/wizard/package.json` and the managed recipe for the exact
 pinned versions.
 The regular CLI package travels with SourceSnapshot v3 under `.gitlab/cli` and
 is checked against its exact source/version/hash receipt. Jobs install it offline

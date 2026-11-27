@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const { test, after } = require('node:test');
-const cli = path.resolve(__dirname, '../../dist/cli/main.js');
+const cli = path.resolve(__dirname, '../../apps/bootstrapper/dist/cli/main.js');
 
 function run(args) {
   return spawnSync(process.execPath, [cli, ...args], {
@@ -28,7 +28,7 @@ test('help and version work without host tools, configuration or services', () =
   assert.match(help.stdout, /--artifact/);
   const version = run(['--version']);
   assert.equal(version.status, 0, version.stderr);
-  assert.equal(version.stdout, require('../../package.json').version + '\n');
+  assert.equal(version.stdout, require('../../apps/bootstrapper/package.json').version + '\n');
 });
 
 test('bare startup greets the user without starting an operation', () => {
@@ -106,10 +106,10 @@ function installationFixture(t, runtimeOnly = false) {
   fs.chmodSync(path.join(data, 'configuration'), 0o700);
   const nodeExecutable = path.join(root, 'node');
   fs.linkSync(fixtureNode(),nodeExecutable);
-  const metadata = require('../../package.json');
+  const metadata = require('../../apps/bootstrapper/package.json');
   fs.writeFileSync(path.join(packageRoot, 'package.json'), JSON.stringify({name: metadata.name, version: metadata.version, bin: metadata.bin}));
   for (const name of ['main.js', 'presentation.js', 'applicationCommands.js'])
-    fs.copyFileSync(path.resolve(__dirname, '../../dist/cli', name), path.join(packageRoot, 'dist/cli', name));
+    fs.copyFileSync(path.resolve(__dirname, '../../apps/bootstrapper/dist/cli', name), path.join(packageRoot, 'dist/cli', name));
   const source = {sourceCommit: 'a'.repeat(40), sourceTree: 'b'.repeat(40), sourceLayout: 'system-monorepo-v1', wizardSourceTree: 'c'.repeat(40)};
   const controller = 'docker.io/example/system@sha256:' + 'd'.repeat(64);
   const persistenceEnv = path.join(privateDirectory, 'persistence.env');
@@ -150,7 +150,7 @@ test('installed npm command works in fresh and sudo-style sessions while host se
       env: {PATH: path.dirname(f.paths.command), HOME: '/nonexistent', NO_COLOR: ''},
     });
     assert.equal(result.status, 0, result.stderr);
-    assert(result.stdout.startsWith(f.paths.command + '\n' + require('../../package.json').version + '\n'));
+    assert(result.stdout.startsWith(f.paths.command + '\n' + require('../../apps/bootstrapper/package.json').version + '\n'));
     assert.match(result.stdout, /Usage: system-bootstrapper/);
     assert(!result.stdout.includes(f.persistenceEnv));
   }
@@ -274,7 +274,7 @@ test('CLI installation refuses missing, unsafe, changed and foreign bindings bef
 test('accepted runtime-only CLI installation exposes help without inventing a host checkout', {skip: process.getuid?.() !== 0}, t => {
   const f = installationFixture(t, true);
   const {hash, integrity} = require('../../apps/bootstrapper/dist/modules/release/npmIdentity');
-  const version = require('../../package.json').version;
+  const version = require('../../apps/bootstrapper/package.json').version;
   const provenance = {format: 'system-cli-source-v1', version, sourceRevision: f.source.sourceCommit, sourceTree: f.source.sourceTree, pipelineId: 1, packageJobId: 2};
   fs.mkdirSync(path.join(f.packageRoot, 'assets'));
   const provenanceFile = path.join(f.packageRoot, 'assets/source.json');

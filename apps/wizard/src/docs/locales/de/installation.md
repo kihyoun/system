@@ -50,7 +50,7 @@ unten durch die Werte dieses Releases. Öffentliche Docker-Hub-Downloads benöti
 Konto. Das deklarierte Release ist für `linux/amd64` vorgesehen.
 
 Installieren Sie Git und checken Sie genau dieses Release einschließlich Wizard-Quellcode aus.
-Neue Releases enthalten wizard/ direkt; die folgende Submodulinitialisierung gilt nur
+Neue Releases enthalten apps/wizard/ direkt; die folgende Submodulinitialisierung gilt nur
 für historische Releases mit gespeichertem Wizard-Gitlink:
 
 ```bash

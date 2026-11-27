@@ -1,22 +1,19 @@
 # Sync API development
 
 Sync uses Node.js 24.22.0 LTS and its bundled npm 11.19.1.
-Use the committed lockfile with `npm ci`, including development dependencies:
-the current startup script compiles TypeScript before starting the API.
+From the repository root, install the locked Bootstrapper dependencies and compile the API.
 
 ```sh
-npm ci
-npm run lint
-npm run check
-npm run build
+npm --prefix apps/bootstrapper ci
+npm --prefix apps/bootstrapper run lint
+npm --prefix apps/bootstrapper run check
+npm --prefix apps/bootstrapper run build
 ```
 
-Lint and compilation do not rewrite sources. `npm test` runs the compiler check;
-it is not a substitute for component or integration tests. The API uses
+Lint and compilation do not rewrite sources. `npm --prefix apps/bootstrapper test` runs the operations tests against the compiled application. The API uses
 NestJS 12.5.1 with its Express 5.3.0 adapter, CommonJS output, port 8071,
 authentication and configuration/receipt formats.
-TypeScript's non-strict defaults are explicit; `noImplicitAny`
-remains enabled. Multipart uploads accept one file per expected field and reject
+The compiler enables strict TypeScript, including `noImplicitAny`. Multipart uploads accept one file per expected field and reject
 multiple files with HTTP 400.
 
 The compiler is TypeScript 6.0.3 because typescript-eslint 8.72.2 currently

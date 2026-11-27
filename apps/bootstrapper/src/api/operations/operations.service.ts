@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { execFileSync } from 'node:child_process';
 import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
-import { checkoutRoot, cliArguments } from '../../common/runtime/installationPaths';
+import { sourceCheckoutRoot, cliArguments } from '../../common/runtime/installationPaths';
 import { RuntimeService } from '../runtime/runtime.service';
 import {
   startBackupWorkflow,
@@ -81,8 +81,8 @@ export class OperationsService {
       console.log('Stopping intermediate services...');
       const out = execFileSync(
         process.execPath,
-        cliArguments('lifecycle', ['refresh-source', checkoutRoot()]),
-        { cwd: checkoutRoot() },
+        cliArguments('lifecycle', ['refresh-source', sourceCheckoutRoot()]),
+        { cwd: sourceCheckoutRoot() },
       );
       this.runtime.status.needRestart = true;
       return {
@@ -99,7 +99,7 @@ export class OperationsService {
     try {
       // The helper validates fresh storage and cold GitLab under its own lease.
       const out = execFileSync(process.execPath, cliArguments('storage', ['launch', 'restore']), {
-        cwd: checkoutRoot(),
+        cwd: sourceCheckoutRoot(),
       });
       this.runtime.status.needRestart = true;
       return {
@@ -117,8 +117,8 @@ export class OperationsService {
       console.log('Stopping intermediate services...');
       const out = execFileSync(
         process.execPath,
-        cliArguments('lifecycle', ['stop-intermediate', checkoutRoot()]),
-        { cwd: checkoutRoot() },
+        cliArguments('lifecycle', ['stop-intermediate', sourceCheckoutRoot()]),
+        { cwd: sourceCheckoutRoot() },
       );
       return { message: 'Restarting system.', status: this.runtime.status, output: out.toString() };
     } catch {
@@ -133,7 +133,7 @@ export class OperationsService {
         process.execPath,
         cliArguments('storage', ['launch', 'harvest']),
         {
-          cwd: checkoutRoot(),
+          cwd: sourceCheckoutRoot(),
           env: process.env,
           timeout: null,
         },
@@ -154,8 +154,8 @@ export class OperationsService {
     try {
       const output = await this.child.run(
         process.execPath,
-        cliArguments('lifecycle', ['runner-start', checkoutRoot()]),
-        { cwd: checkoutRoot(), env: process.env, timeout: 900000 },
+        cliArguments('lifecycle', ['runner-start', sourceCheckoutRoot()]),
+        { cwd: sourceCheckoutRoot(), env: process.env, timeout: 900000 },
       );
       return { message: 'Runner registration completed.', status: this.runtime.status, output };
     } catch {
@@ -171,8 +171,8 @@ export class OperationsService {
     try {
       const out = execFileSync(
         process.execPath,
-        cliArguments('lifecycle', ['runner-unregister', checkoutRoot()]),
-        { cwd: checkoutRoot() },
+        cliArguments('lifecycle', ['runner-unregister', sourceCheckoutRoot()]),
+        { cwd: sourceCheckoutRoot() },
       );
       return {
         message: 'Runner unregistered.',

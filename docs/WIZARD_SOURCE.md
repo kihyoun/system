@@ -1,18 +1,20 @@
 # Initialize the Wizard repository from pinned source
 
-System now includes regular Wizard sources under `wizard/`. A fresh checkout
+System now includes regular Wizard sources under `apps/wizard/`. A fresh checkout
 needs no submodule download. Wizard and Sync keep separate dependencies, tests
 and Docker images. Change both components in one System commit and merge request.
 The import commit retains the original Wizard repository as a merge parent;
 original commits, authors and historical gitlinks remain reachable. Keep the
 historical source repository and published tags available for older releases.
 
-New source snapshots use version 2 and `sourceLayout=system-monorepo-v1`, with
+New source snapshots use version 2 and `sourceLayout=system-monorepo-v2`, with
 `sourceRevision` identifying the System commit and `wizardSourceTree` identifying
 its Wizard tree. Historical version 1 snapshots preserve their original separate
 Wizard commit and exact manifest hashing. Packaging reads committed Git objects,
 never dirty or untracked files. Source-only legacy imports remain explicit;
 new optional Beta uses the shared System candidate instead of a separate build.
+
+The verifier also accepts `system-monorepo-v1` for releases with the regular Wizard tree at `wizard/`. The v2 layout binds the tree at `apps/wizard/`.
 
 This is the legacy managed-source workflow. An explicitly adopted
 [source-primary repository](../templates/project-bootstrap/wizard-source-primary/README.md)
@@ -114,7 +116,7 @@ The package test creates disposable Git repositories. The workflow test uses a
 temporary private configuration and stubbed transport. The native import/status
 test uses an in-memory GitLab API fixture. These tests never contact the running
 GitLab or mutate the platform. Run the Wizard checks with the Node/npm versions
-declared in `wizard/package.json`: `npm ci`, `npm run lint`, `npm test`,
+declared in `apps/wizard/package.json`: `npm ci`, `npm run lint`, `npm test`,
 `npm run build` and `npm run test:config-export`. The managed build recipe selects
 the matching source toolchain profile; historical reservations retain their
 exact recipe hashes.

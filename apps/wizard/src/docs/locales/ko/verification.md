@@ -7,18 +7,18 @@
 Node, Git, tar 및 Docker를 사용할 수 있는 깨끗한 커밋 체크아웃에서 실행하세요.
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-npm run build
-node dist/cli/main.js project-ci package "$PWD" "$PWD/assets/cli-companion"
+npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund
+npm --prefix apps/bootstrapper run build
+node apps/bootstrapper/dist/cli/main.js project-ci package "$PWD" "$PWD/assets/cli-companion"
 export SYSTEM_CLI_ARTIFACT="$PWD/assets/cli-companion/systembootstrapper-cli-$(cat VERSION).tgz"
-node dist/cli/main.js source-prepare "$PWD"
-node dist/cli/main.js ci prepare-context "$PWD"
+node apps/bootstrapper/dist/cli/main.js source-prepare "$PWD"
+node apps/bootstrapper/dist/cli/main.js ci prepare-context "$PWD"
 docker build -f tests/Dockerfile -t system-component-tests - < .test-context/context.tar
 docker run --rm --network none system-component-tests all
 docker run --rm --network none system-component-tests sync
 ```
 
-이 자식 컨테이너에 Docker 소켓, 비공개 설정, 호스트 네트워크 또는 플랫폼 볼륨을 마운트하지 마세요. 소스 패키징 전에 고정 Node 런타임과 operations 패키지를 준비하세요. 최초 Quickstart만 Node 이전 셸 진입점입니다. 컨텍스트에는 현재 커밋된 Git 트리의 허용 목록에 있는 블롭만 포함되며, 일반 `wizard/` 트리도 `system-monorepo-v1`에서 포함합니다. 과거 gitlink 소스는 검증된 별도 Wizard 스냅샷과 정확한 재귀 하위 모듈(`git submodule update --init --recursive`)도 필요합니다. Git 메타데이터, 비공개/무시된/추적되지 않은 파일 및 작업 사본 수정은 제외합니다. 패키징 전에 의도한 코드를 커밋하세요. 전체 체크아웃을 보내는 대체 경로는 없습니다.
+이 자식 컨테이너에 Docker 소켓, 비공개 설정, 호스트 네트워크 또는 플랫폼 볼륨을 마운트하지 마세요. 소스 패키징 전에 고정 Node 런타임과 operations 패키지를 준비하세요. 최초 Quickstart만 Node 이전 셸 진입점입니다. 컨텍스트에는 현재 커밋된 Git 트리의 허용 목록에 있는 블롭만 포함되며, 일반 `apps/wizard/` 트리도 `system-monorepo-v2`에서 포함합니다. 과거 gitlink 소스는 검증된 별도 Wizard 스냅샷과 정확한 재귀 하위 모듈(`git submodule update --init --recursive`)도 필요합니다. Git 메타데이터, 비공개/무시된/추적되지 않은 파일 및 작업 사본 수정은 제외합니다. 패키징 전에 의도한 코드를 커밋하세요. 전체 체크아웃을 보내는 대체 경로는 없습니다.
 
 이미지는 Debian Bookworm/glibc에서 다이제스트로 고정한 Node 24.22.0/npm 11.19.1을 사용하며, 독립적인 ZIP/TOML 픽스처 오라클용 Python과 프로세스 및 과거 형식 검사용 셸/네이티브 도구를 포함합니다. Ruby 테스트 런타임은 설치하지 않습니다. 커밋된 루트 잠금 파일로 의존성을 설치하고 공유 NestJS 애플리케이션을 빌드합니다. 빠른 검사는 자동 수정 없이 ESLint와 Prettier를 실행합니다. 빌드 중 런타임과 공유 라이브러리 버전을 출력합니다. 이 픽스처 의존성은 플랫폼 작업을 구현하지 않습니다.
 
@@ -26,11 +26,11 @@ docker run --rm --network none system-component-tests sync
 구성 내보내기 도구로 `tests/wizard/configuration-routing-export.js`도 실행합니다.
 첫 Save/Fetch/Backup 왕복 과정, 서버 확인 기록의 정확한 보존, Fetch가 파생된
 저장소 메타데이터를 채울 때 선택적 라우팅이 유지되는지를 검증합니다.
-별도로 실행하려면 `npm run build:config-export` 명령을 커밋된 `wizard/`
+별도로 실행하려면 `npm run build:config-export` 명령을 커밋된 `apps/wizard/`
 체크아웃에서 실행하여 Wizard 내보내기 도구를 빌드한 다음 아래 명령을 실행하세요.
 
 ```sh
-node tests/wizard/configuration-routing-export.js --exporter wizard/build-tools/export-configuration.cjs
+node tests/wizard/configuration-routing-export.js --exporter apps/wizard/build-tools/export-configuration.cjs
 ```
 
 이미지는 `SYSTEM_TEST_ISOLATED=1`을 설정하고 `node tests/run.js`를 호출합니다.
@@ -150,7 +150,7 @@ Node 자식을 사용자 1000으로 짧게 실행합니다. 네트워크, 호스
 Docker나 추가 lint 패키지 없이 고정된 operations YAML 파서, Node와 Git으로 선택 및 문서 회귀 검사를 재현하세요:
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
+npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund
 node tests/gitlab/ci-selection.js
 node tests/gitlab/check-documentation.js
 ```
@@ -203,7 +203,7 @@ Playwright 테스트를 실행합니다. 자식 제한은 메모리 2 GiB, CPU 2
 ## 전체 System 및 플랫폼 관문
 
 `test:candidate-image`는 커밋된 런타임 blob과 검증된 Wizard 스냅샷으로
-`containers/controller/Dockerfile`을 빌드하며 `.candidate-context/`를 사용합니다. 두 컨텍스트 패키저는
+`apps/bootstrapper/Dockerfile.controller`을 빌드하며 `.candidate-context/`를 사용합니다. 두 컨텍스트 패키저는
 GNU와 BusyBox tar를 지원합니다. 전체 이미지는 고정 Sync 의존성을 설치하고 Sync를
 컴파일합니다. 소켓 없는 네트워크 비활성 자식은 런타임/린트/컴파일러/Compose 및
 스냅샷 계약을 검사합니다. 아티팩트는 소스, 정확한 이미지 식별 정보 및 JUnit 결과를
@@ -213,7 +213,7 @@ Wizard 스냅샷을 준비한 후 패키징과 빌드를 재현하세요.
 
 ```sh
 system-bootstrapper ci prepare-candidate "$PWD"
-docker build -f containers/controller/Dockerfile -t system-candidate:local - < .candidate-context/context.tar
+docker build -f apps/bootstrapper/Dockerfile.controller -t system-candidate:local - < .candidate-context/context.tar
 ```
 
 이후 `test:platform-candidate`가 별도로 승인된 권한 있는 폐기 가능 Docker 데몬을

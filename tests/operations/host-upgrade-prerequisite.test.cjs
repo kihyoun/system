@@ -3,20 +3,20 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),cryp
 const {UpgradePrerequisiteService}=require('../../apps/bootstrapper/dist/modules/host/upgradePrerequisite.service');
 const {validateUpgradeGraph,upgradePath}=require('../../apps/bootstrapper/dist/modules/host/upgradeGraph');
 const {releaseLayout}=require('../../apps/bootstrapper/dist/common/runtime/checkoutLayout');
-const security=require('../../config/gitlab/security-release.json');
+const security=require('../../infrastructure/gitlab/security-release.json');
 const id=n=>'sha256:'+n.repeat(64),sha=b=>crypto.createHash('sha256').update(b).digest('hex');
 test('database transition declares native prerequisite without preservation claims',()=>{
- const graph=require('../../config/releases/upgrade-paths.json');validateUpgradeGraph(graph);
+ const graph=require('../../infrastructure/releases/upgrade-paths.json');validateUpgradeGraph(graph);
  const edge=graph.transitions.find(e=>e.to==='2.0.0');assert.equal(edge.from,'1.2.0');assert.equal(edge.databaseMigration,true);assert.equal(edge.serviceImagesPreserved,false);
  for(const mutate of [e=>e.serviceImagesPreserved=true,e=>delete e.gitlabPrerequisite,e=>e.gitlabPrerequisite.toVersion='19.7.0']){const bad=structuredClone(graph);mutate(bad.transitions.at(-1));assert.throws(()=>validateUpgradeGraph(bad));}
 });
 test('current patch release has one explicitly tested direct predecessor and preserves historical edges',()=>{
- const graph=require('../../config/releases/upgrade-paths.json');validateUpgradeGraph(graph);
+ const graph=require('../../infrastructure/releases/upgrade-paths.json');validateUpgradeGraph(graph);
  const current=fs.readFileSync(path.join(__dirname,'../../VERSION'),'utf8').trim();
  assert.equal(current,'2.0.1');
- assert.equal(require('../../package.json').version,current);
- assert.equal(require('../../package-lock.json').version,current);
- assert.equal(require('../../package-lock.json').packages[''].version,current);
+ assert.equal(require('../../apps/bootstrapper/package.json').version,current);
+ assert.equal(require('../../apps/bootstrapper/package-lock.json').version,current);
+ assert.equal(require('../../apps/bootstrapper/package-lock.json').packages[''].version,current);
  const incoming=graph.transitions.filter(e=>e.to===current);assert.equal(incoming.length,1);
  const old=graph.transitions.find(e=>e.from==='1.2.0'&&e.to==='2.0.0');
  assert.deepEqual(incoming[0],{...old,to:current,requiredStage:'public-release-upgrade-1-2-0-to-2-0-1'});

@@ -96,7 +96,7 @@ Runner/시작 작업과 다른 프로젝트 변경은 보호됩니다.
 고정된 Node 24/npm 도구 모음, 잠금 파일 설치, 린트, Vitest, TypeScript/Vite 빌드,
 설정 내보내기 검사 및 Playwright 브라우저 검사를 사용합니다.
 브라우저 증거에는 렌더링된 UI, 프로젝트, SPA 이동, 설정 ZIP 및 정확한 Cube 검증이 포함됩니다.
-정확히 고정된 버전은 `wizard/package.json`과 관리형 레시피를 확인하세요.
+정확히 고정된 버전은 `apps/wizard/package.json`과 관리형 레시피를 확인하세요.
 일반 CLI 패키지는 SourceSnapshot v3의 `.gitlab/cli`에 포함되며 정확한
 소스/버전/해시 영수증을 검증합니다. 작업은 패키지를 오프라인으로 설치하고
 `system-bootstrapper project-ci`를 호출하므로 npm 게시가 필요하지 않습니다.

@@ -10,7 +10,7 @@ const {parseSourceInstallation: parse} = require('../../apps/bootstrapper/dist/m
 const {Adoption} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/adoptionSession');
 const clone = value => JSON.parse(JSON.stringify(value));
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
-const cube = fs.readFileSync(path.join(__dirname, '../../config/system/.docker.env.example'), 'utf8').slice(0, 1184);
+const cube = fs.readFileSync(path.join(__dirname, '../../infrastructure/system/.docker.env.example'), 'utf8').slice(0, 1184);
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'source-installation-'));
   t.after(() => fs.rmSync(directory, {recursive: true, force: true}));

@@ -15,11 +15,11 @@ import { wizardCi } from './defaultWizard';
 
 import * as snapshotModule from '../../modules/source-preparation/wizardSource.service';
 import * as binding from '../../modules/project-lifecycle/sourcePrimaryBinding';
-import { checkoutPath } from '../../common/runtime/installationPaths';
+import { sourceCheckoutRoot } from '../../common/runtime/installationPaths';
 import { failureMessage } from '../../common/runtime/operationError';
 import { sourceInitializationInput } from '../../modules/project-workflow/projectInputs';
 import type { WizardWorkflow } from '../../modules/project-workflow/projectContracts';
-const snapshotPath = checkoutPath('assets/wizard-source/snapshot.json');
+const snapshotPath = path.join(sourceCheckoutRoot(), 'assets/wizard-source/snapshot.json');
 const configPath = () => wizardConfigPath();
 function context() {
   const content = fs.readFileSync(configPath(), 'utf8');

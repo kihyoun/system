@@ -1,7 +1,7 @@
 # Abnahme der gemeinsamen System Beta
 
 Das wegwerfbare Plattformszenario verwendet den bestehenden System-Kandidaten,
-seinen nativen `wizard/`-Baum und die exakt vorbereiteten Helper-/Wizard-Images.
+seinen nativen `apps/wizard/`-Baum und die exakt vorbereiteten Helper-/Wizard-Images.
 Ein privates Git-Bundle erhält den tatsächlichen Commit. Der Import prüft Commit-
 und Baumidentitäten vor dem Push mit `ci.skip` in das vorhandene eigene Testprojekt.
 Es entstehen weder separates Wizard-Repository noch Quellbuild, Review-Lebenszyklus

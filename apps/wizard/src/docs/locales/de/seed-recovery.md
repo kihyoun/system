@@ -11,7 +11,7 @@ Halten Sie die geprüfte Node-Installation, `dist` und
 Die Wiederherstellungseingaben bleiben getrennt: eine
 Wizard-Konfigurationssicherung, ein abgeschlossener Harvest-Seed und frisch
 geladener aufgezeichneter System-Quellcode mit seinem Wizard-Baum. Neue Monorepo-
-Releases verwenden das reguläre Verzeichnis `wizard/`; historische Gitlink-Releases
+Releases verwenden das reguläre Verzeichnis `apps/wizard/`; historische Gitlink-Releases
 benötigen zusätzlich ihren exakten separaten Wizard-Commit.
 Konfiguration wird nicht in Harvest kopiert, und der Wizard bietet keinen
 Download von Dienstdaten an.
@@ -31,7 +31,7 @@ bleiben unverändert.
 Eine gewöhnliche JSON-Sicherung enthält `recovery`; ZIP enthält dasselbe Objekt in
 `bootstrapper.json` und `recovery.json` sowie eine kurze Anleitung `RECOVERY.md`.
 Das versionierte Format lautet `system-configuration-recovery-v1`. Das repositoryeigene
-`wizard/scripts/export-configuration.ts` führt dasselbe Wizard-Modell wie Fetch/Backup aus,
+`apps/wizard/scripts/export-configuration.ts` führt dasselbe Wizard-Modell wie Fetch/Backup aus,
 einschließlich der `recoveryObservation` einer authentifizierten Fetch-Antwort, sofern
 verfügbar. Vorhandene JSON-/ZIP-Sicherungen ohne diese Einträge bleiben nutzbar.
 

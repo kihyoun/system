@@ -105,9 +105,9 @@ The development and test path must not need a successful GitHub read to proceed.
 
 ## Helper contract
 
-`node dist/modules/mirror/entry.js ci` runs in a checkout with an `origin`
+`node apps/bootstrapper/dist/modules/mirror/entry.js ci` runs in a checkout with an `origin`
 pointing to the intended primary GitLab project. Prepare the pinned Node runtime
-and compiled root backend package first. The shared `MirrorModule` owns transport,
+and compiled Bootstrapper package first. The shared `MirrorModule` owns transport,
 locking and cleanup through native Git and OpenSSH tools. Configuration comes
 from the protected CI job:
 

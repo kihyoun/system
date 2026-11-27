@@ -27,12 +27,14 @@ GitHub Actions는 공개 절차에 참여하지 않습니다. 각 안정 릴리�
 - 해당 릴리스 태그에 고정된 `quickstart.sh`와 `release-notes.md`.
 
 공개 매니페스트 형식은 `system-accepted-release-v1`로 유지됩니다. 공통 저장소 릴리스는
-`sourceLayout: system-monorepo-v1`과 정확한 `wizardSourceTree`를 명시합니다.
+`sourceLayout: system-monorepo-v2`과 정확한 `wizardSourceTree`를 명시합니다.
 과거 릴리스는 별도 Wizard gitlink를 기록합니다. 모든 데이터는 동일 파이프라인의
 승인된 후보, Docker Hub 공개 및 일치하는 소스 공개 증거로부터 생성합니다.
 내부 원본 기록, 비공개 레지스트리 URL, 설정, Seed, 인증 정보 및 운영 로그는 릴리스 자산에 포함하지 않습니다.
 메타데이터와 체크섬은 모두 신뢰할 수 있는 GitHub 릴리스에서 받습니다.
 체크섬은 전송 불일치를 탐지하며 독립적인 서명 신원을 증명하지 않습니다.
+
+검증기는 `system-monorepo-v1` 릴리스에서 저장소 루트의 일반 Wizard 트리인 `wizard/`를 확인합니다. v2 레이아웃에서는 `apps/wizard/`의 트리를 검증합니다.
 
 명시적으로 선택한 버전을 가져오는 예:
 
@@ -286,7 +288,7 @@ Wizard 다이제스트 참조를 가져와 기록된 이미지 ID와 일치하�
 일관성을 입증하지만 파일과 함께 제공된 체크섬은 독립적인 서명이 아닙니다.
 사용자 검사는 게시자의 기본 병합 및 승인 게이트를 비활성화하지 않습니다.
 
-지원되는 각 릴리스에서 `config/releases/upgrade-paths.json`을 유지하세요. 실제로
+지원되는 각 릴리스에서 `infrastructure/releases/upgrade-paths.json`을 유지하세요. 실제로
 실행한 오름차순 전환, 사전 요구 사항, 순서가 있는 단계와 명명된 후보 테스트만
 추가하고 필수 중간 릴리스를 유지합니다. CLI와 오프라인 Wizard는 같은 메타데이터를
 사용합니다. Docs를 내보내고 영어, 독일어, 한국어 내용을 검토하며 메타데이터/UI 및

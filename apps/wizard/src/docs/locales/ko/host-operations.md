@@ -6,7 +6,7 @@
 Ubuntu 릴리스 이름이나 이미지 사용자 공간의 배포판만으로는 호환성을 입증할 수
 없습니다. MongoDB 이미지를 선택하거나 호스트 커널을 변경하거나 CI 데이터베이스를
 활성화하기 전에 **해당 Linux x86_64 호스트에서** 저장소의 사전 검사를 실행하세요.
-Quickstart가 준비한 고정 Node 런타임을 사용하세요. 소스 체크아웃에서는 먼저 `npm ci`와 `npm run build`로 공유 서비스를 준비하세요.
+Quickstart가 준비한 고정 Node 런타임을 사용하세요. 소스 체크아웃에서는 먼저 `npm --prefix apps/bootstrapper ci`와 `npm --prefix apps/bootstrapper run build`로 공유 서비스를 준비하세요.
 
 ```sh
 system-bootstrapper host-bootstrap container-preflight --checkout "$PWD" --mongodb-version 8.0.37

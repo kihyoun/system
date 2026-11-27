@@ -89,7 +89,7 @@ Runner의 자동 서브모듈 체크아웃을 비활성화합니다. 이어서 `
 
 ## 도우미 계약
 
-`node dist/modules/mirror/entry.js ci`는 `origin`이 의도한 기본 GitLab 프로젝트를 가리키는 체크아웃에서 실행됩니다. 먼저 고정 Node 런타임과 컴파일한 operations 패키지를 준비하세요. 공유 `MirrorModule`이 네이티브 Git/OpenSSH 도구를 통해 전송, 잠금, 정리를 담당합니다. 설정은 보호된 CI 작업에서 가져옵니다.
+`node apps/bootstrapper/dist/modules/mirror/entry.js ci`는 `origin`이 의도한 기본 GitLab 프로젝트를 가리키는 체크아웃에서 실행됩니다. 먼저 고정 Node 런타임과 컴파일한 operations 패키지를 준비하세요. 공유 `MirrorModule`이 네이티브 Git/OpenSSH 도구를 통해 전송, 잠금, 정리를 담당합니다. 설정은 보호된 CI 작업에서 가져옵니다.
 
 | 변수 | 필수 값 |
 | --- | --- |

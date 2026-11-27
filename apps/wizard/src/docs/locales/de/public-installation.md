@@ -219,7 +219,7 @@ dem Eingabefeld angezeigte Pfadergänzung ersetzt dieses Präfix nicht. Verwende
 in den `*_HOST`-Feldern Hostnamen ohne Schema. Die erzeugten externen GitLab- und
 Registry-URLs müssen `https://gitlab.example.com` und
 `https://registry.example.com` lauten, ohne `:5050`. Die historische Datei
-`config/system/.docker.env.example` enthält `/live/...`-Pfade ohne das Mount-Präfix `/ssl`;
+`infrastructure/system/.docker.env.example` enthält `/live/...`-Pfade ohne das Mount-Präfix `/ssl`;
 diese Pfade sind im HTTP-Modus inaktiv und dürfen beim Aktivieren von HTTPS nicht unverändert
 übernommen werden. Prüfen Sie **Allgemein → Website** und
 ersetzen Sie die öffentlichen Betreiberbeispiele vor der Veröffentlichung Ihrer Website.

@@ -31,13 +31,15 @@ Each stable release provides:
 - `quickstart.sh`, bound to that release tag, and `release-notes.md`.
 
 The public manifest format remains `system-accepted-release-v1`. Releases from the
-shared repository explicitly declare `sourceLayout: system-monorepo-v1` and the
+shared repository explicitly declare `sourceLayout: system-monorepo-v2` and the
 exact `wizardSourceTree`. Historical releases record the separate Wizard gitlink.
 All data comes from the accepted same-pipeline candidate, Docker Hub publication
 and matching source-publication evidence. Raw internal receipts, private registry URLs,
 configuration, Seeds, credentials and operating logs are not release assets.
 Metadata and checksum are both obtained from the trusted GitHub release; their
 checksum detects inconsistent transfer, not an independent signing identity.
+
+The verifier also accepts `system-monorepo-v1` for releases with the regular Wizard tree at `wizard/`. The v2 layout binds the tree at `apps/wizard/`.
 
 Example retrieval for an explicitly selected version:
 
@@ -311,7 +313,7 @@ HTTPS and its reviewed publication workflow. Hashes establish a consistent
 publication; a checksum alongside its payload is not an independent signature.
 No consumer check disables the publisher's native merge or acceptance gates.
 
-Maintain `config/releases/upgrade-paths.json` with each supported release. Add only
+Maintain `infrastructure/releases/upgrade-paths.json` with each supported release. Add only
 explicitly exercised ascending edges, prerequisites, ordered steps and the named
 candidate stage; preserve mandatory intermediate releases. The CLI and offline
 Wizard bundle use this same metadata. Export the Docs bundle, review English,

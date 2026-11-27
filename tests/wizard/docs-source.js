@@ -9,24 +9,26 @@ const checker = new DocumentationSourceCheckService();
 const check = directory => checker.check(directory);
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wizard-docs-source-'));
 try {
-  fs.mkdirSync(path.join(root, 'wizard/src/docs'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'apps/bootstrapper'), {recursive:true});
+  fs.writeFileSync(path.join(root, 'apps/bootstrapper/package.json'), '{}');
+  fs.mkdirSync(path.join(root, 'apps/wizard/src/docs'), {recursive: true});
   fs.mkdirSync(path.join(root, 'docs'));
-  fs.mkdirSync(path.join(root, 'config/releases'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'infrastructure/releases'), {recursive: true});
   const graph = '{"format":"system-upgrade-paths-v1","versions":[],"transitions":[]}\n';
-  fs.writeFileSync(path.join(root, 'config/releases/upgrade-paths.json'), graph);
-  fs.writeFileSync(path.join(root, 'wizard/src/docs/upgrade-paths.json'), graph);
+  fs.writeFileSync(path.join(root, 'infrastructure/releases/upgrade-paths.json'), graph);
+  fs.writeFileSync(path.join(root, 'apps/wizard/src/docs/upgrade-paths.json'), graph);
   const text = '# Install\n\n```sh\necho hello\n```\n\n## Configure\nMore details.\n';
   fs.writeFileSync(path.join(root, 'docs/guide.md'), text);
   const split = text.indexOf('## Configure');
   const content = {sources: {'docs/guide.md': crypto.createHash('sha256').update(text).digest('hex')}, chapters: [
     {id: 'installation', source: 'docs/guide.md', sourceStart: 0, markdown: text.slice(0, split)},
     {id: 'configuration', source: 'docs/guide.md', sourceStart: split, markdown: text.slice(split)}]};
-  const output = path.join(root, 'wizard/src/docs/content.json');
+  const output = path.join(root, 'apps/wizard/src/docs/content.json');
   const save = data => fs.writeFileSync(output, JSON.stringify(data));
   save(content); assert.equal(check(root), 2);
-  fs.writeFileSync(path.join(root, 'wizard/src/docs/upgrade-paths.json'), '{}');
+  fs.writeFileSync(path.join(root, 'apps/wizard/src/docs/upgrade-paths.json'), '{}');
   assert.throws(() => check(root), /migration metadata is stale/);
-  fs.writeFileSync(path.join(root, 'wizard/src/docs/upgrade-paths.json'), graph);
+  fs.writeFileSync(path.join(root, 'apps/wizard/src/docs/upgrade-paths.json'), graph);
   fs.appendFileSync(path.join(root, 'docs/guide.md'), 'Changed\n');
   assert.throws(() => check(root), /stale/);
   fs.writeFileSync(path.join(root, 'docs/guide.md'), text);
@@ -43,7 +45,8 @@ try {
 // Keep the former authoring checks in the existing component entry: no extra gate.
 const {DocumentationExportService,documentationHeadings}=require('../../apps/bootstrapper/dist/modules/documentation/documentationExport.service');
 const service=new DocumentationExportService(),checkout=path.resolve(__dirname,'../..'),bundle=service.build(checkout);
-const {includedTest:included}=require('../../apps/bootstrapper/dist/modules/ci/contextSelection');
+const {contextSelection}=require('../../apps/bootstrapper/dist/modules/ci/contextSelection');
+const {includedTest:included}=contextSelection('system-monorepo-v2');
 for(const filename of [...Object.keys(bundle.sources),...Object.keys(bundle.images),'docs/wizard-docs-catalog.json'])assert(included(filename),filename);
 assert(!included('docs/private.env'));assert(!included('docs/credentials.json'));
 for(const filename of Object.keys(bundle.sources)){
@@ -63,13 +66,15 @@ assert(!bundle.chapters.flatMap(chapter=>chapter.headings).some(heading=>heading
 assert.deepEqual(documentationHeadings('# 한글\n```bash\n# comment\n```\n## 한글\n## 한글\n').map(heading=>heading.anchor),['한글','한글-1','한글-2']);
 const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'wizard-docs-export-'));
 try{
-  fs.mkdirSync(path.join(temporary,'docs'),{recursive:true});fs.mkdirSync(path.join(temporary,'config/releases'),{recursive:true});
+  fs.mkdirSync(path.join(temporary,'apps/bootstrapper'),{recursive:true});
+  fs.writeFileSync(path.join(temporary,'apps/bootstrapper/package.json'),'{}');
+  fs.mkdirSync(path.join(temporary,'docs'),{recursive:true});fs.mkdirSync(path.join(temporary,'infrastructure/releases'),{recursive:true});
   const chapter={id:'getting-started',title:'0. Getting Started',group:'Start',source:'docs/HANDBOOK.md',prerequisite:'Prepared host',outcome:'Read guide',headings:[],markdown:'Intro'};
   const catalog={gettingStarted:chapter,foundations:{...chapter,id:'foundations',title:'2. Foundations'},
     meta:[['intro','1. Installation','Install','Host','Running']],guides:[],contexts:{}};
   const catalogPath=path.join(temporary,'docs/wizard-docs-catalog.json');
   fs.writeFileSync(catalogPath,JSON.stringify(catalog));fs.writeFileSync(path.join(temporary,'docs/HANDBOOK.md'),'# Install\n\nText 😀 preserved.\n');
-  fs.writeFileSync(path.join(temporary,'config/releases/upgrade-paths.json'),'{}\n');
+  fs.writeFileSync(path.join(temporary,'infrastructure/releases/upgrade-paths.json'),'{}\n');
   assert.throws(()=>service.export(temporary,true),/stale/);
   assert.equal(service.export(temporary),3);assert.equal(service.export(temporary,true),3);
   assert.equal(check(temporary),3);

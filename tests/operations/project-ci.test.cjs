@@ -23,7 +23,7 @@ test('native diagnostic callback preserves bounded stdout and stderr',async()=>{
 });
 
 const {spawnSync}=require('node:child_process');
-const cli=path.resolve(__dirname,'../../dist/cli/main.js');
+const cli=path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js');
 function isolated(t,args,env={}) {
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'named-project-ci-'));
  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
@@ -50,7 +50,7 @@ test('active source CI installs a regular local CLI package and uses its named c
   const ci=fs.readFileSync(path.join(root,name),'utf8');assert(ci.includes('system-bootstrapper'));
   assert(ci.includes('npm install --offline --ignore-scripts'));assert.doesNotMatch(ci,/node (?:dist\/cli\/main\.js|\.gitlab\/runtime\/project-ci\.cjs)/);
  }
- assert(!fs.existsSync(path.join(root,'wizard/.gitlab/runtime/project-ci.cjs')));
+ assert(!fs.existsSync(path.join(root,'apps/wizard/.gitlab/runtime/project-ci.cjs')));
 });
 const {DeliveryService}=require('../../apps/bootstrapper/dist/modules/project-ci/delivery.service');
 const {DeliverySessionService}=require('../../apps/bootstrapper/dist/modules/project-ci/deliverySession.service');
