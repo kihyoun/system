@@ -12,7 +12,7 @@ system-bootstrapper cleanup --scope build-cache,runner-cache --retention-hours 4
 system-bootstrapper cleanup --scope files,build-cache --retention-hours 48 --apply
 ```
 
-기본 동작은 목록 조회입니다. 보고서는 확인된 리소스마다 삭제 가능 여부를 표시합니다. 적용 모드는 선택한 Docker 데몬에서 프로젝트 작업 잠금을 획득하고 삭제
+기본 동작은 목록 조회입니다. 보고서는 확인된 리소스마다 삭제 가능 여부를 표시합니다. 적용 모드는 선택한 범위의 목록을 먼저 확인합니다. 삭제할 수 있는 리소스를 찾으면 선택한 Docker 데몬에서 프로젝트 작업 잠금을 획득하고 삭제
 직전에 리소스의 식별 정보와 종속 관계를 다시 확인합니다. 컨테이너를 정리한 후 연결되어 있던 리소스의 목록을 다시 조회합니다. 모의 실행은 점검 시점의 종속 관계를
 보고합니다.
 
@@ -68,7 +68,6 @@ GitLab 실행기 컨테이너가 사라졌으며 작업이 종료되었는지 �
 | 런타임 빌드 | 4 | 4 | 8 |
 
 운영 환경에 맞는 임곗값은 `SYSTEM_CI_MIN_MEMORY_GIB` , `SYSTEM_CI_MIN_WORKSPACE_GIB` 및
-`SYSTEM_CI_MIN_DOCKER_GIB` 로 지정하세요. 전체 플랫폼 검사에서는 후보에 적용되는 한도와 예비 용량도 별도로 확인합니다. 용량 측정값은 점검
-당시의 조건을 보여 줍니다. 동시에 실행되는 작업은 러너와 기존 리소스 그룹을 이용해 조정하세요.
+`SYSTEM_CI_MIN_DOCKER_GIB` 로 지정하세요. 전체 플랫폼 검사에서는 후보에 적용되는 한도와 예비 용량도 별도로 확인합니다. 용량 측정값은 점검 시점의 상태를 나타냅니다. 구성 요소 테스트, CodeQL, Wizard 브라우저 테스트와 후보 이미지, 플랫폼 후보 및 런타임 이미지 빌드는 GitLab의 `system-disposable-candidate` 리소스 그룹을 공유합니다. GitLab은 러너를 할당하기 전에 이 작업들을 대기열에 넣습니다. 공유 Docker 파일시스템에서 캐시 없는 빌드가 동시에 시작되는 것을 제한하며, 각 작업은 용량 확인과 정리 결과를 계속 기록합니다. 같은 데몬을 사용하는 다른 프로젝트는 별도의 러너 용량 제한이 필요합니다.
 
 격리된 테스트 환경 밖의 신뢰할 수 있는 빌드는 작업마다 전용 빌더를 사용합니다. 플랫폼 작업에서는 Controller 빌드와 Wizard 빌드에 같은 빌더를 사용합니다. 워커에는 CPU, 메모리 및 PID 수 제한이 있습니다. BuildKit의 자동 캐시 정리는 `SYSTEM_CI_BUILDKIT_MAX_GIB`(기본값 12), `SYSTEM_CI_BUILDKIT_FREE_GIB`(8), `SYSTEM_CI_BUILDKIT_MAX_HOURS`(24)를 사용합니다. 이 임곗값은 캐시 정리에 적용됩니다. 사용 중인 레이어와 실행 중인 빌드의 최대 작업 용량을 감당할 수 있는 디스크 여유 공간을 확보하세요.
