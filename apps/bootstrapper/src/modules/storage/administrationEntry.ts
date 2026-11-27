@@ -1,5 +1,10 @@
+import 'reflect-metadata';
+import { Module } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
+import { ControllerLeaseService } from '../host/controllerLease.service';
+import { HostModule } from '../host/host.module';
 import { HostInstallService, privateFile } from '../host/install';
 import { CheckpointRetention } from './checkpointCatalog';
 import { StorageReconciliation } from './reconciliation';
@@ -65,31 +70,67 @@ export function parseStorageAdministration(args: string[]) {
   } as const;
 }
 
-export function storageAdministration(args: string[], host = new HostInstallService()): void {
-  const options = parseStorageAdministration(args);
-  requireValue(host.rootUser(), 'storage-administration-requires-root');
+function storageLease(lease: ControllerLeaseService) {
+  return {
+    acquire(root: string) {
+      lease.acquire({ root });
+      return lease;
+    },
+  };
+}
 
-  if (options.command === 'reconcile') {
-    const service = new StorageReconciliation(host);
-    const input = { persistenceEnv: options.persistenceEnv, selection: options.selection };
+@Module({
+  imports: [HostModule.register()],
+  providers: [
+    {
+      provide: CheckpointRetention,
+      inject: [ControllerLeaseService],
+      useFactory: (lease: ControllerLeaseService) => new CheckpointRetention(storageLease(lease)),
+    },
+    {
+      provide: StorageReconciliation,
+      inject: [HostInstallService, ControllerLeaseService],
+      useFactory: (host: HostInstallService, lease: ControllerLeaseService) =>
+        new StorageReconciliation(host, storageLease(lease)),
+    },
+  ],
+})
+export class StorageAdministrationModule {}
+
+export async function storageAdministration(args: string[]): Promise<void> {
+  const options = parseStorageAdministration(args);
+  const app = await NestFactory.createApplicationContext(StorageAdministrationModule, {
+    logger: false,
+    abortOnError: false,
+  });
+  try {
+    const host = app.get(HostInstallService);
+    requireValue(host.rootUser(), 'storage-administration-requires-root');
+
+    if (options.command === 'reconcile') {
+      const service = app.get(StorageReconciliation);
+      const input = { persistenceEnv: options.persistenceEnv, selection: options.selection };
+      const result =
+        options.operation === 'plan'
+          ? service.plan(input)
+          : service.apply(input, options.confirmation!);
+      process.stdout.write(JSON.stringify(result) + '\n');
+      return;
+    }
+
+    privateFile(options.persistenceEnv);
+    requireValue(
+      fs.realpathSync(options.persistenceEnv) === options.persistenceEnv,
+      'unsafe-persistence-selector',
+    );
+    const { root } = host.storage(options.persistenceEnv, options.checkout);
+    const service = app.get(CheckpointRetention);
     const result =
       options.operation === 'plan'
-        ? service.plan(input)
-        : service.apply(input, options.confirmation!);
+        ? service.plan(root, options.checkpoint)
+        : service.apply(root, options.checkpoint!, options.confirmation!);
     process.stdout.write(JSON.stringify(result) + '\n');
-    return;
+  } finally {
+    await app.close();
   }
-
-  privateFile(options.persistenceEnv);
-  requireValue(
-    fs.realpathSync(options.persistenceEnv) === options.persistenceEnv,
-    'unsafe-persistence-selector',
-  );
-  const { root } = host.storage(options.persistenceEnv, options.checkout);
-  const service = new CheckpointRetention();
-  const result =
-    options.operation === 'plan'
-      ? service.plan(root, options.checkpoint)
-      : service.apply(root, options.checkpoint!, options.confirmation!);
-  process.stdout.write(JSON.stringify(result) + '\n');
 }

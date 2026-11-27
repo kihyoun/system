@@ -15,7 +15,7 @@ export async function main(args = process.argv.slice(2), environment = process.e
 
   if (action === 'reconcile' || action === 'checkpoints') {
     const { storageAdministration } = await import('./administrationEntry.js');
-    storageAdministration(args);
+    await storageAdministration(args);
     return;
   }
 

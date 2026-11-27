@@ -245,12 +245,18 @@ export class CliSelfUpdateService {
     try {
       this.verify(pending.next);
       await this.probe(pending.next);
-    } catch {
-      this.verify(state.active);
-      this.switchLink(current, state.active.target);
-      await this.probe(state.active);
-      this.write(before);
-      return before;
+    } catch (error) {
+      try {
+        this.verify(state.active);
+        this.switchLink(current, state.active.target);
+        await this.probe(state.active);
+        this.write(before);
+        return before;
+      } catch (recoveryError) {
+        throw new AggregateError([error, recoveryError], 'cli-update-recovery-required', {
+          cause: error,
+        });
+      }
     }
     const after: Selection = {
       format: state.format,
