@@ -44,7 +44,9 @@ async function scenario(candidate,reportDirectory,ownership={},dependencies={}) 
     ownership.acme=new LocalAcme(candidate,reportDirectory);await ownership.acme.start();
     await (dependencies.prepareGuided||require('./guided-preview-platform').prepare)(candidate,ownership.acme);
     candidate.url='https://sync.candidate.test';candidate.gitlabUrl='https://gitlab.candidate.test';
-    await (dependencies.guided||require('./guided-preview').run)(candidate);
+    const guided=()=> (dependencies.guided||require('./guided-preview').run)(candidate);
+    if(spec.firewallVerifier)await (dependencies.firewall||require('./firewall-web').fixture)(candidate,ownership.acme,guided);
+    else await guided();
   }
   if(spec.recoveryAcceptance===true){
     ownership.acmeHandedToRecovery=true;

@@ -102,6 +102,7 @@
   {"component":"gitlab","file":"gitlab/security-runners.js","timeoutSeconds":250},
   {"component":"sync","file":"sync/token-overview.js","timeoutSeconds":200},
   {"component":"sync","file":"sync/system-diagnostics.js","timeoutSeconds":200},
+  {"component":"shared","file":"shared/firewall-web-contract.js","timeoutSeconds":90},
   {"component":"bootstrapper","file":"firewall/policy.js","timeoutSeconds":60},
   {"component":"bootstrapper","file":"firewall/service.js","timeoutSeconds":120},
   {"component":"sync","file":"sync/backup-workflow.js","timeoutSeconds":200},
