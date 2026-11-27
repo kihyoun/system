@@ -5,27 +5,41 @@ export const limits = Object.freeze({
   minimumFreeBytes: 40 * gib,
 });
 
-export function assess(
-  memory: string,
-  filesystem: { bavail: number | bigint; bsize: number | bigint },
-) {
+export function availableMemory(memory: string): number {
   const matches = [...memory.matchAll(/^MemAvailable:\s+(\d+)\s+kB\s*$/gm)];
 
   if (matches.length !== 1) {
     throw Error('Cannot establish available host memory.');
   }
 
-  const availableMemoryBytes = Number(matches[0][1]) * 1024;
-  const availableFilesystemBytes = Number(filesystem.bavail) * Number(filesystem.bsize);
+  return capacityBytes(Number(matches[0][1]) * 1024);
+}
 
-  if (
-    ![availableMemoryBytes, availableFilesystemBytes].every(
-      (n) => Number.isSafeInteger(n) && n >= 0,
-    )
-  ) {
+export function availableFilesystem(filesystem: {
+  bavail: number | bigint;
+  bsize: number | bigint;
+}): number {
+  if (filesystem.bavail < 0 || filesystem.bsize <= 0) {
+    throw Error('Cannot establish available filesystem capacity.');
+  }
+
+  return capacityBytes(Number(filesystem.bavail) * Number(filesystem.bsize));
+}
+
+function capacityBytes(bytes: number): number {
+  if (!Number.isSafeInteger(bytes) || bytes < 0) {
     throw Error('Cannot establish available candidate capacity.');
   }
 
+  return bytes;
+}
+
+export function assess(
+  memory: string,
+  filesystem: { bavail: number | bigint; bsize: number | bigint },
+) {
+  const availableMemoryBytes = availableMemory(memory);
+  const availableFilesystemBytes = availableFilesystem(filesystem);
   const memoryReady = availableMemoryBytes >= limits.candidateMemoryBytes + limits.hostReserveBytes;
   const diskReady = availableFilesystemBytes >= limits.minimumFreeBytes;
   return {
