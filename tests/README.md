@@ -110,6 +110,26 @@ after revalidation. The checkpoint fixtures take the production filesystem lease
 against temporary live roots. The host-migration fixtures supply controlled mount
 and Docker observations.
 
+The external-backup SSH acceptance test requires a disposable Linux root with
+OpenSSH client and server, rsync, util-linux, and the reviewed CLI installed at
+`/usr/local/bin/system-bootstrapper`. Give it a private network with only
+loopback, an empty root SSH home, an isolated `/etc`, and no Docker socket. Set
+`SYSTEM_TEST_BACKUP_MOUNT` to an empty, disposable mount visible to native
+`findmnt` with a filesystem UUID. A separately bound empty directory on an
+actual ext4 or XFS filesystem is enough for this check. A container overlay
+that reports no filesystem UUID cannot verify the receiver's mount check.
+Run from the checkout after building the CLI.
+
+```sh
+SYSTEM_TEST_ISOLATED=1 SYSTEM_TEST_BACKUP_MOUNT=/backup-medium \
+  node --test tests/bootstrapper/backup-receiver-ssh.js
+```
+
+The test creates temporary SSH keys, starts its own loopback server, and
+unmounts the disposable destination to verify fail-closed behavior. It
+exercises the installed forced command and real rsync peers. Never run it
+against a configured receiver or mounted backup medium holding real data.
+
 `guided-upgrade.test.cjs` checks the compiled host module, approved direct
 transitions, protected pre-migration backup, separate rollback boundaries,
 post-upgrade backup retry and temporary credential reconciliation. Its release,

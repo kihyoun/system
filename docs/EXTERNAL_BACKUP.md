@@ -4,7 +4,24 @@ A completed coordinated backup contains a configuration ZIP and a named, version
 
 ## Prepare the receiver
 
-Install the verified System Bootstrapper CLI with its supported Node runtime, OpenSSH server, rsync with ACL and extended-attribute support, util-linux and a POSIX filesystem supporting hard links, numeric ownership and durable directory writes. Configure an independent backup disk by filesystem UUID. Mount it and check its identity before creating a dedicated empty directory owned by root with mode `0700`. Use root-owned directories for the mount, its ancestors and the selector. Keep root access to the receiving system restricted to trusted backup operators.
+Install the verified System Bootstrapper CLI with its supported Node runtime.
+For a dedicated receiver, set `SYSTEM_RELEASE_TAG` to a reviewed release that
+includes external backup synchronization, then run the release's
+[Quickstart](QUICKSTART.md) from its reviewed checkout in runtime-only mode.
+
+```sh
+sudo bash infrastructure/quickstart/quickstart.sh --runtime-only "${SYSTEM_RELEASE_TAG:?}"
+sudo /usr/local/bin/system-bootstrapper --version
+```
+
+The receiver uses this absolute launcher path and needs no running
+System Bootstrapper services or local installation binding. Also install
+OpenSSH server, rsync with ACL and extended-attribute support, and util-linux.
+Use a POSIX filesystem with hard links, numeric ownership and durable
+directory writes. Configure an independent disk by filesystem UUID. Mount it
+and check its identity before creating a dedicated empty directory owned by
+root with mode `0700`. Use root-owned directories for the mount, its ancestors
+and the selector. Keep root access restricted to trusted backup operators.
 
 Create `/etc/system-bootstrapper/backup-targets/offsite.json` owned by root with mode `0600`. Supply your actual mount path, directory, filesystem UUID from `findmnt --output TARGET,UUID --target /your/mount`, and a permanent catalog identity from `openssl rand -hex 16`. This example shows the fields.
 
@@ -27,6 +44,12 @@ Configure a dedicated SSH key for the sending host. Pin the receiver's host key 
 ```text
 restrict,command="/usr/local/bin/system-bootstrapper backup-receiver serve offsite" ssh-ed25519 <public-key>
 ```
+
+The `restrict` option disables forwarding and PTY allocation for this key.
+The forced command accepts only the backup preparation, transfer and
+verification requests for the named selector. If using root, ensure the
+receiver's SSH service allows public-key authentication for that account
+without enabling password login. Keep the usual host-level SSH controls.
 
 On the sending host configure the root SSH alias `recovery-host` with the receiver's hostname, port, user, identity file and `IdentitiesOnly yes`. The CLI requires strict host key verification and batch authentication. Use a separate trusted administration channel for receiver configuration.
 
