@@ -1,5 +1,10 @@
 import { cliRepositoryPath } from '../project-ci/cliFileEvidence';
-import { execFile } from 'node:child_process';
+import {
+  ManagedChildFailure,
+  ManagedChildProcess,
+  type LifecycleProcess,
+  type ManagedChildFailureCause,
+} from '../../common/runtime/managedChild';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +15,6 @@ import { Inject, Injectable } from '@nestjs/common';
 export interface GitOptions {
   trim?: boolean;
   encoding?: 'base64';
-  maxBuffer?: number;
   mutating?: boolean;
   env?: NodeJS.ProcessEnv;
   cwd?: string;
@@ -28,32 +32,70 @@ export interface SourceTransferPort {
 }
 export const sourceTransferPort = Symbol('SOURCE_TRANSFER_PORT');
 
-function run(args: string[], options: GitOptions = {}): Promise<string> {
-  const { trim = true, mutating = false, ...execution } = options;
-  return new Promise((resolve, reject) =>
-    execFile(
-      'git',
-      args,
-      { timeout: 240000, maxBuffer: 4000000, ...execution },
-      (error, stdout) => {
-        // Git errors can include authentication material; return a fixed diagnostic.
-        if (error) {
-          reject(
-            Object.assign(
-              Error(
-                'Source transfer failed. Inspect project ownership and remote refs before explicitly resuming.',
-              ),
-              mutating && !['ENOENT', 'EACCES'].includes(String(error.code))
-                ? { uncertain: true, action: 'preview-source-push' }
-                : {},
-            ),
-          );
-        } else {
-          resolve(trim ? stdout.trim() : stdout);
-        }
-      },
-    ),
-  );
+class SourceTransferFailure extends Error {
+  readonly uncertain?: true;
+  readonly action?: 'preview-source-push';
+  readonly reason?: ManagedChildFailureCause;
+  cleanupStatus?: 'process-unconfirmed' | 'staging-cleanup-failed';
+  readonly #failure: unknown;
+
+  constructor(failure: unknown, mutating: boolean) {
+    // Git output and thrown transport errors may contain authentication material.
+    super(
+      'Source transfer failed. Inspect project ownership and remote refs before explicitly resuming.',
+    );
+    this.#failure = failure;
+
+    if (failure instanceof ManagedChildFailure) {
+      this.reason = failure.failureKind;
+    }
+
+    if (mutating && (!(failure instanceof ManagedChildFailure) || failure.spawned)) {
+      this.uncertain = true;
+      this.action = 'preview-source-push';
+    }
+  }
+
+  terminationConfirmed(): boolean {
+    return (
+      this.#failure instanceof ManagedChildFailure &&
+      (!this.#failure.spawned || this.#failure.terminationConfirmed())
+    );
+  }
+}
+
+export function createSourceTransferPort(
+  child: LifecycleProcess,
+  lookup: SourceTransferPort['lookup'],
+): SourceTransferPort {
+  return {
+    lookup,
+    async run(args, options = {}) {
+      const { trim = true, encoding, mutating = false } = options;
+      const chunks: Buffer[] = [];
+      try {
+        const text = await child.run('git', args, {
+          timeout: 240000,
+          maxBuffer: encoding === 'base64' ? 12 * 1024 * 1024 : 4000000,
+          cwd: options.cwd ?? os.tmpdir(),
+          env: options.env ?? gitEnvironment(),
+          ...(encoding === 'base64'
+            ? {
+                output: (chunk, stream) => {
+                  if (stream === 'stdout') {
+                    chunks.push(chunk);
+                  }
+                },
+              }
+            : {}),
+        });
+        const stdout = encoding === 'base64' ? Buffer.concat(chunks).toString('base64') : text;
+        return trim ? stdout.trim() : stdout;
+      } catch (error) {
+        throw new SourceTransferFailure(error, mutating);
+      }
+    },
+  };
 }
 export function publicAddress(address: string) {
   if (net.isIPv4(address)) {
@@ -89,11 +131,33 @@ function gitEnvironment() {
     GIT_LFS_SKIP_SMUDGE: '1',
   };
 }
+
+function tlsRepository(value: string): URL | undefined {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      !/[\u0000-\u0020\u007f]/.test(value)
+      ? url
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function originPreflight(
   origin: string,
   port: SourceTransferPort = nativeSourceTransferPort,
 ) {
-  const url = new URL(origin);
+  const url = tlsRepository(origin);
+
+  if (!url || url.port) {
+    throw Error('Use an anonymous HTTPS source repository on the standard TLS port.');
+  }
+
   const addresses = await port.lookup(url.hostname);
 
   if (!addresses.length || addresses.some((row) => !publicAddress(row.address))) {
@@ -136,15 +200,8 @@ export async function transfer(
   { origin, destination, token, username = 'oauth2', approvedFiles = [] }: SourceTransferInput,
   port: SourceTransferPort = nativeSourceTransferPort,
 ) {
-  const verified = await originPreflight(origin, port);
-  const url = new URL(destination);
-
   if (
-    url.protocol !== 'https:' ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
+    !tlsRepository(destination) ||
     !token ||
     !username ||
     /[:\r\n\0]/.test(username) ||
@@ -155,7 +212,10 @@ export async function transfer(
     );
   }
 
+  const verified = await originPreflight(origin, port);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bootstrapper-preview-source-'));
+  let primary: unknown;
+  let failed = false;
   try {
     const sourceEnv = gitEnvironment();
     await port.run(
@@ -182,9 +242,7 @@ export async function transfer(
         cwd: path.join(directory, 'source.git'),
         env: sourceEnv,
         trim: false,
-        ...(file.path === cliRepositoryPath
-          ? { encoding: 'base64' as const, maxBuffer: 12 * 1024 * 1024 }
-          : {}),
+        ...(file.path === cliRepositoryPath ? { encoding: 'base64' as const } : {}),
       });
 
       if (
@@ -317,15 +375,35 @@ export async function transfer(
     }
 
     return { imported: true };
+  } catch (error) {
+    primary = error;
+    failed = true;
+    throw error;
   } finally {
-    fs.rmSync(directory, { recursive: true, force: true });
+    if (primary instanceof SourceTransferFailure && !primary.terminationConfirmed()) {
+      primary.cleanupStatus = 'process-unconfirmed';
+    } else {
+      try {
+        fs.rmSync(directory, { recursive: true, force: true });
+      } catch {
+        if (primary instanceof SourceTransferFailure) {
+          primary.cleanupStatus = 'staging-cleanup-failed';
+        }
+
+        if (!failed) {
+          throw Error(
+            'Source transfer finished, but temporary checkout cleanup could not be verified.',
+          );
+        }
+      }
+    }
   }
 }
 
-export const nativeSourceTransferPort: SourceTransferPort = {
-  run,
-  lookup: (host) => dns.lookup(host, { all: true }),
-};
+export const nativeSourceTransferPort = createSourceTransferPort(
+  new ManagedChildProcess(),
+  (host) => dns.lookup(host, { all: true }),
+);
 @Injectable()
 export class SourceTransferService {
   constructor(@Inject(sourceTransferPort) private readonly port: SourceTransferPort) {}
