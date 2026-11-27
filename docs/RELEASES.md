@@ -173,24 +173,24 @@ and protected job configuration.
 
 The direct predecessor for 2.1.0 is the published 2.0.1 release. Use the
 verified 2.1.0 CLI with the 2.1.0 checkout while the 2.0.1 controller
-continues to run. This transition replaces the controller and Wizard and
+continues to run. Follow [the staging procedure](../Prepare-Host.md#stage-210-while-201-is-running)
+and use its `A_NODE`, `TARGET_CLI`, and `TARGET_CHECKOUT` in the commands
+below. This transition replaces the controller and Wizard and
 preserves the selected GitLab and Runner images. Installations on 1.2.0
 must complete the published 2.0.1 transition first. An installation on 2.0.0
 has no declared path to 2.1.0. The target must supply its accepted predecessor
 evidence before a plan can proceed.
 
-Use the reviewed target checkout and its prepared host runtime. Choose the next
-supported transition from the installed official release. The guide resolves the
-published release and recovery evidence, plans the declared GitLab prerequisite
-when required, and records the exact inputs in a private directory under
+The guide resolves the published release and recovery evidence, plans any
+declared GitLab prerequisite, and records the exact inputs in a private directory under
 `PERSISTENT_DIR/recovery/guided-upgrades`. Select new ZIP filenames on the
 configured Seed filesystem and reserve a maintenance window.
 
 ```sh
-sudo system-bootstrapper upgrade guided \
-  --checkout "$PWD" --persistence-env /etc/system-bootstrapper/persistence.env \
+"$A_NODE" "$TARGET_CLI" upgrade guided \
+  --checkout "$TARGET_CHECKOUT" --persistence-env /etc/system-bootstrapper/persistence.env \
   --plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/next-release \
-  --target TARGET_VERSION --backup-file /mnt/backup/configuration-before.zip \
+  --target 2.1.0 --backup-file /mnt/backup/configuration-before.zip \
   --post-backup-file /mnt/backup/configuration-after.zip
 ```
 
@@ -203,8 +203,8 @@ paired updater retains its own matching pair and previous images. Leave space
 for the second ZIP and its paired Seed.
 
 ```sh
-sudo system-bootstrapper upgrade guided --operation apply \
-  --checkout "$PWD" --persistence-env /etc/system-bootstrapper/persistence.env \
+"$A_NODE" "$TARGET_CLI" upgrade guided --operation apply \
+  --checkout "$TARGET_CHECKOUT" --persistence-env /etc/system-bootstrapper/persistence.env \
   --plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/next-release \
   --confirm-plan REVIEWED_PLAN_SHA256
 ```
@@ -216,7 +216,7 @@ read visibility for runner managers and the sampled records. The guide keeps
 only issuance and revocation evidence on disk and verifies revocation when
 the read scope ends. [GitLab access-token scopes](https://docs.gitlab.com/security/tokens/access_token_scopes/)
 
-Use the same checkout, persistence selector and plan directory with
+Use the same staged CLI, checkout, persistence selector and plan directory with
 `--operation status` to inspect progress after an interruption. Its GitLab
 recovery details include the retained checkpoint SHA-256 when available. For a credential
 receipt still marked requested or issued, use `--operation recover-credential`
