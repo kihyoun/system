@@ -5,6 +5,6 @@ Requires=system-bootstrapper-firewall.service
 After=system-bootstrapper-firewall.service
 
 [Service]
-Type=simple
+Type=exec
 ExecStart=@NODE@ @CLI@ firewall host-serve --state @STATE@
 NoNewPrivileges=yes

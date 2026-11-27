@@ -11,12 +11,14 @@ import { fileLock } from '../../common/runtime/fileLock';
 
 const marker = '# Managed by System Bootstrapper firewall v1';
 const base = 'system-bootstrapper-firewall';
+const controlService = base + '-control.service';
+const refreshService = base + '-refresh.service';
 const units = [
   base + '.service',
-  base + '-refresh.service',
+  refreshService,
   base + '-refresh.timer',
   base + '-control.socket',
-  base + '-control.service',
+  controlService,
   base + '-fail2ban.service',
 ];
 
@@ -175,6 +177,7 @@ export class FirewallProvisioning {
         '--no-pager',
         '--state=active',
         ...managed,
+        controlService,
       ])
         .split('\n')
         .map((line) => line.trim().split(/\s+/)[0]);
@@ -199,6 +202,7 @@ export class FirewallProvisioning {
         durableDirectory(service.store.directory);
       });
       let unitsAttempted = false;
+      let controlRestartAttempted = false;
       let activationAttempted = false;
       try {
         activationAttempted = true;
@@ -212,6 +216,17 @@ export class FirewallProvisioning {
 
         unitsAttempted = true;
         this.command(['enable', '--now', ...managed]);
+
+        if (changed && initialActive.includes(base + '.service')) {
+          // The active oneshot may still carry its predecessor's result after daemon-reload.
+          this.command(['start', refreshService]);
+        }
+
+        if (changed && initialActive.includes(controlService)) {
+          controlRestartAttempted = true;
+          this.command(['restart', controlService]);
+        }
+
         const running = this.command([
           'list-units',
           '--no-legend',
@@ -223,6 +238,14 @@ export class FirewallProvisioning {
           managed.every((unit) => running.split(/\s+/).includes(unit)),
           'firewall-native-units-not-settled',
         );
+
+        if (controlRestartAttempted) {
+          firewallRequire(
+            this.command(['show', controlService, '--property=ActiveState', '--value']) ===
+              'active',
+            'firewall-native-control-not-settled',
+          );
+        }
 
         if (publish(dependency.filename, dependency.payload)) {
           this.command(['daemon-reload']);
@@ -275,6 +298,10 @@ export class FirewallProvisioning {
               service.layers.restore(initialLayer);
               service.store.write(previous);
             });
+          }
+
+          if (controlRestartAttempted) {
+            this.command(['restart', controlService]);
           }
 
           fs.unlinkSync(recovery);
