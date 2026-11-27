@@ -110,7 +110,21 @@ after revalidation. The checkpoint fixtures take the production filesystem lease
 against temporary live roots. The host-migration fixtures supply controlled mount
 and Docker observations.
 
-The external-backup SSH acceptance test requires a disposable Linux root with
+The bootstrapper CI component also runs the external-backup SSH acceptance
+test in a 768 MiB, two-vCPU QEMU guest without a network device, VM
+acceleration, privileged mounts or host block devices. The guest verifies the
+actual source-bound CLI installation and uses a fresh 64 MiB ext4 image so
+the outer runner's storage can be an overlay. Reproduce the job by building
+the dedicated target from the same prepared test context. For a local run,
+set `CI_PIPELINE_ID=1 CI_JOB_ID=1` when first preparing the fixture CLI
+companion with `project-ci package`. Those IDs identify a test artifact.
+
+```sh
+docker build -f tests/Dockerfile --target isolated-backup-ssh -t system-backup-ssh-tests - < .test-context/context.tar
+docker run --rm --network none --memory 2g --cpus 2 system-backup-ssh-tests bootstrapper
+```
+
+For a direct run outside the guest, the test requires a disposable Linux root with
 OpenSSH client and server, rsync, util-linux, and the reviewed CLI installed at
 `/usr/local/bin/system-bootstrapper`. Give it a private network with only
 loopback, an empty root SSH home, an isolated `/etc`, and no Docker socket. Set

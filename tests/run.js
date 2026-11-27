@@ -20,7 +20,8 @@ async function main() {
   for (const file of ['.docker.env', 'infrastructure/system/.docker.env', 'infrastructure/gitlab/.docker.env', 'config/system/.docker.env', 'config/gitlab/.docker.env', 'system/.docker.env', 'gitlab/.docker.env']) {
     if (fs.existsSync(path.join(root,file))) throw Error('Use a clean checkout without private runtime configuration: ' + file);
   }
-  const selected = manifest.filter(item => component === 'all' || item.component === component);
+  const selected = manifest.filter(item => (component === 'all' || item.component === component) &&
+    (item.profile === undefined || item.profile === process.env.SYSTEM_TEST_PROFILE));
   if (selected.some(item => item.port === 8071)) {
     await new Promise((resolve,reject) => {
       const server = net.createServer();

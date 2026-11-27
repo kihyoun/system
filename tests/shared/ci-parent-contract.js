@@ -27,6 +27,31 @@ test('isolated checks pass only component selection into a socket-free child',as
  assert.ok(calls.find(c=>c.args[0]==='build').options.inputFile.endsWith('/context.tar'));
  assert.equal(calls.filter(c=>c.args[1]==='ls').length,4);
 });
+test('only the current bootstrapper component selects the offline SSH guest target',async t=>{
+ const {root,env}=fixture(t),calls=[];
+ const adapter={async run(binary,args){calls.push(args);return args[0]==='wait'?'0':'';}};
+ const check=new ContainerCheckService(adapter);
+ await check.execute('isolated',root,env,'bootstrapper');
+ assert(!calls.find(args=>args[0]==='build').includes('--target'));
+ const app=path.join(root,'apps/bootstrapper');
+ fs.mkdirSync(app,{recursive:true});
+ fs.writeFileSync(path.join(app,'package.json'),'{}');
+ fs.writeFileSync(path.join(root,'.test-context/manifest.json'),JSON.stringify({
+  revision:env.CI_COMMIT_SHA,sourceLayout:'system-monorepo-v2'
+ }));
+ for(const component of ['bootstrapper','sync']){
+  calls.length=0;
+  await check.execute('isolated',root,env,component);
+  const build=calls.find(args=>args[0]==='build'), create=calls.find(args=>args.includes('create'));
+  if(component==='bootstrapper'){
+   assert.equal(build[build.indexOf('--target')+1],'isolated-backup-ssh');
+   assert.equal(create[create.indexOf('--memory')+1],'2g');
+   assert.equal(create[create.indexOf('--cpus')+1],'2');
+  }else assert(!build.includes('--target'));
+  assert.equal(create[create.indexOf('--network')+1],'none');
+  for(const flag of ['--device','--privileged','--mount','--cap-add'])assert(!create.includes(flag));
+ }
+});
 test('collision refuses build and does not clean existing resources',async t=>{
  const {root,env}=fixture(t),calls=[];
  await assert.rejects(new ContainerCheckService({async run(binary,args){calls.push(args);return 'system-tests-1-2';}})

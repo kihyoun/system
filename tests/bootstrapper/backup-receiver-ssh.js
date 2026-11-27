@@ -124,7 +124,7 @@ async function receiver(t, root) {
 
 function seed(root, index, previous) {
   const operation = index.toString(16).padStart(32, '0');
-  const generation = 'g-' + operation + '-fixture';
+  const generation = 'g-' + operation + '-native';
   const snapshot = path.join(root, generation);
   fs.mkdirSync(snapshot, { mode: 0o700 });
   for (const name of ['srv', 'ssl', 'letsencrypt']) fs.mkdirSync(path.join(snapshot, name));
@@ -149,7 +149,7 @@ function seed(root, index, previous) {
   return { pair, bytes, snapshot };
 }
 
-test('installed receiver restricts the actual SSH key and verifies native delta, retention, and UUID mounts', { timeout: 120000 }, async t => {
+test('installed receiver restricts the actual SSH key and verifies native delta, retention, and UUID mounts', { timeout: 180000 }, async t => {
   const mount = process.env.SYSTEM_TEST_BACKUP_MOUNT;
   const uuid = ownedEnvironment(mount);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'receiver-ssh-'));
@@ -191,9 +191,27 @@ test('installed receiver restricts the actual SSH key and verifies native delta,
       else process.env[name] = value;
     }
   });
-  const service = new BackupTransferService(new ManagedChildProcess());
+  const nativeChild = new ManagedChildProcess();
+  const service = new BackupTransferService({
+    async run(binary, args, options) {
+      let stderr = '';
+      try {
+        return await nativeChild.run(binary, args, {
+          ...options,
+          output(chunk, stream) {
+            if (stream === 'stderr') stderr = (stderr + chunk.toString()).slice(-2048);
+          },
+        });
+      } catch (error) {
+        const code = /^System Bootstrapper: ([a-z][a-z-]{1,60})$/m.exec(stderr)?.[1];
+        const operation = args.includes('prepare') ? 'prepare' : args.includes('verify') ?
+          'verify' : 'transfer';
+        throw Error('native SSH fixture ' + operation + ' failed: ' + (code || error.failureKind));
+      }
+    },
+  });
   const send = entry => service.send(entry.snapshot, entry.pair, entry.bytes,
-    alias + ':offsite', AbortSignal.timeout(15000));
+    alias + ':offsite', AbortSignal.timeout(30000));
   const entries = [];
   let basisTransfer;
   for (let index = 1; index <= 4; index++) {

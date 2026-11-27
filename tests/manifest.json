@@ -1,6 +1,7 @@
 [
   {"component":"gitlab","file":"gitlab/npm-publication.js","timeoutSeconds":150},
   {"component":"bootstrapper","file":"bootstrapper/operations-runtime.js"},
+  {"component":"bootstrapper","file":"bootstrapper/backup-receiver-guest.js","timeoutSeconds":270,"profile":"backup-receiver-ssh"},
   {"component":"sync","file":"sync/nest-application.js","timeoutSeconds":150},
   {"component":"sync","file":"sync/security-api.js","timeoutSeconds":300,"port":8071},
   {"component":"shared","file":"shared/codeql-gate.js","timeoutSeconds":150},

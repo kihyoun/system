@@ -229,6 +229,9 @@ export class ContainerCheckService {
         [
           'build',
           ...labelArgs,
+          ...(kind === 'isolated' && selection === 'bootstrapper' && layout === 'system-monorepo-v2'
+            ? ['--target', 'isolated-backup-ssh']
+            : []),
           '-f',
           browser
             ? 'tests/wizard-browser.Dockerfile'

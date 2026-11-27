@@ -89,6 +89,21 @@ Bootstrapper 검사에서 실행됩니다. 검토된 선택자 변경, 호스트
 잠금을 획득합니다. 호스트 이전 픽스처는 제어된 마운트 및 Docker 관측값을
 제공합니다.
 
+Bootstrapper CI 구성 요소는 외부 백업 SSH 인수 테스트도 실행합니다.
+768 MiB 메모리와 가상 CPU 두 개를 갖춘 QEMU 게스트는 네트워크 장치,
+가상 머신 가속, 권한 있는 마운트 또는 호스트 블록 장치를 사용하지 않습니다.
+게스트에서는 정확한 소스에 연결되어 실제로 설치된 CLI를 검증합니다.
+새 64 MiB ext4 이미지를 사용하므로 바깥 러너의 저장소는 오버레이여도 됩니다.
+같은 준비된 테스트 컨텍스트에서 전용 대상을 빌드하면 CI 작업을 재현할 수 있습니다.
+로컬 실행 시 CLI 테스트 패키지를 처음 준비할 때
+`CI_PIPELINE_ID=1 CI_JOB_ID=1`을 설정한 후 `project-ci package`를 실행합니다.
+이 ID는 테스트 아티팩트를 식별합니다.
+
+```sh
+docker build -f tests/Dockerfile --target isolated-backup-ssh -t system-backup-ssh-tests - < .test-context/context.tar
+docker run --rm --network none --memory 2g --cpus 2 system-backup-ssh-tests bootstrapper
+```
+
 외부 백업 SSH 인수 테스트에는 root 권한을 쓸 수 있는 일회용 Linux 환경, OpenSSH 클라이언트와 서버, rsync, util-linux 및 `/usr/local/bin/system-bootstrapper`에 설치한 검토된 CLI가 필요합니다. 루프백만 있는 사설 네트워크, 빈 root SSH 홈과 격리된 `/etc`를 사용하고 Docker 소켓을 연결하지 마세요. `SYSTEM_TEST_BACKUP_MOUNT`에는 기본 `findmnt`에서 파일시스템 UUID를 확인할 수 있는 비어 있는 일회용 마운트 경로를 지정하세요. UUID를 확인할 수 있는 ext4 또는 XFS 파일시스템의 빈 디렉터리를 별도로 바인드 마운트해도 됩니다. 파일시스템 UUID가 표시되지 않는 컨테이너 오버레이는 수신기의 마운트 검사를 검증할 수 없습니다. CLI를 빌드한 후 체크아웃에서 실행하세요.
 
 ```sh

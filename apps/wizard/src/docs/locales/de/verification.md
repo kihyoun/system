@@ -95,6 +95,22 @@ und das Ablaufen nach erneuter Prüfung ab. Die Prüfpunkt-Fixtures erwerben die
 in Produktion verwendete Dateisystemsperre auf temporären Live-Wurzeln.
 Die Host-Migrationsfixtures liefern kontrollierte Mount- und Docker-Beobachtungen.
 
+Die Bootstrapper-Komponente in CI führt den Abnahmetest für externe
+Sicherungen per SSH auch in einem QEMU-Gast mit 768 MiB RAM und zwei vCPUs
+aus. Der Gast hat kein Netzwerkgerät und verwendet weder VM-Beschleunigung
+noch privilegierte Mounts oder Blockgeräte des Hosts. Er prüft die tatsächlich
+installierte, an den Quellstand gebundene CLI und verwendet ein neues
+64-MiB-ext4-Abbild. Der äußere Runner kann daher ein Overlay-Dateisystem
+verwenden. Bauen Sie das eigene Ziel aus demselben vorbereiteten Testkontext, um
+den Job zu reproduzieren. Setzen Sie für einen lokalen Lauf beim ersten
+Erstellen des CLI-Begleitpakets `CI_PIPELINE_ID=1 CI_JOB_ID=1` für
+`project-ci package`. Diese IDs kennzeichnen ein Testartefakt.
+
+```sh
+docker build -f tests/Dockerfile --target isolated-backup-ssh -t system-backup-ssh-tests - < .test-context/context.tar
+docker run --rm --network none --memory 2g --cpus 2 system-backup-ssh-tests bootstrapper
+```
+
 Der SSH-Abnahmetest für externe Sicherungen benötigt ein entbehrliches Linux-System mit Root-Rechten, OpenSSH-Client und -Server, rsync, util-linux und der geprüften CLI unter `/usr/local/bin/system-bootstrapper`. Verwenden Sie ein eigenes Netzwerk mit ausschließlich Loopback, ein leeres SSH-Heimatverzeichnis für root, ein isoliertes `/etc` und keinen Docker-Socket. Setzen Sie `SYSTEM_TEST_BACKUP_MOUNT` auf einen leeren, nur für diesen Test bestimmten Mount, dessen Dateisystem-UUID das native `findmnt` anzeigt. Ein separat eingebundenes leeres Verzeichnis auf einem identifizierbaren ext4- oder XFS-Dateisystem genügt. Ein Container-Overlay ohne gemeldete Dateisystem-UUID kann die Mount-Prüfung des Empfängers nicht belegen. Führen Sie den Test nach dem Bau der CLI aus dem Checkout aus.
 
 ```sh
