@@ -393,6 +393,7 @@ export class HostInstallService {
     this.run(process.execPath, [cliPath(), 'persistence', '--checkout', checkout], {
       ...this.environment,
       ...selected,
+      ...(stat ? { PERSISTENCE_ENV_FILE: persistence } : {}),
       PERSISTENCE_CHECK_ONLY: '1',
     });
     const root = selected.PERSISTENT_DIR;

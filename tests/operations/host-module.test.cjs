@@ -507,3 +507,18 @@ test('restore JSON progress and native diagnostics have separate channels', () =
  ]);
  assert(records.every(row=>Number.isInteger(row.elapsedMs)&&row.elapsedMs>=0));
 });
+
+test('backup export uses the selected private Seed medium instead of inherited selectors', t => {
+ const {backupHostSelection}=require('../../apps/bootstrapper/dist/cli/backup');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'backup-selector-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const state=path.join(root,'configuration'), selector=path.join(root,'persistence.env');
+ fs.mkdirSync(state);
+ fs.writeFileSync(selector,"SEED_DIR='/selected/seed'\nSEED_MOUNT='/selected'\nSEED_UUID='selected-uuid'\n",{mode:0o600});
+ const host={rootUser:()=>true,environment:{SEED_DIR:'/wrong/seed',SEED_MOUNT:'/wrong'},
+   storage(filename,checkout){assert.equal(filename,selector);assert.equal(checkout,root);
+     return {root,selected:{PERSISTENT_DIR:root}};}};
+ assert.deepEqual(backupHostSelection(host,root,selector),{
+   state,selected:{PERSISTENT_DIR:root,SEED_DIR:'/selected/seed',SEED_MOUNT:'/selected',SEED_UUID:'selected-uuid'},
+ });
+});

@@ -16,6 +16,7 @@ import {
   readBackupStatus,
   type BackupStatus,
 } from '../modules/storage/backupRecord';
+import { readAssignments } from '../modules/storage/configuration';
 import { validate as validateStorage } from '../modules/storage/validation';
 
 export function parseBackupArguments(args: readonly string[]) {
@@ -76,7 +77,12 @@ export function backupHostSelection(
     fs.realpathSync(state) === state && fs.lstatSync(state).isDirectory(),
     'unsafe-backup-directory',
   );
-  return { state, selected };
+  const seed = readAssignments(
+    persistenceEnv,
+    ['SEED_DIR', 'SEED_MOUNT', 'SEED_UUID'],
+    host.environment,
+  );
+  return { state, selected: { ...selected, ...seed } };
 }
 
 function print(

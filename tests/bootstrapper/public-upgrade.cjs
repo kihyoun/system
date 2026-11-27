@@ -339,6 +339,7 @@ test('native matching backup verifies real ZIP bytes, completed Seed and exact l
   for (const mode of [
     'valid',
     'not-completed',
+    'not-protected',
     'manifest',
     'configuration',
     'association',
@@ -390,11 +391,16 @@ test('native matching backup verifies real ZIP bytes, completed Seed and exact l
       id: operation,
       state: mode === 'not-completed' ? 'failed' : 'ready',
       helperCompletedAt: 'completed',
+      ...(mode==='not-protected'?{retention:'managed'}:{}),
       configuration: { status: 'ready', sha256: mode === 'hash' ? 'wrong' : bytesSha(zip) },
       seed: seedIdentity,
     };
     const service = new PublicUpgradeBackupService({}, {});
-    service.request = async () => status;
+    service.request = async (_config, route, request) => {
+      assert.equal(route,'/command/backup');
+      assert.deepEqual(request,{protectSeed:true});
+      return status;
+    };
     if (mode === 'manifest')
       fs.writeFileSync(path.join(seed, 'snapshots', generation, 'manifest.json'), 'changed');
     if (mode === 'configuration') fs.appendFileSync(f.config._main, 'CHANGED=1\n');
