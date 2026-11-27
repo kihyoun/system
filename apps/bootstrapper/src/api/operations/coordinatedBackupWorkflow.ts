@@ -5,6 +5,7 @@ import type { LifecycleProcess } from '../../common/runtime/managedChild';
 import { configDirectory } from '../../modules/configuration/statePaths';
 import {
   operationDirectory,
+  backupInterrupted,
   latestBackupId,
   readBackupStatus,
   writeStatus,
@@ -48,14 +49,22 @@ export function startBackupWorkflow(
       const status = readBackupStatus(state, id);
 
       if (status.state === 'working' || (status.state === 'ready' && !status.helperCompletedAt)) {
-        writeStatus(root, {
-          ...status,
-          state: 'interrupted',
-          phase: 'needs-inspection',
-          completedAt: new Date().toISOString(),
-          error: status.error ?? 'backup-helper-completion-unconfirmed',
-          configuration: { status: 'unavailable' },
-        });
+        writeStatus(root, backupInterrupted(status, 'backup-helper-completion-unconfirmed'));
+      } else if (
+        status.state === 'ready' &&
+        (status.retentionPhase === 'pending' || status.retentionPhase === 'pruning')
+      ) {
+        writeStatus(
+          root,
+          backupInterrupted(
+            {
+              ...status,
+              retentionPhase: 'incomplete',
+              retentionError: 'seed-retention-incomplete',
+            },
+            'seed-retention-incomplete',
+          ),
+        );
       }
     } catch {
       // A removed or corrupt checkpoint remains unavailable to status readers.
@@ -82,23 +91,51 @@ export function startBackupWorkflow(
 }
 
 export function backupWorkflowStatus(id: string): BackupStatus {
-  const status = readBackupStatus(configDirectory(), id);
+  const state = configDirectory();
+  const status = readBackupStatus(state, id);
+  const retaining = status.retentionPhase === 'pending' || status.retentionPhase === 'pruning';
+  const unsettled =
+    status.state === 'working' || (status.state === 'ready' && !status.helperCompletedAt);
 
-  if (status.state === 'ready' && !status.helperCompletedAt) {
-    return {
-      ...status,
-      state: active.has(id) ? 'working' : 'interrupted',
-      phase: active.has(id) ? 'releasing-leases' : 'needs-inspection',
-      elapsedMs: Math.max(0, Date.now() - Date.parse(status.startedAt)),
-      configuration: { status: 'unavailable' },
-    };
+  if (active.has(id)) {
+    if (retaining && status.state === 'ready' && status.helperCompletedAt) {
+      return {
+        ...status,
+        state: 'working',
+        phase: 'retaining-seed',
+        elapsedMs: Math.max(0, Date.now() - Date.parse(status.startedAt)),
+      };
+    }
+
+    if (status.state === 'ready' && !status.helperCompletedAt) {
+      return {
+        ...status,
+        state: 'working',
+        phase: 'releasing-leases',
+        elapsedMs: Math.max(0, Date.now() - Date.parse(status.startedAt)),
+        configuration: { status: 'unavailable' },
+      };
+    }
+  } else if (unsettled || (retaining && status.state === 'ready')) {
+    if (unsettled && status.state === 'ready') {
+      return backupInterrupted(
+        { ...status, pairVerifiedAt: undefined },
+        'backup-helper-completion-unconfirmed',
+      );
+    }
+
+    return verifyBackupAvailability(
+      state,
+      backupInterrupted(
+        status,
+        retaining && status.helperCompletedAt
+          ? 'seed-retention-incomplete'
+          : 'backup-helper-completion-unconfirmed',
+      ),
+    );
   }
 
-  if (status.state === 'working' && !active.has(id)) {
-    return { ...status, state: 'interrupted', phase: 'needs-inspection' };
-  }
-
-  return verifyBackupAvailability(configDirectory(), status);
+  return verifyBackupAvailability(state, status);
 }
 
 export function backupWorkflowLatest(): BackupStatus | null {

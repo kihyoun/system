@@ -6,6 +6,7 @@ import { uncertainFailure } from '../../common/runtime/operationError';
 import { StorageError, preserveStorageFailure, requireValue } from './types';
 import {
   directory,
+  backupInterrupted,
   operationDirectory,
   readBackupStatus,
   readRecordFile,
@@ -14,7 +15,7 @@ import {
   type CompletedSeed,
   type BackupStatus,
 } from './backupRecord';
-import { eligiblePairedSeeds, verifyBackupZip, type PairedSeedEligibility } from './backupPair';
+import { verifyBackupZip } from './backupPair';
 
 export { directory, writeStatus } from './backupRecord';
 export type { CompletedSeed, BackupStatus } from './backupRecord';
@@ -35,7 +36,6 @@ export interface BackupWorkflowOptions {
   harvest(token: string): void;
   exporter(input: string, output: string): void;
   normalizePreview: PreviewNormalizer;
-  afterPaired?(seed: CompletedSeed, eligible: PairedSeedEligibility): void;
   now?: () => string;
 }
 export function capture(state: string, normalizePreview: PreviewNormalizer) {
@@ -121,7 +121,6 @@ export function runWorkflow({
   harvest,
   exporter,
   normalizePreview,
-  afterPaired,
   seedTarget = seed,
   now = () => new Date().toISOString(),
 }: BackupWorkflowOptions): BackupStatus {
@@ -143,10 +142,12 @@ export function runWorkflow({
     seed: null,
     configuration: { status: 'pending' },
     retention: initial?.retention === 'managed' ? 'managed' : 'protected',
+    retentionPhase: initial?.retentionPhase,
   };
   const update = (changes: Partial<BackupStatus>) => {
-    result = { ...result, ...changes };
-    writeStatus(root, result);
+    const updated = { ...result, ...changes };
+    writeStatus(root, updated);
+    result = updated;
   };
   const lock = path.join(certbot, '.system-bootstrapper-certificate-lock');
   let held = false,
@@ -225,11 +226,13 @@ export function runWorkflow({
     const bytes = readRecordFile(output, 50 * 1024 ** 2);
     update({ phase: 'verifying-pair' });
     verifyBackupZip(bytes, id, snapshot, files);
+    const verifiedAt = now();
     update({
       state: 'ready',
       pairAvailability: 'available',
+      pairVerifiedAt: verifiedAt,
       phase: 'awaiting-download',
-      completedAt: now(),
+      completedAt: verifiedAt,
       configuration: {
         status: 'ready',
         filename: 'bootstrapper.zip',
@@ -283,12 +286,16 @@ export function runWorkflow({
           cause: error,
         });
         try {
-          update({
-            state: result.seed ? 'partial' : 'failed',
-            phase: 'needs-inspection',
-            error: result.error || cleanup.code,
-            configuration: { status: 'unavailable' },
-          });
+          update(
+            result.pairVerifiedAt
+              ? backupInterrupted(result, cleanup.code)
+              : {
+                  state: result.seed ? 'partial' : 'failed',
+                  phase: 'needs-inspection',
+                  error: result.error || cleanup.code,
+                  configuration: { status: 'unavailable' },
+                },
+          );
         } catch (statusError) {
           failure = preserveStorageFailure(failure, statusError);
         }
@@ -301,15 +308,6 @@ export function runWorkflow({
     throw failure;
   }
 
-  if (result.seed && afterPaired) {
-    try {
-      afterPaired(result.seed, eligiblePairedSeeds(state, result.seed, seed));
-    } catch {
-      // The verified replacement and its ZIP remain recoverable when retention cannot finish.
-      update({ retentionError: 'seed-retention-incomplete' });
-    }
-  }
-
   return result;
 }
 export function helperCompleted(state: string, id: string, helperName: string) {
@@ -318,13 +316,7 @@ export function helperCompleted(state: string, id: string, helperName: string) {
   const released = helperLeaseReleased(state, helperName);
 
   if (!released && status.state === 'ready') {
-    writeStatus(root, {
-      ...status,
-      state: 'interrupted',
-      phase: 'needs-inspection',
-      error: 'storage-lease-release-unconfirmed',
-      configuration: { status: 'unavailable' },
-    });
+    writeStatus(root, backupInterrupted(status, 'storage-lease-release-unconfirmed'));
   }
 
   if (!released || status.state !== 'ready') {

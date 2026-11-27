@@ -15,6 +15,8 @@ const de: Record<string, string> = {
   'awaiting-download': 'Konfigurations-ZIP zum Download verfügbar',
   'needs-inspection': 'Operator-Prüfung erforderlich',
   'verification-failed': 'ZIP-Prüfung fehlgeschlagen',
+  'retaining-seed': 'Aufbewahrung älterer Seeds anwenden',
+  archiveSaved: 'Die ZIP ist gespeichert. Der Betriebszustand muss geprüft werden.',
   expired:
     'Der Seed ist abgelaufen. Die Konfigurations-ZIP kann weiterhin separat heruntergeladen werden.',
   archivedSaved: 'Die Konfigurations-ZIP ist gespeichert. Der zugehörige Seed ist abgelaufen.',
@@ -60,6 +62,8 @@ const en: Record<string, string> = {
   'awaiting-download': 'Configuration ZIP available to download',
   'needs-inspection': 'Operator inspection required',
   'verification-failed': 'ZIP verification failed',
+  'retaining-seed': 'Applying Seed retention',
+  archiveSaved: 'The ZIP is saved. The operation still needs inspection.',
   expired: 'The Seed has expired. You can still download the configuration ZIP separately.',
   archivedSaved: 'The configuration ZIP is saved. Its matching Seed has expired.',
   retentionIncomplete:
@@ -104,6 +108,8 @@ const ko: Record<string, string> = {
   'awaiting-download': '설정 ZIP 다운로드 가능',
   'needs-inspection': '관리자 확인 필요',
   'verification-failed': 'ZIP 검증에 실패했습니다',
+  'retaining-seed': '이전 Seed 보존 정책 적용 중',
+  archiveSaved: 'ZIP을 저장했습니다. 작업 상태는 여전히 확인이 필요합니다.',
   expired: 'Seed가 만료되었습니다. 설정 ZIP은 별도로 다운로드할 수 있습니다.',
   archivedSaved: '설정 ZIP을 저장했습니다. 해당 Seed는 만료되었습니다.',
   retentionIncomplete:

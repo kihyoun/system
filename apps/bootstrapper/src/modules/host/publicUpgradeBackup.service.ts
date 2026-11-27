@@ -78,7 +78,7 @@ export class PublicUpgradeBackupService {
       'bounded-backup-timeout-required',
     );
     assertOperationActive(signal);
-    let status = await this.request(config, '/command/backup', {});
+    let status = await this.request(config, '/command/backup', { protectSeed: true });
     const operation = status.id;
     ensure(
       typeof operation === 'string' && /^[a-f0-9]{32}$/.test(operation),
@@ -101,6 +101,8 @@ export class PublicUpgradeBackupService {
     ensure(
       status.state === 'ready' &&
         status.helperCompletedAt &&
+        status.pairAvailability !== 'expired' &&
+        status.retention !== 'managed' &&
         configuration.status === 'ready' &&
         seed.status === 'completed',
       'matching-backup-not-complete-inspect-backup-operation',

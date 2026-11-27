@@ -25,6 +25,8 @@ export interface BackupStatus {
   error?: string;
   retention?: 'managed' | 'protected';
   pairAvailability?: 'available' | 'expired';
+  pairVerifiedAt?: string;
+  retentionPhase?: 'pending' | 'pruning' | 'finished' | 'incomplete';
   retentionError?: 'seed-retention-incomplete';
   elapsedMs?: number;
 }
@@ -190,6 +192,7 @@ export function decodeBackupStatus(value: unknown, id?: string): BackupStatus {
       download: config.download === 'not-confirmed' ? config.download : undefined,
     },
     completedAt,
+    pairVerifiedAt: validDate(status.pairVerifiedAt) ? status.pairVerifiedAt : undefined,
     helperCompletedAt: settled,
     error: code(status.error) ? status.error : undefined,
     retention:
@@ -199,6 +202,13 @@ export function decodeBackupStatus(value: unknown, id?: string): BackupStatus {
     pairAvailability:
       status.pairAvailability === 'available' || status.pairAvailability === 'expired'
         ? status.pairAvailability
+        : undefined,
+    retentionPhase:
+      status.retentionPhase === 'pending' ||
+      status.retentionPhase === 'pruning' ||
+      status.retentionPhase === 'finished' ||
+      status.retentionPhase === 'incomplete'
+        ? status.retentionPhase
         : undefined,
     retentionError:
       status.retentionError === 'seed-retention-incomplete' ? status.retentionError : undefined,
@@ -242,4 +252,15 @@ export function latestBackupId(state: string): string | undefined {
     }
   }
   return latest?.id;
+}
+
+export function backupInterrupted(status: BackupStatus, error: string): BackupStatus {
+  return {
+    ...status,
+    state: 'interrupted',
+    phase: 'needs-inspection',
+    completedAt: status.completedAt ?? new Date().toISOString(),
+    error: status.error ?? error,
+    configuration: status.pairVerifiedAt ? status.configuration : { status: 'unavailable' },
+  };
 }

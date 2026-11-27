@@ -148,10 +148,18 @@ function verifyArchive(
   return files;
 }
 
+function artifactsReady(status: BackupStatus): boolean {
+  return (
+    (status.state === 'ready' && validDate(status.helperCompletedAt)) ||
+    (status.state === 'interrupted' &&
+      status.phase === 'needs-inspection' &&
+      validDate(status.pairVerifiedAt))
+  );
+}
+
 function readConfiguration(state: string, id: string, status: BackupStatus) {
   requireValue(
-    status.state === 'ready' &&
-      validDate(status.helperCompletedAt) &&
+    artifactsReady(status) &&
       status.configuration.status === 'ready' &&
       status.configuration.filename === archiveName &&
       validDigest(status.configuration.sha256) &&
@@ -181,7 +189,7 @@ export function readBackupConfiguration(state: string, id: string) {
 }
 
 export function verifyBackupAvailability(state: string, status: BackupStatus): BackupStatus {
-  if (status.state !== 'ready' || !status.helperCompletedAt) {
+  if (!artifactsReady(status)) {
     return status;
   }
 
@@ -218,7 +226,9 @@ export function readBackupPair(
   const latest = readBackupStatus(state, id);
   requireValue(
     latest.pairAvailability !== 'expired' &&
-      latest.state === 'ready' &&
+      artifactsReady(latest) &&
+      latest.state === status.state &&
+      latest.pairVerifiedAt === status.pairVerifiedAt &&
       latest.helperCompletedAt === status.helperCompletedAt &&
       latest.configuration.sha256 === digest &&
       isDeepStrictEqual(latest.seed, status.seed),
@@ -346,6 +356,8 @@ export function eligiblePairedSeeds(
       }
 
       if (
+        status.state !== 'ready' ||
+        !validDate(status.helperCompletedAt) ||
         status.retention !== 'managed' ||
         !['available', 'expired'].includes(status.pairAvailability ?? '') ||
         !validDate(status.completedAt) ||
@@ -361,7 +373,9 @@ export function eligiblePairedSeeds(
           const latest = readBackupStatus(state, id);
           const current = readConfiguration(state, id, latest);
           requireValue(
-            latest.retention === 'managed' &&
+            latest.state === 'ready' &&
+              validDate(latest.helperCompletedAt) &&
+              latest.retention === 'managed' &&
               current.sha256 === digest &&
               isDeepStrictEqual(current.seed, seed),
             'paired-backup-changed',

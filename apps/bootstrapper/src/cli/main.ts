@@ -106,6 +106,7 @@ export async function resolveHostArguments(
     storage = ['harvest', 'restore'].includes(command);
   const lifecycle = ['start', 'stop', 'persistence'].includes(command);
   const advanced = [
+    'backup',
     'controller-update',
     'upgrade',
     'recovery',
@@ -185,6 +186,9 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
       'System Bootstrapper\n\nUsage: system-bootstrapper <command>\n\n' +
         '  install             Install an accepted image pair on a fresh host\n' +
         '  cli-install         Register this verified CLI and an optional installed checkout\n' +
+        '  backup              Start a coordinated Seed and configuration backup [--wait] [--json]\n' +
+        '  backup status [ID]  Show the progress or outcome of a coordinated backup [--json]\n' +
+        '  backup export ID    Export the verified ZIP and pair descriptor with --output /absolute/file.zip [--json]\n' +
         '  harvest             Save persistent data to the configured Seed destination\n' +
         '  restore             Restore the configured completed Seed into fresh storage\n' +
         '  cleanup             Inventory or remove verified disposable CI resources\n' +
@@ -237,6 +241,12 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
   }
 
   args = await resolveHostArguments(args);
+
+  if (args[0] === 'backup') {
+    const { backupMain } = await import('./backup.js');
+    await backupMain(args.slice(1));
+    return;
+  }
 
   if (['controller-update', 'upgrade', 'recovery', 'promote', 'gitlab-upgrade'].includes(args[0])) {
     const checkout = args.indexOf('--checkout');

@@ -72,13 +72,15 @@ test('renewal lease conflicts fail before Harvest without removing another owner
   assert.throws(()=>backup.runWorkflow({...options,harvest:()=>assert.fail(),exporter:()=>assert.fail()}),/certificate-operation-busy/);
   assert.ok(fs.existsSync(path.join(options.certbot,'.system-bootstrapper-certificate-lock')));
 }));
-test('TLS cleanup failure cannot leave a ready pair claim',()=>fixture(options=>{
+test('TLS cleanup uncertainty preserves verified bytes without claiming operation settlement',()=>fixture(options=>{
   assert.throws(()=>backup.runWorkflow({...options,harvest:()=>options.publish('new'),exporter:(input,output)=>{
     exportFixture(input,output);
     fs.writeFileSync(path.join(options.certbot,'.system-bootstrapper-certificate-lock/other-owner'),'must not remove');
   }}),/certificate-lease-cleanup-failed/);
   const result=JSON.parse(fs.readFileSync(path.join(backup.directory(options.state,options.id),'status.json')));
-  assert.equal(result.state,'partial');assert.equal(result.configuration.status,'unavailable');
+  assert.equal(result.state,'interrupted');assert.equal(result.configuration.status,'ready');
+  assert.equal(result.error,'certificate-lease-cleanup-failed');
+  assert.ok(result.pairVerifiedAt);
 }));
 test('a failed Harvest retains its original outcome if TLS lease cleanup also fails',()=>fixture(options=>{
   const primary=Error('seed-copy-failed');

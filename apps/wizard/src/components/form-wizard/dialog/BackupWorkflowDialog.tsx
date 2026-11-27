@@ -155,7 +155,15 @@ export default function BackupWorkflowDialog({ sync, onClose }: Props) {
             }
           >
             {text(
-              expired ? (saved ? 'archivedSaved' : 'expired') : saved ? 'complete' : result.state,
+              expired
+                ? saved
+                  ? 'archivedSaved'
+                  : 'expired'
+                : saved
+                  ? result.state === 'ready'
+                    ? 'complete'
+                    : 'archiveSaved'
+                  : result.state,
             )}
             {result.phase && <p>{text(result.phase)}</p>}
             {result.elapsedMs !== undefined && (
@@ -205,7 +213,7 @@ export default function BackupWorkflowDialog({ sync, onClose }: Props) {
             {text('refresh')}
           </Button>
         )}
-        {result?.state === 'ready' && result.configuration.status === 'ready' && (
+        {!working && result?.configuration.status === 'ready' && (
           <Button disabled={disabled} onClick={download}>
             {text('download')}
           </Button>
