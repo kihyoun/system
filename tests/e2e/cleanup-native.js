@@ -2,11 +2,11 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const {randomBytes}=require('node:crypto');
 const {execFileSync}=require('node:child_process');
 
 const nodeImage='node:24.22.0-alpine3.24@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f';
 const imageId=/^sha256:[a-f0-9]{64}$/;
+const imageIdentity='{{.Id}}|{{if .Descriptor}}{{.Descriptor.Digest}}{{end}}';
 const marker='org.system-bootstrapper.cleanup-fixture';
 const ownership='com.system-bootstrapper.test-run';
 const failureCodes=Object.fromEntries(['daemon','lease','build','protected','cli','inventory','sweep','capacity','retire']
@@ -16,35 +16,27 @@ function references(){
   return {node:nodeImage,buildkit:require('../../dist/modules/project-ci/deliveryPolicy').buildkitImage};
 }
 
+function pinnedReference(reference){
+  const [,repository,,digest]=/^([^:@]+)(:[^@]+)?@(sha256:[a-f0-9]{64})$/.exec(reference)||[];
+  assert(repository,'cleanup-native-image-pin-invalid');
+  return {repository,digest};
+}
+
 function prepare(output,execute=(args,options)=>execFileSync('docker',args,options)){
-  const descriptor='{{if .Descriptor}}{{.Descriptor.Digest}}{{end}}';
-  const inspect=(reference,format)=>execute(['image','inspect','--format',format,reference],
-    {encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:20000}).trim();
   const images={};
   for(const [role,reference] of Object.entries(references())){
-    const [,repository,,digest]=/^([^:@]+)(:[^@]+)?@(sha256:[a-f0-9]{64})$/.exec(reference)||[];
-    assert(repository,'cleanup-native-image-pin-invalid');
-    execute(['image','pull',reference],{stdio:'inherit',timeout:180000});
-    const id=inspect(reference,'{{.Id}}');
-    assert(imageId.test(id)&&inspect(reference,descriptor)===digest,'cleanup-native-oci-image-handoff-required');
-    // Containerd saves named tags with their OCI descriptor. The temporary
-    // tag must retain the original repository so offline repo@digest resolves.
-    const tag=repository+':system-cleanup-handoff-'+randomBytes(12).toString('hex');
+    const {digest}=pinnedReference(reference);
+    execute(['image','pull',reference],{stdio:['ignore',2,2],timeout:180000});
+    const identity=execute(['image','inspect','--format',imageIdentity,reference],
+      {encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:20000}).trim();
+    const [id]=identity.split('|');
+    assert(imageId.test(id)&&identity===`${id}|${digest}`,'cleanup-native-oci-image-handoff-required');
     const archive=path.resolve(output,'cleanup-'+role+'.tar');
-    try {
-      execute(['image','tag',reference,tag],{stdio:'ignore',timeout:20000});
-      assert.equal(inspect(tag,descriptor),digest,'cleanup-native-image-descriptor-changed');
-      execute(['image','save','--output',archive,tag],{stdio:'inherit',timeout:180000});
-      fs.chmodSync(archive,0o600);
-      images[role]={id,archive};
-    } finally {
-      const listed=execute(['image','ls','--no-trunc','--filter','reference='+tag,'--format','{{.ID}}'],
-        {encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:20000}).trim();
-      if(listed){
-        assert.equal(inspect(tag,'{{.Id}}'),id,'cleanup-native-image-tag-changed');
-        execute(['image','rm','--no-prune',tag],{stdio:'ignore',timeout:20000});
-      }
-    }
+    // Export the descriptor directly. A temporary tag on the shared outer
+    // daemon can conflict with another build referencing the same public pin.
+    execute(['image','save','--output',archive,reference],{stdio:['ignore',2,2],timeout:180000});
+    fs.chmodSync(archive,0o600);
+    images[role]={id,archive};
   }
   return images;
 }
@@ -84,9 +76,20 @@ async function run(candidate){
   validate(spec.cleanupImages);
   for(const [role,reference] of Object.entries(references())){
     const image=spec.cleanupImages[role];
+    const {repository,digest}=pinnedReference(reference);
+    const tag=repository+':system-cleanup-handoff-'+id;
+    const tagged=()=>candidate.inner(['image','ls','--all','--filter','reference='+tag,'--format','{{.Repository}}:{{.Tag}}']);
+    const inspect=target=>candidate.inner(['image','inspect','--format',imageIdentity,target]);
+    const expected=`${image.id}|${digest}`;
+    assert.equal(await tagged(),'','cleanup-native-private-image-tag-conflict');
     await candidate.inner(['load'],{inputFile:image.archive,timeout:180000,boundedTransport:true});
-    assert.equal(await candidate.inner(['image','inspect','--format','{{.Id}}',reference]),image.id,
-      'cleanup-native-exact-image-unavailable');
+    assert.equal(await inspect(digest),expected,'cleanup-native-exact-image-unavailable');
+    assert.equal(await tagged(),'','cleanup-native-private-image-tag-conflict');
+    // Image load preserves the OCI digest but may omit repository aliases.
+    // Bind that verified descriptor only in the owned private daemon.
+    await candidate.inner(['image','tag',digest,tag]);
+    assert.equal(await tagged(),tag,'cleanup-native-private-image-tag-conflict');
+    assert.equal(await inspect(reference),expected,'cleanup-native-exact-image-unavailable');
   }
   const daemonId=await candidate.inner(['info','--format','{{.ID}}']);
   assert(/^[a-zA-Z0-9:.-]{12,128}$/.test(daemonId),'cleanup-native-daemon-identity-unavailable');

@@ -159,7 +159,7 @@ async function prepare(){
 }
 function preparationFailure(error){
   const known=new Set(['one-explicit-previous-public-upgrade-fixture-required','public-upgrade-repository-invalid',
-    'cleanup-native-oci-image-handoff-required','cleanup-native-image-descriptor-changed','cleanup-native-image-tag-changed',
+    'cleanup-native-oci-image-handoff-required',
     'public-upgrade-download-redirect','public-upgrade-download-redirect-limit','previous-public-release-unavailable',
     'previous-public-metadata-too-large','previous-public-release-identity-invalid','previous-public-image-reference-invalid',
     'previous-public-manifest-verification-failed','previous-public-manifest-identity-mismatch','previous-public-image-identity-mismatch',

@@ -198,11 +198,13 @@ SYSTEM_DISPOSABLE_CANDIDATE=I_ACCEPT_PRIVILEGED_DISPOSABLE_EXECUTION \
 ```
 
 This mode creates and removes its own journaled daemon and internal network. It
-verifies the pinned references inside that daemon before running the fixture and
-loads only the Controller and the two fixture images. The fixture receives only
-the private socket. Legacy Docker archives that cannot preserve the pinned OCI
-descriptors fail the test handoff. Results appear in the same JSON and JUnit
-receipts as other candidate tests.
+loads only the Controller and the two fixture images. Preparation exports the
+fixture archives directly by digest. The private daemon verifies the
+loaded descriptors and image IDs, binds each repository to its verified digest,
+and checks the exact pinned references before running the fixture. The fixture
+receives only the private socket. Legacy Docker archives that cannot preserve the
+pinned OCI descriptors fail the test handoff. Results appear in the same JSON and
+JUnit receipts as other candidate tests.
 
 ## Evidence and cleanup
 

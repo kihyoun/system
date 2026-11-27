@@ -7,6 +7,7 @@ const REASONS = new Set([
   'cleanup-native-private-owner-required',
   'cleanup-native-private-network-required',
   'cleanup-native-exact-image-unavailable',
+  'cleanup-native-private-image-tag-conflict',
   'cleanup-native-daemon-identity-unavailable',
   'cleanup-native-evidence-invalid',
   ...['initialize', 'restore-original', 'plan', 'apply', 'status', 'recover',

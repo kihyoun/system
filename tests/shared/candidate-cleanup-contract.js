@@ -35,26 +35,23 @@ try {
   console.log('PASS candidate cleanup order, failure dependencies, malformed receipts and symlink refusal');
 }finally {fs.rmSync(directory,{recursive:true,force:true});}
 
-test('native cleanup handoff saves exact OCI descriptors and removes only its temporary tag',t=>{
+test('native cleanup preparation exports exact descriptors directly from the source daemon',t=>{
   const native=require('../e2e/cleanup-native');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'cleanup-handoff-contract-'));
   t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
-  const id='sha256:'+'f'.repeat(64),calls=[],tags=new Map();
+  const id='sha256:'+'f'.repeat(64),calls=[];
   const execute=(args)=>{
     const [,operation]=args;calls.push(args);
     if(operation==='pull')return '';
-    if(operation==='tag'){tags.set(args[3],args[2]);return '';}
-    if(operation==='ls')return tags.has(args[4].slice('reference='.length))?id:'';
-    if(operation==='inspect')return args[3]==='{{.Id}}'?id:(tags.get(args[4])||args[4]).split('@')[1];
+    if(operation==='inspect')return id+'|'+args[4].split('@')[1];
     if(operation==='save'){fs.writeFileSync(args[3],'fixture');return '';}
-    assert.equal(operation,'rm');assert.equal(args[2],'--no-prune');assert(tags.delete(args[3]));return '';
+    assert.fail('unexpected source-daemon operation '+operation);
   };
   native.validate(native.prepare(directory,execute));
-  assert.equal(tags.size,0);
-  assert.equal(calls.filter(args=>args[1]==='save').length,2);
+  assert.deepEqual(calls.map(args=>args[1]),['pull','inspect','save','pull','inspect','save']);
+  assert.deepEqual(calls.filter(args=>args[1]==='save').map(args=>args.at(-1)),Object.values(native.references()));
   assert.throws(()=>native.prepare(directory,args=>args[1]==='inspect'&&args[3].includes('.Descriptor')?'':execute(args)),
     /cleanup-native-oci-image-handoff-required/);
-  assert.equal(tags.size,0);
 });
 
 test('native cleanup verifies the exact owned daemon and socket before loading or running fixtures',async t=>{
@@ -71,14 +68,31 @@ test('native cleanup verifies the exact owned daemon and socket before loading o
     '--host=unix:///var/run/docker.sock','--label='+native.marker+'='+id]},State:{Running:true},
     HostConfig:{Privileged:true},NetworkSettings:{Networks:{[name]:{NetworkID:network}}},
     Mounts:[{Type:'volume',Name:name,Destination:'/var/lib/docker'}]};
-  let internal=false;
+  const references=Object.values(native.references()),aliases=new Set();
+  let internal=false,conflict,wrongDescriptor=false;
   const candidate={id,name,daemon,cleanupOnly:true,resources:[{kind:'container',id:daemon,name},{kind:'volume',id:name,name},{kind:'network',id:network,name}],
     spec:{daemonImage,images:{candidate:{id:image}},cleanupImages:{node:{id:image,archive},buildkit:{id:image,archive}}},
     call:async args=>JSON.stringify([args[0]==='container'?inspect:{Id:network,Labels:{[label]:id},Internal:internal}]),
     inner:async(args,options)=>{
       calls.push(args);
       if(args[0]==='load'){assert.equal(options.inputFile,archive);return '';}
-      if(args[0]==='image'){assert(Object.values(native.references()).includes(args.at(-1)));return image;}
+      if(args[0]==='image'){
+        if(args[1]==='ls'){
+          const alias=args.find(value=>value.startsWith('reference=')).slice('reference='.length);
+          if(conflict==='existing')return alias;
+          return aliases.has(alias)?alias+(conflict==='duplicate'?'\n'+alias:''):'';
+        }
+        if(args[1]==='tag'){
+          const [,,digest,alias]=args;
+          assert(references.some(reference=>reference.endsWith('@'+digest)&&alias===reference.split(':')[0]+':system-cleanup-handoff-'+id));
+          aliases.add(alias);return '';
+        }
+        assert.equal(args[1],'inspect');
+        const target=args.at(-1),reference=references.find(reference=>reference===target||reference.endsWith('@'+target));
+        assert(reference);
+        const digest=reference.split('@')[1];
+        return image+'|'+(wrongDescriptor?'sha256:'+'0'.repeat(64):digest);
+      }
       if(args[0]==='info')return daemon;
       assert.equal(args[0],'run');assert(args.includes('--pull')&&args.includes('never')&&args.includes('none'));
       assert.equal(args.at(-1),daemon);assert.equal(args.at(-2),id);
@@ -91,8 +105,19 @@ test('native cleanup verifies the exact owned daemon and socket before loading o
   await assert.rejects(()=>native.run(candidate),/cleanup-native-private-owner-required/);
   assert.equal(calls.length,0);
   inspect.Mounts.pop();
+  conflict='existing';
+  await assert.rejects(()=>native.run(candidate),/cleanup-native-private-image-tag-conflict/);
+  assert.deepEqual(calls.map(args=>args[1]),['ls']);
+  calls.length=0;conflict=undefined;wrongDescriptor=true;
+  await assert.rejects(()=>native.run(candidate),/cleanup-native-exact-image-unavailable/);
+  assert(!calls.some(args=>args[1]==='tag'));
+  calls.length=0;wrongDescriptor=false;conflict='duplicate';
+  await assert.rejects(()=>native.run(candidate),/cleanup-native-private-image-tag-conflict/);
+  assert(!calls.some(args=>args[0]==='run'));
+  calls.length=0;aliases.clear();conflict=undefined;
   await native.run(candidate);
-  assert.deepEqual(calls.map(args=>args[0]),['load','image','load','image','info','run']);
+  const handoff=['image:ls','load','image:inspect','image:ls','image:tag','image:ls','image:inspect'];
+  assert.deepEqual(calls.map(args=>args[0]==='image'?args.slice(0,2).join(':'):args[0]),[...handoff,...handoff,'info','run']);
   assert.deepEqual(candidate.evidence.cleanupNative,evidence);
   assert.equal(native.sanitize({...evidence,repeatedSweeps:2}),undefined);
 });
