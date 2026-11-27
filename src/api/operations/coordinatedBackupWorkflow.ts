@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import type { LifecycleProcess } from '../../common/runtime/managedChild';
 import { configDirectory } from '../../modules/configuration/statePaths';
 import * as native from '../../modules/storage/coordinatedBackup';
 import { checkoutRoot, cliArguments } from '../../common/runtime/installationPaths';
@@ -26,7 +26,7 @@ function operationDirectory(id: string): string {
 }
 
 /** Call only after authentication and ordinary operation-busy guards. */
-export function startBackupWorkflow(onFinished: () => void = () => undefined): any {
+export function startBackupWorkflow(child: LifecycleProcess, onFinished: () => void): any {
   if (active.size || fs.existsSync(path.join(configDirectory(), '.storage-operation-lock'))) {
     throw Error('storage-operation-busy');
   }
@@ -44,35 +44,40 @@ export function startBackupWorkflow(onFinished: () => void = () => undefined): a
     configuration: { status: 'pending' },
   });
   active.add(id);
-  execFile(
-    process.execPath,
-    cliArguments('storage', ['launch', 'harvest']),
-    {
+  const finish = () => {
+    active.delete(id);
+    try {
+      const status = backupWorkflowStatus(id);
+
+      if (['working', 'interrupted'].includes(status.state)) {
+        native.writeStatus(root, {
+          ...status,
+          state: 'interrupted',
+          phase: 'needs-inspection',
+          error: 'backup-helper-completion-unconfirmed',
+          configuration: { status: 'unavailable' },
+        });
+      }
+    } catch {
+      // A removed or corrupt checkpoint remains unavailable to status readers.
+    } finally {
+      onFinished();
+    }
+  };
+
+  try {
+    // The native storage operation owns the copy and its leases across HTTP disconnects.
+    const result = child.run(process.execPath, cliArguments('storage', ['launch', 'harvest']), {
       cwd: checkoutRoot(),
       env: { ...process.env, SYSTEM_COORDINATED_BACKUP: id },
-      maxBuffer: 1024 * 1024,
-      timeout: 3600000,
-    },
-    () => {
-      active.delete(id);
-      onFinished();
-      try {
-        const status = backupWorkflowStatus(id);
+      timeout: null,
+    });
+    void result.then(finish, finish);
+  } catch (error) {
+    finish();
+    throw error;
+  }
 
-        if (['working', 'interrupted'].includes(status.state)) {
-          native.writeStatus(root, {
-            ...status,
-            state: 'interrupted',
-            phase: 'needs-inspection',
-            error: 'backup-helper-completion-unconfirmed',
-            configuration: { status: 'unavailable' },
-          });
-        }
-      } catch {
-        // A removed/corrupt private checkpoint must not crash the control API.
-      }
-    },
-  );
   return backupWorkflowStatus(id);
 }
 

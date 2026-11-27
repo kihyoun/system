@@ -5,13 +5,12 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const crypto=require('node:crypto');
-const child=require('node:child_process');
 const workflow=require('../../dist/api/operations/coordinatedBackupWorkflow');
 const native=require('../../dist/modules/storage/coordinatedBackup');
-function fixture(run) {
+async function fixture(run) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'sync-backup-'));
   const previous=process.env.SYSTEM_CONFIG_DIR;process.env.SYSTEM_CONFIG_DIR=root;
-  try {run(root);} finally {if(previous===undefined)delete process.env.SYSTEM_CONFIG_DIR;else process.env.SYSTEM_CONFIG_DIR=previous;fs.rmSync(root,{recursive:true,force:true});}
+  try {await run(root);} finally {if(previous===undefined)delete process.env.SYSTEM_CONFIG_DIR;else process.env.SYSTEM_CONFIG_DIR=previous;fs.rmSync(root,{recursive:true,force:true});}
 }
 test('ready exports cannot download until native helper cleanup is witnessed; ZIP tamper is rejected',()=>fixture(root=>{
   const id='a'.repeat(32),operation=native.directory(root,id);fs.mkdirSync(operation,{recursive:true});
@@ -26,19 +25,36 @@ test('ready exports cannot download until native helper cleanup is witnessed; ZI
   assert.throws(()=>workflow.backupWorkflowDownload(id),/configuration-backup-checksum-mismatch/);
   assert.throws(()=>workflow.backupWorkflowStatus('../outside'),/invalid-backup-operation/);
 }));
-test('one active operation excludes another start; lost completion remains interrupted without false success',()=>fixture(root=>{
-  const original=child.execFile;let finish,done=0;
-  child.execFile=(command,args,options,callback)=>{assert.equal(command,process.execPath);assert(args[0].endsWith('/dist/cli/main.js'));assert.deepEqual(args.slice(1),['storage','launch','harvest']);assert.match(options.env.SYSTEM_COORDINATED_BACKUP,/^[a-f0-9]{32}$/);finish=callback;};
-  try {
-    const status=workflow.startBackupWorkflow(()=>done++);
-    assert.equal(status.state,'working');assert.equal(status.phase,'preflight');
-    assert.throws(()=>workflow.startBackupWorkflow(),/storage-operation-busy/);
-    finish(Error('private stderr must not leak'));
-    assert.equal(done,1);
-    const result=workflow.backupWorkflowStatus(status.id);
-    assert.equal(result.state,'interrupted');assert.equal(result.configuration.status,'unavailable');
-    assert.ok(!JSON.stringify(result).includes('private stderr'));
-  } finally {child.execFile=original;}
-  fs.mkdirSync(path.join(root,'.storage-operation-lock'));
-  assert.throws(()=>workflow.startBackupWorkflow(),/storage-operation-busy/);
+test('one active operation excludes another start; lost completion remains interrupted without false success', () => fixture(async root => {
+  const launched = Promise.withResolvers();
+  const completed = Promise.withResolvers();
+  let calls = 0;
+  const child = {
+    run(command, args, options) {
+      calls++;
+      assert.equal(command, process.execPath);
+      assert(args[0].endsWith('/dist/cli/main.js'));
+      assert.deepEqual(args.slice(1), ['storage', 'launch', 'harvest']);
+      assert.match(options.env.SYSTEM_COORDINATED_BACKUP, /^[a-f0-9]{32}$/);
+      assert.equal(options.timeout, null);
+      return launched.promise;
+    }
+  };
+  const start = () => workflow.startBackupWorkflow(child, completed.resolve);
+  const status = start();
+  assert.equal(status.state, 'working');
+  assert.equal(status.phase, 'preflight');
+  assert.throws(start, /storage-operation-busy/);
+  assert.equal(workflow.backupWorkflowStatus(status.id).state, 'working');
+  assert.equal(calls, 1);
+
+  launched.reject(Error('private stderr must not leak'));
+  await completed.promise;
+  const result = workflow.backupWorkflowStatus(status.id);
+  assert.equal(result.state, 'interrupted');
+  assert.equal(result.configuration.status, 'unavailable');
+  assert.ok(!JSON.stringify(result).includes('private stderr'));
+
+  fs.mkdirSync(path.join(root, '.storage-operation-lock'));
+  assert.throws(start, /storage-operation-busy/);
 }));

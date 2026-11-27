@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
-import { execFile, execFileSync } from 'node:child_process';
+import { Inject, Injectable } from '@nestjs/common';
+import { execFileSync } from 'node:child_process';
+import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
 import { checkoutRoot, cliArguments } from '../../common/runtime/installationPaths';
 import { RuntimeService } from '../runtime/runtime.service';
 import {
@@ -12,7 +13,10 @@ import { operationFailed, SyncHttpError } from '../http/syncHttpError';
 
 @Injectable()
 export class OperationsService {
-  constructor(private readonly runtime: RuntimeService) {}
+  constructor(
+    private readonly runtime: RuntimeService,
+    @Inject(ManagedChildProcess) private readonly child: LifecycleProcess,
+  ) {}
 
   status() {
     return this.runtime.snapshot();
@@ -42,7 +46,7 @@ export class OperationsService {
     this.ensureIdle();
     this.runtime.status.harvestInProgress = true;
     try {
-      return startBackupWorkflow(() => {
+      return startBackupWorkflow(this.child, () => {
         this.runtime.status.harvestInProgress = false;
       });
     } catch {
@@ -122,65 +126,45 @@ export class OperationsService {
     }
   }
 
-  harvest() {
+  async harvest() {
     this.runtime.status.harvestInProgress = true;
-    return new Promise((resolve, reject) => {
-      // Keep authenticated status and Fetch responsive while the helper copies.
-      execFile(
+    try {
+      const output = await this.child.run(
         process.execPath,
         cliArguments('storage', ['launch', 'harvest']),
-        { cwd: checkoutRoot(), maxBuffer: 1024 * 1024 },
-        (error, out) => {
-          this.runtime.status.harvestInProgress = false;
-
-          if (error) {
-            reject(
-              new SyncHttpError(500, {
-                message:
-                  'Harvest failed. Previous completed Seed remains available; check service restart and operation locks.',
-              }),
-            );
-            return;
-          }
-
-          resolve({
-            message: 'Harvesting complete.',
-            status: this.runtime.status,
-            output: out.toString(),
-          });
+        {
+          cwd: checkoutRoot(),
+          env: process.env,
+          timeout: null,
         },
       );
-    });
+      return { message: 'Harvesting complete.', status: this.runtime.status, output };
+    } catch {
+      throw new SyncHttpError(500, {
+        message:
+          'Harvest failed. Previous completed Seed remains available; check service restart and operation locks.',
+      });
+    } finally {
+      this.runtime.status.harvestInProgress = false;
+    }
   }
 
-  registerRunners() {
+  async registerRunners() {
     this.runtime.status.runnerSetupInProgress = true;
-    return new Promise((resolve, reject) => {
-      execFile(
+    try {
+      const output = await this.child.run(
         process.execPath,
         cliArguments('lifecycle', ['runner-start', checkoutRoot()]),
-        { cwd: checkoutRoot(), timeout: 900000 },
-        (error, out) => {
-          this.runtime.status.runnerSetupInProgress = false;
-
-          if (error) {
-            reject(
-              new SyncHttpError(500, {
-                message:
-                  'Runner setup failed. Check GitLab readiness, version and runner configuration.',
-              }),
-            );
-            return;
-          }
-
-          resolve({
-            message: 'Runner registration completed.',
-            status: this.runtime.status,
-            output: out.toString(),
-          });
-        },
+        { cwd: checkoutRoot(), env: process.env, timeout: 900000 },
       );
-    });
+      return { message: 'Runner registration completed.', status: this.runtime.status, output };
+    } catch {
+      throw new SyncHttpError(500, {
+        message: 'Runner setup failed. Check GitLab readiness, version and runner configuration.',
+      });
+    } finally {
+      this.runtime.status.runnerSetupInProgress = false;
+    }
   }
 
   unregisterRunners() {
