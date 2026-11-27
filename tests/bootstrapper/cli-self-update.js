@@ -8,6 +8,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { ManagedChildProcess } = require('../../apps/bootstrapper/dist/common/runtime/managedChild');
 const { CliInstallationService, runtimePackage } = require('../../apps/bootstrapper/dist/modules/host-bootstrap/cliInstallation.service');
+const { selectedCliArtifact } = require('../../apps/bootstrapper/dist/modules/project-ci/cliArtifact');
 const { CliPublicRelease } = require('../../apps/bootstrapper/dist/modules/host-bootstrap/cliPublicRelease');
 const { CliSelfUpdateService } = require('../../apps/bootstrapper/dist/modules/host-bootstrap/cliSelfUpdate.service');
 const { PublicReleaseAssetsService } = require('../../apps/bootstrapper/dist/modules/host/publicReleaseAssets.service');
@@ -20,29 +21,45 @@ const file = (name, bytes, mode = 0o600) => {
 };
 const publisher = 'kihyoun/system';
 
-function packaged(directory, version, digit, realArchive) {
+function packaged(directory, version, digit) {
   const staging = path.join(directory, 'fixture-' + version);
   fs.mkdirSync(staging, { mode: 0o755 });
-  if (realArchive) execFileSync('tar', ['-xzf', realArchive, '-C', staging]);
   const root = path.join(staging, 'package');
   const src = {
     format: 'system-cli-source-v1', version, sourceRevision: digit.repeat(40),
     sourceTree: 'f'.repeat(40), pipelineId: 12, packageJobId: 13,
   };
-  const packageFile = path.join(root, 'package.json');
-  const pkg = realArchive ? JSON.parse(fs.readFileSync(packageFile, 'utf8')) : {
-    name: '@systembootstrapper/cli', bin: { 'system-bootstrapper': 'dist/cli/main.js' },
-  };
-  file(packageFile, JSON.stringify({ ...pkg, version }), 0o644);
+  file(path.join(root, 'package.json'), JSON.stringify({
+    name: '@systembootstrapper/cli', version, bin: { 'system-bootstrapper': 'dist/cli/main.js' },
+  }), 0o644);
   file(path.join(root, 'assets/source.json'), JSON.stringify(src), 0o644);
-  if (!realArchive) {
-    file(path.join(root, 'dist/cli/main.js'), '#!/usr/bin/env node\n' +
-      'const args=process.argv.slice(2); if(args[0]==="--version")console.log(' + JSON.stringify(version) + ');' +
-      'else if(args.join(" ")==="self-update --help")console.log("Usage: self-update install");else process.exitCode=2;\n', 0o755);
-  }
+  file(path.join(root, 'dist/cli/main.js'), '#!/usr/bin/env node\n' +
+    'const args=process.argv.slice(2); if(args[0]==="--version")console.log(' + JSON.stringify(version) + ');' +
+    'else if(args.join(" ")==="self-update --help")console.log("Usage: self-update install");else process.exitCode=2;\n', 0o755);
   const archive = path.join(staging, 'package.tgz');
   execFileSync('tar', ['-czf', archive, '-C', staging, 'package']);
-  const bytes = fs.readFileSync(archive);
+  return { archive, ...releaseFixture(src, fs.readFileSync(archive)) };
+}
+
+function preparedRelease() {
+  const { bytes, version, sourceRevision, sourceTree } = selectedCliArtifact();
+  const source = JSON.parse(execFileSync(
+    'tar', ['-xzOf', '-', 'package/assets/source.json'],
+    { input: bytes, encoding: 'utf8', timeout: 15000, maxBuffer: 16384 },
+  ));
+  assert.equal(version, require('../../apps/bootstrapper/package.json').version);
+  assert.equal(source.sourceRevision, sourceRevision);
+  assert.equal(source.sourceTree, sourceTree);
+  for (const key of ['pipelineId', 'packageJobId']) {
+    assert(Number.isSafeInteger(source[key]) && source[key] > 0,
+      'Prepare the CLI companion with positive CI_PIPELINE_ID and CI_JOB_ID fixture values');
+  }
+  return releaseFixture(source, bytes);
+}
+
+// The publisher is simulated. The prepared target package is served byte for byte.
+function releaseFixture(src, bytes) {
+  const { version } = src;
   const receipt = { ...src, name: '@systembootstrapper/cli', filename: 'systembootstrapper-cli-' + version + '.tgz',
     sha256: digest(bytes), integrity: 'sha512-' + digest(bytes, 'sha512', 'base64') };
   const id = digit => 'sha256:' + digit.repeat(64);
@@ -56,14 +73,14 @@ function packaged(directory, version, digit, realArchive) {
       reference: 'docker.io/example/' + role + '@' + id('1'), imageId: id('2'), configDigest: id('3'),
     }])), quickstart: { cli: receipt },
   };
-  return { archive, bytes, metadata, tag, receipt };
+  return { bytes, metadata, tag, receipt };
 }
 
-function fixture(t, targetArchive) {
+function fixture(t, targetRelease) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-self-update-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const previous = packaged(root, '2.0.1', 'a');
-  const target = packaged(root, '2.1.0', 'c', targetArchive);
+  const target = targetRelease || packaged(root, '2.1.0', 'c');
   const legacyRuntime = path.join(root, 'legacy');
   const workspace = path.join(legacyRuntime, 'cli/node_modules/@systembootstrapper');
   fs.mkdirSync(workspace, { recursive: true, mode: 0o755 });
@@ -130,16 +147,21 @@ function fixture(t, targetArchive) {
 }
 
 test('the exact public CLI is installed offline, selected by one symlink and rolled back repeatedly without changing generation A', rootOnly, async t => {
-  const f = fixture(t, process.env.SYSTEM_TEST_REAL_CLI_TARBALL);
+  const f = fixture(t, preparedRelease());
+  const version = f.target.receipt.version;
   assert.deepEqual(await f.update.execute('status'), { activeVersion: '2.0.1', previousVersion: null, pending: null });
   assert(!fs.existsSync(f.paths.releases));
   const previousMask = process.umask(0o002);
   try {
-    assert.deepEqual(await f.update.execute('install', f.target.tag), { activeVersion: '2.1.0', previousVersion: '2.0.1', pending: null });
+    assert.deepEqual(await f.update.execute('install', f.target.tag), { activeVersion: version, previousVersion: '2.0.1', pending: null });
   } finally {
     process.umask(previousMask);
   }
-  assert.equal(execFileSync(f.paths.command, ['--version'], { encoding: 'utf8' }).trim(), '2.1.0');
+  assert.equal(execFileSync(f.paths.command, ['--version'], { encoding: 'utf8' }).trim(), version);
+  assert.match(execFileSync(f.paths.command, ['--help'], { encoding: 'utf8' }),
+    /self-update\s+|CLI setup:/);
+  const retained = path.join(f.paths.releases, f.target.tag, 'accepted-cli.tgz');
+  assert(fs.readFileSync(retained).equals(f.target.bytes), 'Activation retains the exact source-bound companion');
   assert.equal(fs.readFileSync(f.paths.binding, 'utf8'), f.bindingBytes);
   assert(fs.existsSync(f.previousEntry));
   const selected = new CliInstallationService(f.host, { ...f.paths, packageRoot: runtimePackage(path.join(f.paths.releases, f.target.tag)) });

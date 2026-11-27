@@ -173,13 +173,42 @@ test('candidate image uses the same lifecycle and invokes typed runtime validati
 
 test('v2 Wizard browser job builds the standalone app from its verified archive in the same job',async t=>{
  const {root,env}=fixture(t,true),calls=[];
+ env.CI_JOB_STARTED_AT='2026-11-27T12:00:00Z';
+ const metadata={version:'2.1.0',revision:env.CI_COMMIT_SHA,createdAt:'2026-11-27T12:00:00.000Z',buildId:env.CI_JOB_ID};
+ const labels={
+  'org.opencontainers.image.version':metadata.version,
+  'org.opencontainers.image.revision':metadata.revision,
+  'org.opencontainers.image.created':metadata.createdAt,
+  'org.system-bootstrapper.build-id':metadata.buildId,
+ };
+ const image='sha256:'+'c'.repeat(64);
  fs.mkdirSync(path.join(root,'apps/bootstrapper'),{recursive:true});
  fs.writeFileSync(path.join(root,'apps/bootstrapper/package.json'),'{}');
  fs.writeFileSync(path.join(root,'.wizard-browser-context/manifest.json'),JSON.stringify({revision:env.CI_COMMIT_SHA,sourceLayout:'system-monorepo-v2'}));
  const adapter={async run(binary,args,options){
    calls.push({binary,args,options});
+   if(binary==='git'){
+    assert.deepEqual(args,['show',env.CI_COMMIT_SHA+':VERSION']);
+    assert.equal(options.cwd,root);
+    return metadata.version+'\n';
+   }
+   if(binary==='tar'){
+    const staged=path.join(args.at(-1),'apps/wizard');
+    fs.mkdirSync(staged,{recursive:true});
+    fs.writeFileSync(path.join(staged,'Dockerfile'),'FROM scratch\n');
+   }
+   if(args[0]==='build'&&args.at(-1).endsWith('/source/apps/wizard')){
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(args.at(-1),'.wizard-build-input.json'))),metadata);
+    assert.equal(fs.readFileSync(path.join(args.at(-1),'Dockerfile'),'utf8'),'FROM scratch\n');
+   }
    if(args[0]==='wait') return '0';
-   if(args[0]==='image'&&args[1]==='inspect') return 'sha256:'+'c'.repeat(64);
+   if(args[0]==='image'&&args[1]==='inspect'){
+    return args[3]==='{{json .Config.Labels}}'?JSON.stringify(labels):image;
+   }
+   if(args[0]==='run'){
+    assert.deepEqual(args.slice(-3),['cat',image,'/usr/share/nginx/html/wizard-build.json']);
+    return JSON.stringify(metadata);
+   }
    if(args[0]==='cp') fs.writeFileSync(path.join(root,'test-results/wizard-browser/junit.xml'),'<testsuite/>');
    return '';
  }};
@@ -191,5 +220,7 @@ test('v2 Wizard browser job builds the standalone app from its verified archive 
  assert(standalone.args.at(-1).endsWith('/source/apps/wizard'));
  assert.equal(standalone.args[standalone.args.indexOf('-f')+1],standalone.args.at(-1)+'/Dockerfile');
  assert(calls.find(call=>call.binary==='tar').args[1].endsWith('/.wizard-browser-context/context.tar'));
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'test-results/wizard-browser/standalone-image.json'))).sourceLayout,'system-monorepo-v2');
+ assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,'test-results/wizard-browser/standalone-image.json'))),
+  {revision:env.CI_COMMIT_SHA,sourceLayout:'system-monorepo-v2',imageId:image,metadata});
+ for(const [key,value] of Object.entries(labels))assert(standalone.args.includes(key+'='+value));
 });
