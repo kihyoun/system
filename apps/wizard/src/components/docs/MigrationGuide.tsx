@@ -201,7 +201,8 @@ export function migrationCommand(edge: UpgradeTransition, operation: string) {
     const args = [
       'sudo system-bootstrapper upgrade guided',
       '--checkout "$PWD" --persistence-env /etc/system-bootstrapper/persistence.env',
-      '--plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/to-' + edge.to,
+      '--plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/to-' +
+        edge.to.replaceAll('.', '-'),
     ];
     if (operation === 'preflight') {
       args.push(

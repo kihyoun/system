@@ -113,6 +113,7 @@ describe('Offline migration guide', () => {
     expect(examples[4]).toHaveTextContent('--target 2.0.1');
     expect(examples[8]).toHaveTextContent('system-bootstrapper upgrade guided');
     expect(examples[8]).toHaveTextContent('--target 2.1.0');
+    expect(examples[8]).toHaveTextContent('/guided-upgrades/to-2-1-0');
     expect(examples[8]).not.toHaveTextContent('--token-file');
     expect(examples[11]).toHaveTextContent('--operation recover-paired');
     const prerequisite = screen.getByRole('checkbox', { name: '1.1.3 → 1.2.0: Prerequisites' });
