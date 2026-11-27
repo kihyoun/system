@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
+import { retentionReason } from './resourcePolicy';
 import { cleanupAuthority } from './authority';
 import {
   buildCacheAuthorityLabel,
@@ -240,10 +241,15 @@ export class BuildCleanupBackend implements CleanupBackend {
     const attachments = await volumeUsers(docker, volume.name);
     let usage: { estimatedBytes?: number; protectedReason?: string } = {};
 
+    const ownFinalization = context.phase === 'post' && context.jobId === volume.job;
+    const retained = ownFinalization ? undefined : retentionReason(volume.createdAt, context);
+
     if (ids.length && !exact) {
       usage = { protectedReason: 'BuildKit container and state ownership differ' };
     } else if (attachments.some((id) => id !== container?.id)) {
       usage = { protectedReason: 'BuildKit state is mounted by another container' };
+    } else if (retained) {
+      usage = { protectedReason: retained };
     } else if (container) {
       usage = await cacheUsage(docker, container, estimate);
     }

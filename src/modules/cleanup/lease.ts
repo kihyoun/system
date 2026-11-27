@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { LifecycleProcess } from '../../common/runtime/managedChild';
+import { ManagedChildFailure, type LifecycleProcess } from '../../common/runtime/managedChild';
 import { processIdentity } from '../../common/runtime/processGroup';
 import { cleanupAuthority } from './authority';
 import type { CleanupContext, CleanupJobState } from './types';
@@ -48,8 +48,7 @@ export class CleanupLease {
 
     if (job && jobUrl && !/[\r\n\0]/.test(jobUrl) && ids.size === 1) {
       const [candidate] = ids;
-      const listed = await this.process.run(
-        'docker',
+      const listed = await this.readExecutor(
         [
           'container',
           'ls',
@@ -78,18 +77,48 @@ export class CleanupLease {
     return '';
   }
 
+  private async readExecutor(
+    args: string[],
+    options: Parameters<LifecycleProcess['run']>[2],
+  ): Promise<string> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.process.run('docker', args, options);
+      } catch (error) {
+        options.signal?.throwIfAborted();
+
+        if (!(error instanceof ManagedChildFailure)) {
+          throw error;
+        }
+
+        if (attempt || error.failureKind !== 'timeout') {
+          throw Error('cleanup-executor-inspection-' + error.failureKind, { cause: error });
+        }
+      }
+    }
+  }
+
   async acquire(context: CleanupContext): Promise<() => Promise<void>> {
     const authority = cleanupAuthority(context.env);
     const name = 'system-cleanup-lock-' + authority.slice(0, 24) + '-' + context.projectId;
     const nonce = randomBytes(16).toString('hex');
     const owner = processOwner();
-    const command = (args: string[], independent = false) =>
-      this.process.run('docker', args, {
-        cwd: context.root,
-        env: context.env,
-        timeout: 15000,
-        signal: independent ? undefined : context.signal,
-      });
+    const command = async (args: string[], independent = false) => {
+      try {
+        return await this.process.run('docker', args, {
+          cwd: context.root,
+          env: context.env,
+          timeout: 15000,
+          signal: independent ? undefined : context.signal,
+        });
+      } catch (error) {
+        if (error instanceof ManagedChildFailure) {
+          throw Error('cleanup-lock-' + args[1] + '-' + error.failureKind, { cause: error });
+        }
+
+        throw error;
+      }
+    };
     const job = context.jobId || '';
     const executor = await this.currentExecutor(context);
     const labels = {
@@ -180,7 +209,9 @@ export class CleanupLease {
         throw failure || Error('cleanup-lock-release-unconfirmed');
       }
     };
-    const until = performance.now() + 180000;
+    let until = performance.now() + 180000;
+    let observedOwner: string | undefined;
+    let emptyAfterCreate = false;
     while (performance.now() < until) {
       context.signal?.throwIfAborted();
       let id = await lookup();
@@ -217,6 +248,13 @@ export class CleanupLease {
         }
 
         if (!id) {
+          // A contender can release the name between a rejected create and readback.
+          // Reuse the same name and nonce; even a delayed create cannot create a second lock.
+          if (!emptyAfterCreate) {
+            emptyAfterCreate = true;
+            continue;
+          }
+
           throw failure || Error('cleanup-lock-acquisition-unconfirmed');
         }
       }
@@ -236,17 +274,21 @@ export class CleanupLease {
         return () => remove(id);
       }
 
+      emptyAfterCreate = false;
+
+      if (id !== observedOwner) {
+        // A verified transfer is progress. Bound only a single unchanged holder.
+        observedOwner = id;
+        until = performance.now() + 180000;
+      }
+
       const sameNamespace = held.boot === owner.boot && held.namespace === owner.namespace;
       const previous = sameNamespace ? processIdentity(Number(held.pid)) : undefined;
       let ownerGone = sameNamespace
         ? !previous || previous.start !== held.start || ['Z', 'X'].includes(previous.state)
         : false;
 
-      if (
-        !sameNamespace &&
-        held.executor &&
-        (await this.jobState(context, held.job)) === 'terminal'
-      ) {
+      if (!sameNamespace && held.executor) {
         const listed = await command([
           'container',
           'ls',
@@ -257,7 +299,8 @@ export class CleanupLease {
           '--format',
           '{{.ID}}',
         ]);
-        ownerGone = !listed.trim();
+        // Query GitLab only after the exact executor disappears.
+        ownerGone = !listed.trim() && (await this.jobState(context, held.job)) === 'terminal';
       }
 
       if (ownerGone) {

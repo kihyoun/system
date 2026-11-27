@@ -1,4 +1,4 @@
-import type { LifecycleProcess } from '../../common/runtime/managedChild';
+import { ManagedChildFailure, type LifecycleProcess } from '../../common/runtime/managedChild';
 import {
   candidateName,
   containerId,
@@ -122,6 +122,15 @@ export interface DockerSnapshot {
 }
 
 type DockerKind = 'container' | 'image' | 'volume' | 'network';
+
+class DockerInventoryChanged extends Error {}
+
+const listIdentifiers: Record<DockerKind, string[]> = {
+  container: ['container', 'ls', '--all', '--quiet', '--no-trunc'],
+  image: ['image', 'ls', '--all', '--quiet', '--no-trunc'],
+  network: ['network', 'ls', '--quiet', '--no-trunc'],
+  volume: ['volume', 'ls', '--quiet'],
+};
 
 const fields: Record<DockerKind, Record<string, string>> = {
   container: {
@@ -319,14 +328,28 @@ function network(row: JsonObject): DockerNetwork {
 export class DockerInspection {
   constructor(private readonly process: LifecycleProcess) {}
 
-  run(args: readonly string[], context: CleanupContext, timeout = 30_000): Promise<string> {
-    return this.process.run('docker', args, {
-      cwd: context.root,
-      env: context.env,
-      signal: context.signal,
-      timeout,
-      maxBuffer: 8 * 1024 * 1024,
-    });
+  async run(args: readonly string[], context: CleanupContext, timeout = 30_000): Promise<string> {
+    try {
+      return await this.process.run('docker', args, {
+        cwd: context.root,
+        env: context.env,
+        signal: context.signal,
+        timeout,
+        maxBuffer: 8 * 1024 * 1024,
+      });
+    } catch (error) {
+      if (
+        error instanceof ManagedChildFailure &&
+        Object.hasOwn(listIdentifiers, args[0]) &&
+        ['ls', 'inspect'].includes(args[1])
+      ) {
+        throw Error('cleanup-docker-' + args[0] + '-' + args[1] + '-' + error.failureKind, {
+          cause: error,
+        });
+      }
+
+      throw error;
+    }
   }
 
   private async inspect<T extends DockerObject>(
@@ -340,7 +363,37 @@ export class DockerInspection {
 
     for (let start = 0; start < ids.length; start += 128) {
       const slice = ids.slice(start, start + 128);
-      const output = await this.run([kind, 'inspect', '--format', template, ...slice], context);
+      let output: string;
+      try {
+        output = await this.run([kind, 'inspect', '--format', template, ...slice], context);
+      } catch (error) {
+        context.signal?.throwIfAborted();
+        let current: Set<string>;
+        try {
+          current = new Set(lines(await this.run(listIdentifiers[kind], context)));
+        } catch (readback) {
+          throw new AggregateError(
+            [error, readback],
+            'cleanup-docker-' + kind + '-inventory-readback-failed',
+          );
+        }
+
+        const pattern =
+          kind === 'image'
+            ? imageId
+            : kind === 'volume'
+              ? /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/
+              : containerId;
+
+        if ([...current].every((id) => pattern.test(id)) && slice.some((id) => !current.has(id))) {
+          throw new DockerInventoryChanged('cleanup-docker-' + kind + '-inventory-changed', {
+            cause: error,
+          });
+        }
+
+        throw error;
+      }
+
       const rows = lines(output).map((line) => parse(decode(line)));
       const observedIds = new Set(rows.map((row) => row.id));
 
@@ -433,6 +486,21 @@ export class DockerInspection {
   }
 
   async snapshot(
+    context: CleanupContext,
+    scopes: readonly CleanupScope[],
+  ): Promise<DockerSnapshot> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.collect(context, scopes);
+      } catch (error) {
+        if (!(error instanceof DockerInventoryChanged) || attempt >= 3) {
+          throw error;
+        }
+      }
+    }
+  }
+
+  private async collect(
     context: CleanupContext,
     scopes: readonly CleanupScope[],
   ): Promise<DockerSnapshot> {

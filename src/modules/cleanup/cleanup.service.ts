@@ -6,6 +6,7 @@ import type {
   CleanupResource,
   CleanupScope,
 } from './types';
+import { protectedReason } from './resourcePolicy';
 import { cleanupScopes } from './types';
 
 export interface CleanupUsage {
@@ -56,36 +57,6 @@ export class CleanupExecutionFailure extends Error {
   }
 }
 
-function protectedReason(resource: CleanupResource, context: CleanupContext, ownPost: boolean) {
-  if (resource.protectedReason || resource.projectId !== context.projectId) {
-    return resource.protectedReason || 'other-project';
-  }
-
-  if (!resource.jobId || !/^[1-9]\d*$/.test(resource.jobId)) {
-    return 'job-ownership-unverified';
-  }
-
-  if (context.jobId === resource.jobId && !ownPost) {
-    return 'current-job';
-  }
-
-  if (
-    context.jobId === resource.jobId &&
-    ownPost &&
-    !['runner-cache', 'artifacts', 'registry'].includes(resource.scope)
-  ) {
-    return undefined;
-  }
-
-  const created = Date.parse(resource.createdAt || '');
-
-  if (!Number.isFinite(created) || created > context.now) {
-    return 'creation-time-unverified';
-  }
-
-  return context.now - created < context.retentionHours * 3600000 ? 'within-retention' : undefined;
-}
-
 function usageDelta(before: CleanupUsage, after: CleanupUsage) {
   const result: CleanupUsage = {};
   for (const key of Object.keys(before) as (keyof CleanupUsage)[]) {
@@ -123,7 +94,15 @@ export class CleanupService {
       throw Error('cleanup-current-job-unverified');
     }
 
-    const release = apply ? await this.ports.acquire(context) : undefined;
+    // An inventory with nothing eligible does not need a cross-runner mutation lease.
+    // Rebuild the entire plan under the lease whenever the first pass finds work.
+    const preview = await this.processScopes(context, scopes, false, ownPost, apply);
+
+    if (!apply || !preview.items.some((item) => item.action === 'would-remove')) {
+      return { ...preview, dryRun: !apply };
+    }
+
+    const release = await this.ports.acquire(context);
     let failure: unknown;
     try {
       return await this.processScopes(context, scopes, apply, ownPost);
@@ -132,7 +111,7 @@ export class CleanupService {
       throw error;
     } finally {
       try {
-        await release?.();
+        await release();
       } catch (error) {
         throw failure === undefined
           ? error
@@ -146,6 +125,7 @@ export class CleanupService {
     scopes: readonly CleanupScope[],
     apply: boolean,
     ownPost: boolean,
+    stopOnEligible = false,
   ) {
     const report: CleanupReport = {
       format: 'system-cleanup-report-v1',
@@ -214,6 +194,10 @@ export class CleanupService {
 
         if (reason) {
           continue;
+        }
+
+        if (stopOnEligible) {
+          return report;
         }
 
         if (Number.isSafeInteger(resource.estimatedBytes) && resource.estimatedBytes! >= 0) {

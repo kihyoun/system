@@ -369,3 +369,22 @@ test('containerd synthetic digest permits an exact single-tag image cleanup', as
   await backend.remove(owned, ctx);
   assert.deepEqual(calls.find((args) => args[1] === 'rm'), ['image', 'rm', '--no-prune', imageId]);
 });
+
+test('a disappearing container restarts the complete read-only inventory, while a stable failed lookup remains an error',async()=>{
+  const transient=container({id:'e'.repeat(64),name:'/transient'});
+  let changed=false;
+  const f=fixture({container:[container(),transient]},(args,resources)=>{
+    if(!changed&&args[0]==='container'&&args[1]==='inspect'){
+      changed=true;
+      resources.container.pop();
+      throw Error('object disappeared during inspect');
+    }
+  });
+  const result=await f.backend.inventory(ctx,['containers']);
+  assert.deepEqual(result.map(row=>row.id),[fullContainerId]);
+  assert(!f.calls.some(args=>args.includes('rm')));
+  const stable=fixture({container:[container()]},args=>{
+    if(args[1]==='inspect')throw Error('stable inspection failure');
+  });
+  await assert.rejects(stable.backend.inventory(ctx,['containers']),/stable inspection failure/);
+});
