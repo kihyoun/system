@@ -488,3 +488,21 @@ test('group signaling rejects a reused leader and lost member identity continuit
   assert.throws(() => owned.signal('SIGKILL'), ProcessGroupIdentityChanged);
   assert.deepEqual(observedSignals, []);
 });
+
+test('a timed-out binary output sink has a bounded independent settlement result', { timeout: 10000 }, async t => {
+  const { start } = fixture(t);
+  let outputSignal;
+  const started = performance.now();
+  const active = start('process.stdout.write("binary fixture")', [], {
+    timeout: 250,
+    streamStdout(_source, signal) {
+      outputSignal = signal;
+      return new Promise(() => {});
+    },
+  });
+  const error = await failure(active, 'timeout');
+  assert(outputSignal.aborted);
+  assert(error.cleanupFailures.includes('output-drain-unconfirmed'));
+  assert(error.terminationConfirmed());
+  assert(performance.now() - started < 7500);
+});

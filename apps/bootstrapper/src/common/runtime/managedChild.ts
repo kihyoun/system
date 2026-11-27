@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { addAbortListener } from 'node:events';
+import type { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { merge, queueScheduler, ReplaySubject, Subject, type Observable } from 'rxjs';
 import { ProcessFailure, processOperation, selectControlledFailureCode } from './process';
@@ -23,6 +24,8 @@ export interface ChildOptions {
   inherit?: boolean;
   /** Receives bounded stdout/stderr for an owned diagnostic artifact. */
   output?: (chunk: Buffer, stream: 'stdout' | 'stderr') => void;
+  /** Attach a binary stdout consumer immediately and await its backpressured settlement. */
+  streamStdout?: (source: Readable, signal: AbortSignal) => Promise<void>;
   /** A verified upgrade supervisor already owns and journals this process group. */
   inheritGroup?: boolean;
 }
@@ -51,7 +54,8 @@ export type ManagedChildCleanupFailure =
   | 'signal-failed'
   | 'group-drain-unconfirmed'
   | 'leader-exit-unconfirmed'
-  | 'stdio-drain-unconfirmed';
+  | 'stdio-drain-unconfirmed'
+  | 'output-drain-unconfirmed';
 
 type ManagedChildState =
   | { state: 'starting' }
@@ -80,6 +84,7 @@ export interface ManagedChildOperation {
 
 export class ManagedChildFailure extends ProcessFailure {
   readonly #ownedGroup?: OwnedProcessGroup;
+  declare readonly outputFailure?: unknown;
 
   constructor(
     binary: string,
@@ -92,9 +97,18 @@ export class ManagedChildFailure extends ProcessFailure {
     operation?: string,
     readonly spawned = false,
     ownedGroup?: OwnedProcessGroup,
+    outputFailure?: unknown,
   ) {
     super(binary, status, signal, uncertain, controlledCode, operation);
     this.#ownedGroup = ownedGroup;
+
+    if (outputFailure !== undefined) {
+      Object.defineProperty(this, 'outputFailure', { value: outputFailure });
+
+      if (failureKind === 'output-handler') {
+        Object.defineProperty(this, 'cause', { value: outputFailure });
+      }
+    }
   }
 
   /** Recheck only the process group recorded at launch, without signalling it. */
@@ -184,6 +198,9 @@ class ChildExecution {
   private done = false;
   private bytes = 0;
   private outputStopped = false;
+  private streamAbort?: AbortController;
+  private streamSettled?: Promise<void>;
+  private outputFailure?: unknown;
 
   constructor(
     private readonly binary: string,
@@ -210,6 +227,7 @@ class ChildExecution {
 
     this.cause ??= cause;
     this.stopRequested = true;
+    this.streamAbort?.abort();
     this.stopped.resolve();
     this.state({ state: 'stopping', cause });
   }
@@ -284,6 +302,11 @@ class ChildExecution {
         throw this.failure();
       }
 
+      if (this.options.streamStdout && (this.options.inherit || this.options.output)) {
+        this.cause = 'output-handler';
+        throw Error('ambiguous-process-output');
+      }
+
       let inputFd: number | undefined;
       try {
         inputFd = this.openInput();
@@ -316,6 +339,7 @@ class ChildExecution {
       await Promise.race([this.exited.promise, this.stopped.promise]);
       await this.confirmTermination();
       await this.drain(this.child);
+      await this.drainOutput();
 
       if (this.cleanupFailures.size > 0) {
         this.cause ??= 'cleanup-failure';
@@ -340,7 +364,15 @@ class ChildExecution {
     child.on('error', this.onError);
     child.once('exit', this.onExit);
     child.once('close', this.onClose);
-    child.stdout?.on('data', this.onStdout).on('error', this.onStreamError);
+
+    if (child.stdout && this.options.streamStdout) {
+      this.streamAbort = new AbortController();
+      this.streamSettled = this.forwardStdout(child.stdout, this.options.streamStdout);
+      child.stdout.on('data', this.onForwardedStdout);
+    } else {
+      child.stdout?.on('data', this.onStdout).on('error', this.onStreamError);
+    }
+
     child.stderr?.on('data', this.onStderr).on('error', this.onStreamError);
     child.stdin?.on('error', ignoreStdinError);
 
@@ -367,7 +399,10 @@ class ChildExecution {
       .off('error', this.onError)
       .off('exit', this.onExit)
       .off('close', this.onClose);
-    this.child?.stdout?.off('data', this.onStdout).off('error', this.onStreamError);
+    this.child?.stdout
+      ?.off('data', this.onStdout)
+      .off('data', this.onForwardedStdout)
+      .off('error', this.onStreamError);
     this.child?.stderr?.off('data', this.onStderr).off('error', this.onStreamError);
     // A pending stdin write can still emit EPIPE after its owner destroys the stream.
   }
@@ -412,12 +447,48 @@ class ChildExecution {
 
   private readonly onStdout = (value: Buffer) => this.consume('stdout', value);
   private readonly onStderr = (value: Buffer) => this.consume('stderr', value);
+  private readonly onForwardedStdout = (value: Buffer) =>
+    this.reportActivity('stdout', value.length);
   private readonly onStreamError = () => this.stop('process-error');
 
-  private consume(stream: 'stdout' | 'stderr', value: Buffer): void {
+  private reportActivity(stream: 'stdout' | 'stderr', bytes: number): void {
     queueScheduler.schedule(() =>
-      this.activity.next(Object.freeze({ type: 'activity', stream, bytes: value.length })),
+      this.activity.next(Object.freeze({ type: 'activity', stream, bytes })),
     );
+  }
+
+  private async forwardStdout(
+    source: Readable,
+    handler: NonNullable<ChildOptions['streamStdout']>,
+  ): Promise<void> {
+    const signal = this.streamAbort!.signal;
+    try {
+      await handler(source, signal);
+    } catch (error) {
+      if (!signal.aborted || !(error instanceof Error && error.name === 'AbortError')) {
+        this.outputFailure = error;
+        this.stop('output-handler');
+      }
+    }
+  }
+
+  private async drainOutput(): Promise<void> {
+    if (!this.streamSettled) {
+      return;
+    }
+
+    const completed = await Promise.race([
+      this.streamSettled.then(() => true),
+      this.stopped.promise.then(() => false),
+    ]);
+
+    if (!completed && !(await waitForClose(this.streamSettled))) {
+      this.cleanupFailures.add('output-drain-unconfirmed');
+    }
+  }
+
+  private consume(stream: 'stdout' | 'stderr', value: Buffer): void {
+    this.reportActivity(stream, value.length);
 
     if (this.outputStopped) {
       return;
@@ -524,7 +595,7 @@ class ChildExecution {
 
     this.cleanupFailures.add('stdio-drain-unconfirmed');
     const streams = [child.stdin, child.stdout, child.stderr];
-    await Promise.all(
+    const destroyed = Promise.all(
       streams.map(async (stream) => {
         if (stream && !stream.closed) {
           await new Promise<void>((resolve) => {
@@ -534,6 +605,7 @@ class ChildExecution {
         }
       }),
     );
+    await waitForClose(destroyed.then(() => undefined));
     child.unref();
   }
 
@@ -564,6 +636,7 @@ class ChildExecution {
       this.operationName,
       this.spawnObserved || this.child?.pid !== undefined,
       this.group,
+      this.outputFailure,
     );
   }
 
