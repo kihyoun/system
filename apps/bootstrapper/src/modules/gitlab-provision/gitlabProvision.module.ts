@@ -15,6 +15,7 @@ import { SourcePrimaryOperationService } from './sourcePrimaryOperation.service'
 import { GitlabProjectCredentialService } from './projectCredential.service';
 import { GitlabNativeContextService } from './nativeContext.service';
 import { GitlabCredentialService } from './credential.service';
+import { UpgradeReadCredentialService } from './upgradeReadCredential.service';
 import { GitlabPreflightModule } from '../gitlab-preflight/gitlabPreflight.module';
 import { RecoveryRegistryCredentialService } from './recoveryRegistryCredential.service';
 import { GitlabActivationSessionService } from './activationSession.service';
@@ -49,6 +50,7 @@ import { SourcePrimaryActivationService } from './sourcePrimaryActivation.servic
     GitlabProjectCredentialService,
     GitlabNativeContextService,
     GitlabCredentialService,
+    UpgradeReadCredentialService,
     GitlabActivationSessionService,
     GitlabLockExecService,
     { provide: gitlabLockExecHttp, useClass: GitlabLockExecHttpTransport },
@@ -75,6 +77,7 @@ import { SourcePrimaryActivationService } from './sourcePrimaryActivation.servic
     SourcePrimaryOperationService,
     GitlabProjectCredentialService,
     GitlabCredentialService,
+    UpgradeReadCredentialService,
     GitlabActivationSessionService,
     SourcePrimaryActivationService,
     GitlabNativeApiService,

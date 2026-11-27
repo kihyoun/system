@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { bootstrapperCube } from '../../cli/presentation';
 import fs from 'node:fs';
+import type { GitlabReadAccess } from '../host/candidateGitlab.service';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -39,6 +40,7 @@ export interface VerificationOptions {
   baseline?: string;
   timeout?: number;
   tokenFile?: string;
+  gitlabRead?: GitlabReadAccess;
   redirectFrom?: string;
   publicImages?: boolean;
 }
@@ -494,23 +496,33 @@ export class RuntimeVerificationService {
     baseline: RuntimeBaseline,
     tokenFile?: string,
     signal?: AbortSignal,
+    gitlabRead?: GitlabReadAccess,
   ): Promise<Record<string, unknown>> {
-    if (!tokenFile) {
+    if (!tokenFile && !gitlabRead) {
       return { checked: false, reason: 'no-operator-supplied-GitLab-API-token' };
     }
 
-    privateFile(tokenFile);
-    const token = fs.readFileSync(tokenFile, 'utf8').trim();
-    ensure(token, 'GitLab-token-file-is-empty');
     const base = serviceOrigin(config, 'GITLAB') + '/api/v4';
+    let token: string | undefined;
+
+    if (!gitlabRead) {
+      privateFile(tokenFile!);
+      token = fs.readFileSync(tokenFile!, 'utf8').trim();
+      ensure(token, 'GitLab-token-file-is-empty');
+    }
+
     const pages = async (route: string): Promise<Record<string, unknown>[]> => {
+      if (gitlabRead) {
+        return (await gitlabRead.pages(route)).map(record);
+      }
+
       const result: Record<string, unknown>[] = [];
       for (let page = 1; page <= 100; page++) {
         const response = await this.http(
           base + route + (route.includes('?') ? '&' : '?') + 'per_page=100&page=' + page,
           signal,
           undefined,
-          { 'PRIVATE-TOKEN': token },
+          { 'PRIVATE-TOKEN': token! },
         );
         ensure(response.status === 200, 'GitLab-runner-API-permission-or-readiness');
         const rows: unknown = JSON.parse(response.body.toString());
@@ -638,7 +650,13 @@ export class RuntimeVerificationService {
     const mounts = inspector.mounts(config, services);
     await this.routes(config, services, options.redirectFrom, signal);
     await this.sync(config, signal);
-    const runners = await this.runnerContacts(config, baseline, options.tokenFile, signal);
+    const runners = await this.runnerContacts(
+      config,
+      baseline,
+      options.tokenFile,
+      signal,
+      options.gitlabRead,
+    );
     const tls = ['WIZARD', 'SYNC', 'GITLAB', 'GITLAB_REGISTRY'].some((key) =>
       ['2', '3'].includes(config[key + '_DOMAIN_MODE']),
     );

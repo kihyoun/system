@@ -19,13 +19,15 @@ import {
 } from './runtimeInspection';
 import { bytesSha } from './releaseSelection.service';
 import { record } from '../release/sourceIdentity';
+import type { GitlabReadAccess } from './candidateGitlab.service';
 
 type Row = Record<string, unknown>;
 export interface PairedRuntimeInput {
   signal?: AbortSignal;
   checkout: string;
   persistenceEnv: string;
-  tokenFile: string;
+  tokenFile?: string;
+  gitlabRead?: GitlabReadAccess;
   timeout: number;
   redirectFrom?: string;
 }
@@ -263,6 +265,7 @@ export class PairedRuntimeService {
                 persistenceEnv: input.persistenceEnv,
                 output: '',
                 tokenFile: input.tokenFile,
+                gitlabRead: input.gitlabRead,
                 redirectFrom: input.redirectFrom,
                 publicImages: true,
               },

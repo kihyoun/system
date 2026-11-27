@@ -23,7 +23,7 @@ import { UpgradePrerequisiteService } from './upgradePrerequisite.service';
 import { UpgradeLifecycleService } from './upgradeLifecycle.service';
 import { HostSourceService } from './source';
 import { RecoveryArchiveService } from './recoveryArchive.service';
-import { CandidateGitLabService } from './candidateGitlab.service';
+import { CandidateGitLabService, type GitlabReadAccess } from './candidateGitlab.service';
 import { readPrivateInput } from './privateInput';
 import { bytesSha } from './releaseSelection.service';
 import type { RuntimeConfig } from './runtimeInspection';
@@ -39,6 +39,7 @@ export interface PublicUpgradeInput {
   target?: string;
   backupFile?: string;
   tokenFile?: string;
+  gitlabRead?: GitlabReadAccess;
   gitlabCheckpoint?: string;
   confirmation?: string;
   timeout: number;
@@ -108,7 +109,7 @@ export class PublicUpgradeService {
       return this.status(input, config);
     }
 
-    ensure(input.tokenFile, 'own-installation-API-token-required');
+    ensure(input.tokenFile || input.gitlabRead, 'own-installation-API-token-required');
 
     if (input.operation === 'plan') {
       ensure(input.target && input.backupFile, 'target-backup-file-and-own-API-token-required');
@@ -119,6 +120,7 @@ export class PublicUpgradeService {
         checkout: input.checkout,
         persistenceEnv: input.persistenceEnv,
         tokenFile: input.tokenFile,
+        gitlabRead: input.gitlabRead,
         timeout: input.timeout,
       },
       context = this.native.context(base, config);
@@ -142,7 +144,9 @@ export class PublicUpgradeService {
     };
     const dataSample = async () => {
       const row = await context.inspect('system_gitlab_1'),
-        api = this.gitlab.connect(serviceOrigin(config, 'GITLAB'), input.tokenFile!);
+        api =
+          input.gitlabRead ??
+          this.gitlab.connect(serviceOrigin(config, 'GITLAB'), input.tokenFile!);
       return this.data.sample(String(row.Id), {
         command: (args, timeout, bytes) => context.docker(args, timeout, bytes),
         get: api.get,
@@ -338,7 +342,8 @@ export class PublicUpgradeService {
 
     if (input.operation === 'recover') {
       ensure(
-        input.confirmation === bytesSha(readPrivateInput(planFile)) && input.tokenFile,
+        input.confirmation === bytesSha(readPrivateInput(planFile)) &&
+          (input.tokenFile || input.gitlabRead),
         'explicit-plan-confirmation-and-own-token-required-for-recovery',
       );
       ensure(
@@ -356,6 +361,7 @@ export class PublicUpgradeService {
           persistenceEnv: input.persistenceEnv,
           checkpoint,
           tokenFile: input.tokenFile,
+          gitlabRead: input.gitlabRead,
           timeout: input.timeout,
           config,
           retainedImages: { directory, descriptors: retained },

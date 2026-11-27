@@ -2,22 +2,12 @@ import fs from 'node:fs';
 import { boundedResponse } from '../release/githubTransport';
 import { requireValue as ensure } from './install';
 import type { CandidateGitLabApi } from './candidateAuthority.service';
+export type GitlabReadAccess = Pick<CandidateGitLabApi, 'get' | 'pages'>;
 /** Credentialed, fixed-origin read-only GitLab transport with bounded pagination. */
 export class CandidateGitLabService {
   constructor(readonly request: typeof fetch = fetch) {}
 
   connect(origin: string, tokenFile: string): CandidateGitLabApi {
-    const parsed = new URL(origin);
-    ensure(
-      parsed.protocol === 'https:' &&
-        parsed.hostname &&
-        !parsed.username &&
-        !parsed.password &&
-        ['', '/'].includes(parsed.pathname) &&
-        !parsed.search &&
-        !parsed.hash,
-      'GitLab-HTTPS-origin-required',
-    );
     const descriptor = fs.openSync(tokenFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     let credential: string;
     try {
@@ -31,6 +21,22 @@ export class CandidateGitLabService {
       fs.closeSync(descriptor);
     }
     ensure(credential.length > 0 && !/[\r\n]/.test(credential), 'invalid-GitLab-token-file');
+    return this.withCredential(origin, credential);
+  }
+
+  withCredential(origin: string, credential: string): CandidateGitLabApi {
+    const parsed = new URL(origin);
+    ensure(
+      parsed.protocol === 'https:' &&
+        parsed.hostname &&
+        !parsed.username &&
+        !parsed.password &&
+        ['', '/'].includes(parsed.pathname) &&
+        !parsed.search &&
+        !parsed.hash,
+      'GitLab-HTTPS-origin-required',
+    );
+    ensure(credential.length > 0 && !/[\r\n\0]/.test(credential), 'invalid-GitLab-credential');
     const raw = async (endpoint: string) => {
       ensure(
         endpoint.startsWith('/') && !endpoint.startsWith('//') && !endpoint.includes('\\'),
