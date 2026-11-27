@@ -119,6 +119,13 @@ test('the CLI and native reader export only a uniquely matching named Seed and Z
   fs.writeFileSync(zip, bytes, { mode: 0o600 });
   native.writeStatus(location, { ...status, helperCompletedAt: new Date().toISOString() });
   assert.deepEqual(pairedSeedForRestore(zip, seedRoot), { generation: 'chosen', manifestSha256: checksum(manifest) });
+  const historical = path.join(root, 'historical.zip');
+  fs.writeFileSync(historical, pairedZip(undefined,[['.docker.env','historical configuration']]));
+  assert.equal(pairedSeedForRestore(historical,seedRoot),undefined);
+  const corrupt = path.join(root,'corrupt.zip');
+  const {association}=readyFixture(id,{generation:'chosen',manifestSha256:checksum(manifest)});
+  fs.writeFileSync(corrupt,pairedZip(association,[['.docker.env','unmatched configuration']]));
+  assert.throws(()=>pairedSeedForRestore(corrupt,seedRoot),/configuration-backup-entry-checksum-mismatch/);
 
   const output = path.join(root, 'configuration.zip');
   fs.writeFileSync(output + '.json', 'foreign data', { mode: 0o600 });

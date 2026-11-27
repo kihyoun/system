@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { ConfigurationBackupArchive } from '../../common/runtime/configurationBackupArchive';
-import { verify } from './manifest';
+import { seedGenerationIdentity, verifiedGeneration } from './manifest';
 import { requireValue } from './types';
 import {
   backupDirectory,
@@ -60,17 +60,17 @@ export function parseBackupPair(value: unknown): BackupPair {
 
 export type PairedSeedEligibility = ReadonlyMap<string, { manifestSha256: string; expire(): void }>;
 
-function seedIdentity(value: unknown): CompletedSeed {
+export function seedIdentity(value: unknown): CompletedSeed {
   const { generation, manifest, manifestSha256, completedAt, gitlabImage, gitlabImageId } =
     object(value);
   requireValue(
     typeof generation === 'string' &&
-      /^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(generation) &&
+      /^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$/.test(generation) &&
       manifest === `snapshots/${generation}/manifest.json` &&
       validDigest(manifestSha256) &&
       validDate(completedAt) &&
       typeof gitlabImage === 'string' &&
-      gitlabImage.length > 0 &&
+      /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/.test(gitlabImage) &&
       typeof gitlabImageId === 'string' &&
       /^sha256:[a-f0-9]{64}$/.test(gitlabImageId),
     'invalid-backup-seed-identity',
@@ -247,35 +247,19 @@ export function readBackupPair(
   };
 }
 
-export function verifyBackupSeed(seedRoot: string, seed: CompletedSeed): string {
-  seedIdentity(seed);
-  const snapshot = matchingManifest(seedRoot, seed);
-  const verified = verify(snapshot, false);
+function assertManifestMatch(expected: CompletedSeed, actual: unknown): void {
   requireValue(
-    verified.completedAt === seed.completedAt &&
-      verified.gitlabImage === seed.gitlabImage &&
-      verified.gitlabImageId === seed.gitlabImageId,
+    isDeepStrictEqual(expected, seedIdentity(actual)),
     'completed-seed-manifest-mismatch',
   );
-  matchingManifest(seedRoot, seed);
-  return snapshot;
 }
 
-function matchingManifest(seedRoot: string, seed: CompletedSeed): string {
-  const snapshot = path.join(seedRoot, 'snapshots', seed.generation);
-  requireValue(fs.realpathSync(snapshot) === snapshot, 'unsafe-seed-generation');
-  const manifest = readRecordFile(path.join(seedRoot, seed.manifest), 64 * 1024 ** 2, false);
-  requireValue(sha256(manifest) === seed.manifestSha256, 'completed-seed-manifest-mismatch');
-  const recorded = object(JSON.parse(manifest.toString()));
-  requireValue(
-    recorded.format === 'system-bootstrapper-seed-v2' &&
-      recorded.consistency === 'gitlab-stopped' &&
-      recorded.completedAt === seed.completedAt &&
-      recorded.gitlabImage === seed.gitlabImage &&
-      recorded.gitlabImageId === seed.gitlabImageId,
-    'completed-seed-manifest-mismatch',
-  );
-  return snapshot;
+export function verifyBackupSeed(seedRoot: string, seed: CompletedSeed): string {
+  const expected = seedIdentity(seed);
+  const verified = verifiedGeneration(seedRoot, expected.generation);
+  assertManifestMatch(expected, verified);
+  assertManifestMatch(expected, seedGenerationIdentity(seedRoot, expected.generation));
+  return verified.root;
 }
 
 export function pairedSeedForRestore(
@@ -321,7 +305,7 @@ export function pairedSeedForRestore(
   );
   const identity = seedIdentity(portable);
   verifyArchive(archive, portable.operation, identity);
-  matchingManifest(seedRoot, identity);
+  assertManifestMatch(identity, seedGenerationIdentity(seedRoot, identity.generation));
   return { generation: identity.generation, manifestSha256: identity.manifestSha256 };
 }
 

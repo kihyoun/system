@@ -15,7 +15,8 @@ import {
   type CompletedSeed,
   type BackupStatus,
 } from './backupRecord';
-import { verifyBackupZip } from './backupPair';
+import { seedIdentity, verifyBackupZip } from './backupPair';
+import { seedGenerationIdentity } from './manifest';
 
 export { directory, writeStatus } from './backupRecord';
 export type { CompletedSeed, BackupStatus } from './backupRecord';
@@ -92,27 +93,9 @@ export function checksums(input: ConfigurationCapture) {
 }
 export function completed(seed: string): CompletedSeed {
   // Harvest already verified every payload byte before atomic publication.
-  const relative = fs.readlinkSync(path.join(seed, 'current'));
-  requireValue(/^snapshots\/[A-Za-z0-9][A-Za-z0-9.-]*$/.test(relative), 'invalid-seed-generation');
-  const root = path.join(seed, relative);
-  requireValue(fs.realpathSync(root) === root, 'unsafe-seed-generation');
-  const raw = fs.readFileSync(path.join(root, 'manifest.json'));
-  const record = JSON.parse(raw.toString('utf8'));
-  requireValue(
-    record.format === 'system-bootstrapper-seed-v2' &&
-      record.consistency === 'gitlab-stopped' &&
-      !Number.isNaN(Date.parse(record.completedAt)),
-    'incomplete-seed-generation',
-  );
-  return {
-    generation: relative.slice('snapshots/'.length),
-    manifest: relative + '/manifest.json',
-    manifestSha256: sha256(raw),
-    completedAt: record.completedAt,
-    gitlabImage: record.gitlabImage,
-    gitlabImageId: record.gitlabImageId,
-  };
+  return seedIdentity(seedGenerationIdentity(seed));
 }
+
 export function runWorkflow({
   state,
   seed,

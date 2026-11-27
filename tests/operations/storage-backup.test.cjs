@@ -5,6 +5,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {exportFixture}=require('../shared/coordinated-backup-fixture');
+const {inventory,payloadRoots}=require('../../apps/bootstrapper/dist/modules/storage/manifest');
 const core=require('../../apps/bootstrapper/dist/modules/storage/coordinatedBackup');
 const normalizePreview=require('../../apps/bootstrapper/dist/common/runtime/previewSettings').normalizePreview;
 const backup={...core,capture: state=>core.capture(state,normalizePreview),runWorkflow: options=>core.runWorkflow({...options,normalizePreview})};
@@ -19,8 +20,9 @@ function fixture(run) {
     fs.writeFileSync(path.join(state,'.docker.env'),logo+"\nGITLAB_IMAGE='gitlab/test:1'\n");
     fs.writeFileSync(path.join(state,'.projects.env/.wizard.env'),logo+"\nPROJECT_NAME='wizard'\n");
     const publish=generation=>{
-      const snapshot=path.join(seed,'snapshots',generation);fs.mkdirSync(snapshot,{recursive:true});
-      fs.writeFileSync(path.join(snapshot,'manifest.json'),JSON.stringify({format:'system-bootstrapper-seed-v2',consistency:'gitlab-stopped',entries:[],completedAt:'2026-01-01T00:00:00.000Z',gitlabImage:'gitlab/test:1',gitlabImageId:'sha256:'+'b'.repeat(64)}));
+      const snapshot=path.join(seed,'snapshots',generation);
+      for(const directory of payloadRoots) fs.mkdirSync(path.join(snapshot,directory),{recursive:true});
+      fs.writeFileSync(path.join(snapshot,'manifest.json'),JSON.stringify({format:'system-bootstrapper-seed-v2',consistency:'gitlab-stopped',entries:inventory(snapshot),runnerImage:'',completedAt:'2026-01-01T00:00:00.000Z',gitlabImage:'gitlab/test:1',gitlabImageId:'sha256:'+'b'.repeat(64)}));
       if(fs.existsSync(path.join(seed,'current')))fs.unlinkSync(path.join(seed,'current'));
       fs.symlinkSync('snapshots/'+generation,path.join(seed,'current'));
     };

@@ -156,7 +156,7 @@ export function decodeBackupStatus(value: unknown, id?: string): BackupStatus {
     const { generation, manifest, manifestSha256, gitlabImage, gitlabImageId, location } = row;
     requireValue(
       typeof generation === 'string' &&
-        /^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(generation) &&
+        /^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$/.test(generation) &&
         manifest === `snapshots/${generation}/manifest.json` &&
         validDigest(manifestSha256) &&
         validDate(row.completedAt) &&
