@@ -203,19 +203,67 @@ test('the normal candidate runs the firewall check after HTTPS preparation and a
 });
 
 
-test('verify the real web helper layout and native namespace commands in the socket-free verifier', async () => {
-  assert.deepEqual(await manage({ action: 'module-smoke' }, require('node:path').resolve(__dirname,
-    '../../apps/bootstrapper/dist')), { loaded: true });
+test('the source-bound verifier smoke exits with stdin held open and preserves native helper bounds', async t => {
+  const { spawn } = require('node:child_process');
+  const { once } = require('node:events');
+  const path = require('node:path');
+  const modules = path.resolve(__dirname, '../../apps/bootstrapper/dist');
+  const { nativeProcess } = require(path.join(modules, 'common/runtime/process'));
+  const run = nativeProcess.run.bind(nativeProcess);
+  const native = t.mock.method(nativeProcess, 'run', run);
+  try {
+    assert.deepEqual(await manage({ action: 'module-smoke' }, modules), { loaded: true });
+    assert.deepEqual(native.mock.calls.map(call => call.arguments), [
+      ['unshare', ['--help'], { timeout: 5000, maxBuffer: 65536 }],
+      ['nsenter', ['--help'], { timeout: 5000, maxBuffer: 65536 }],
+    ]);
+  } finally {
+    native.mock.restore();
+  }
+
   const verifier = image('1');
   const candidate = { async inner(args, options) {
-    assert(args.includes(verifier) && args.includes('--read-only') && args.includes('--cap-drop'));
+    assert(args.includes('--read-only') && args.includes('--cap-drop') && args.includes('--rm'));
     assert.equal(args[args.indexOf('--network') + 1], 'none');
     assert(!args.includes('--cap-add') && !args.includes('--privileged') && !args.includes('--mount'));
-    assert(args.at(-1).includes("modules = '/system/apps/bootstrapper/dist'"));
-    assert.deepEqual(JSON.parse(options.input), { action: 'module-smoke' });
-    return '{"loaded":true}';
+    assert(!args.includes('-i') && !args.includes('--interactive'), 'the fixed smoke does not attach container stdin');
+    assert.equal(options?.input, undefined);
+    assert.equal(options?.inputFile, undefined);
+    assert.notEqual(options?.boundedTransport, true);
+    assert(options?.timeout == null, 'the Docker transport uses the candidate deadline');
+
+    const [entrypoint, imageId, ...command] = args.slice(args.indexOf('--entrypoint') + 1);
+    assert.equal(path.basename(entrypoint), 'timeout');
+    assert.equal(imageId, verifier);
+    assert.match(command.slice(0, -3).join(' '), /^(?:-k |--kill-after[= ])[1-5]s? 30s?$/);
+    const [node, evaluate, program] = command.slice(-3);
+    assert.equal(path.basename(node), 'node');
+    assert.equal(evaluate, '-e');
+    assert(program.includes('/system/apps/bootstrapper/dist'));
+    const localProgram = program.replace('/system/apps/bootstrapper/dist', modules);
+    const child = spawn(entrypoint, [...command.slice(0, -3), process.execPath, evaluate, localProgram],
+      { stdio: ['pipe', 'pipe', 'pipe'] });
+    let output = '';
+    let stderr = '';
+    child.stdout.on('data', bytes => { output += bytes; });
+    child.stderr.on('data', bytes => { stderr += bytes; });
+    try {
+      assert.deepEqual(await once(child, 'close', { signal: AbortSignal.timeout(5000) }), [0, null],
+        'the emitted program should complete with its stdin pipe held open');
+      assert.equal(child.stdin.writableEnded, false);
+      assert.equal(stderr, '');
+      return output;
+    } finally {
+      child.stdin.destroy();
+      child.kill();
+    }
   } };
   await verifierSmoke(candidate, verifier);
+  await assert.rejects(verifierSmoke({ async inner() { return '{"loaded":false}'; } }, verifier),
+    /firewall-verifier-module-layout-invalid/);
+  const transportFailure = Object.assign(Error('docker-exec-failed'), { systemCode: 'ETIMEDOUT' });
+  await assert.rejects(verifierSmoke({ async inner() { throw transportFailure; } }, verifier),
+    error => error === transportFailure);
 });
 
 function nativeCandidate(t, stopAt, failure, deadline) {
