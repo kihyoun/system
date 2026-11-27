@@ -104,7 +104,11 @@ remain useful controls.
 
 An existing host can provision the current units with
 `system-bootstrapper firewall install` after preparing the reviewed checkout
-and native host dependencies. An ambiguous pre-existing firewall is retained.
+and native host dependencies. When provisioning a successor changes the managed
+units, the installer refreshes enforcement with the selected CLI and restarts
+an active control service on that runtime. At boot the private socket can open
+early. Requests wait for enforcement before the control service handles them.
+An ambiguous pre-existing firewall is retained.
 The recognized legacy policy has a separate review and migration command.
 Run it from the host console if another management path is unavailable.
 
@@ -138,7 +142,13 @@ Controller into the existing disposable daemon with no network access and no
 host or Docker socket mounts. Its nested private kernel fixture verifies both
 IP families, pre-DNAT restrictions, DHCP replies, local access, trusted SSH and
 the original ban lifetime. A missing private namespace or failed check blocks
-publication. Run the same fixture locally after building the application on a
+publication. The full candidate also resolves its configured GitLab hostname
+and verifies trusted HTTPS through the installed rules from the host, the
+Controller, the container bridge and the runner. It keeps that policy active
+through the candidate's guided CI workflow and verifies removal of its owned
+test rules during cleanup.
+
+Run the namespace fixture locally after building the application on a
 Linux system with nftables, iproute2 and util-linux:
 
 ```bash

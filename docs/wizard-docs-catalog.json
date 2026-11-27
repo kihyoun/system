@@ -112,6 +112,12 @@
       "Recovery"
     ],
     [
+      "docs/operations/firewall.md",
+      "host-firewall",
+      "6.6 Host firewall and security",
+      "Operations"
+    ],
+    [
       "docs/operations/cleanup.md",
       "ci-cleanup",
       "6.5 Cleanup and CI capacity",
@@ -294,6 +300,10 @@
     "coordinated-backup": [
       "A configured platform and the selected mounted external backup medium with sufficient free space.",
       "A native Harvest and matching configuration ZIP form two independently retained recovery inputs."
+    ],
+    "host-firewall": [
+      "Host console or an explicitly trusted SSH connection and the selected installation.",
+      "You can inspect the active policy, manage trusted sources and recover a previous firewall configuration."
     ],
     "ci-cleanup": [
       "A reviewed checkout, the System CLI, Docker and Buildx, and the GitLab project and runner daemon you intend to inspect.",

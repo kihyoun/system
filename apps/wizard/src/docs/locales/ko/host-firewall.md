@@ -1,0 +1,72 @@
+# 호스트 방화벽과 보안
+
+2.1.0 설치 시 플랫폼보다 먼저 호스트 보호 기능을 구성합니다. 우선 호스트 콘솔에 접근할 수 있는지 확인하거나 명시적으로 허용한 SSH 관리 경로를 확보하세요. 제공업체의 외부 방화벽은 별도로 관리합니다. 설치된 Controller와 Wizard에 컨테이너 권한을 추가할 필요는 없습니다.
+
+기본 정책은 IPv4와 IPv6를 보호합니다. 80번과 443번 포트는 TCP와 UDP에 공개됩니다. SSH용 22번과 2222번 포트는 허용 목록에 있는 출발지에서만 TCP를 허용하며 처음에는 목록이 비어 있습니다. 닫힌 포트에 새 TCP SYN 또는 UDP 흐름이 도달하면 해당 주소에서 시작하는 TCP 및 UDP 트래픽을 7일 동안 차단합니다. 임곗값이 1보다 크면 주소별 토큰 버킷으로 1분 단위의 발생 빈도를 계산합니다. 임곗값에 도달하기 전에도 닫힌 포트로 온 패킷은 폐기합니다.
+
+## 정책 조회와 변경
+
+인증한 Wizard에서 **Firewall & Security**를 열거나 호스트 CLI를 실행하세요. 두 인터페이스 모두 같은 서비스를 통해 선택한 설치의 정책에 접근합니다. Wizard는 Sync를 통해 비공개 Unix 소켓을 사용합니다. B 세대는 A 세대 방화벽에 접근하지 않고도 전체 정책을 검증할 수 있습니다.
+
+```bash
+sudo system-bootstrapper firewall status
+sudo system-bootstrapper firewall stats
+sudo system-bootstrapper firewall show
+system-bootstrapper firewall verify --file /absolute/policy.json
+sudo system-bootstrapper firewall set --file /absolute/settings.json
+sudo system-bootstrapper firewall apply
+```
+
+전체 정책의 필드는 `enabled`, `ipv4`, `ipv6`, `publicPorts`, `restrictedPorts`, `banSeconds`, `threshold`, `whitelist`입니다. `set`은 변경할 설정만 받습니다. 아래의 허용 목록 명령은 즉시 적용됩니다. `reset`은 엄격한 기본값을 준비하며 검토 후 `apply`로 적용합니다. 현재 명령을 실행한 SSH 세션의 경로를 없애는 변경은 거부됩니다. Wizard는 공개 웹 관리 포트와 마지막으로 확보한 허용 목록 항목도 보호합니다. 이 경로를 의도적으로 제거하려면 호스트 콘솔을 사용하세요.
+
+```bash
+sudo system-bootstrapper firewall banned
+sudo system-bootstrapper firewall ban 192.0.2.20
+sudo system-bootstrapper firewall unban 192.0.2.20
+sudo system-bootstrapper firewall whitelist
+sudo system-bootstrapper firewall allow --network 198.51.100.0/27 --description "Office egress"
+sudo system-bootstrapper firewall edit --id ENTRY_ID --network 2001:db8:1::/64
+sudo system-bootstrapper firewall remove --id ENTRY_ID
+sudo system-bootstrapper firewall logs --kind automatic-ban --address 192.0.2.20
+sudo system-bootstrapper firewall logs --port 22 --follow
+```
+
+실제로 신뢰하는 공인 주소 또는 CIDR을 입력하세요. 플랫폼 시작 전에 호스트 콘솔에서 관리 출발지를 허용할 수 있습니다. SSH로 승인된 변경을 할 때는 권한을 전환해도 세션의 `SSH_CONNECTION` 환경 변수가 유지되어야 CLI가 해당 경로를 보호할 수 있습니다. 로그는 ISO 형식의 UTC 시각으로 `--from`과 `--to`를 지정해 필터링할 수 있습니다. Wizard에서는 차단 목록과 허용 목록을 검색하고 페이지별로 조회할 수 있습니다.
+
+## 호스트 수준의 적용과 상태 보존
+
+호스트가 관리하는 nftables 테이블은 목적지 NAT와 Docker 포트 포워딩보다 먼저 적용됩니다. 차단 여부를 검사하기 전에 이미 연결되었거나 연관된 트래픽을 보존하고 필수 네트워크 제어 트래픽과 DHCP 클라이언트 응답을 허용합니다. 호스트에 할당한 주소와 설정된 공개 호스트 이름에서 도출한 출발지 예외는 자기 차단을 방지합니다. SSH 접근에는 별도의 허용 목록이 적용됩니다. 로컬 출발지가 루프백이나 컨테이너 브리지를 거쳐 설치의 공개 주소에 접근할 때도 닫힌 포트를 차단합니다. 공개 호스트 이름을 추가할 때 DNS와 NAT 구성을 검토하세요.
+
+UFW는 다른 규칙을 유지하며 관리 대상 공개 엔드포인트와 신뢰하는 SSH 경로에 표식이 있는 허용 규칙을 사용합니다. firewalld가 활성 상태이면 운영자가 관리 주체를 확인할 때까지 변경이 중단됩니다. 독립된 다른 정책이 연결을 차단할 수 있습니다. 전용 Fail2Ban 프로세스가 실패한 SSH 인증을 감시합니다. 해당 차단 기록과 원래 만료 시각은 거부된 연결과 같은 커널 차단 집합에 반영됩니다. 지원하는 로컬 GitLab SSH 로그가 나타나면 그 로그도 감시합니다. 로그가 없어도 패킷 보호와 호스트 SSH 감시는 계속됩니다.
+
+systemd 유닛은 NestJS, Wizard, Docker와 독립적으로 정책을 적용합니다. 설치를 옮길 때 선택한 운영 저장소의 비공개 `configuration/.firewall` 디렉터리를 보관하고 root 소유권과 제한된 권한을 유지하세요. 교체 호스트 구성 시 이 상태를 사용합니다. 재부팅하면 체크포인트에서 유효한 차단과 원래 만료 시각을 복원합니다. 차단 기간 변경은 이후 차단에 적용됩니다. 갱신 타이머와 정상 종료 시 체크포인트를 저장합니다. 갑작스러운 중단으로 최근 체크포인트 이후의 변경이 사라질 수 있습니다. 인증과 복구에는 독립적인 수단을 유지하세요.
+
+차단 패킷 수는 커널 카운터 값입니다. 고유 차단 IP는 최근 24시간 동안 관찰한 서로 다른 주소입니다. 활성 차단은 같은 주소가 Fail2Ban과 nftables에 모두 있어도 한 번만 셉니다. 과거 차단 횟수와 과거에 차단된 서로 다른 IP 수는 별도로 집계합니다. 커널 로그는 발생 속도가 제한되며 보관 기록에도 크기 제한이 있습니다. 기록이나 집합이 가득 차면 과거 내역이 불완전할 수 있지만 닫힌 포트는 계속 보호됩니다.
+
+허용되지 않은 패킷 하나는 잘못 지정한 목적지나 위조된 출발지에서 비롯될 수 있습니다. 특히 UDP와 개별 TCP SYN에서 주의하세요. 타인이 다른 주소를 차단하도록 유도할 수 있습니다. 업링크에서 출발지 위조 방지 설정을 확인하고 신뢰하는 관리 네트워크만 허용하세요. 호스트에 맞는 임곗값과 차단 기간을 선택하세요. 제공업체의 필터와 독립적인 콘솔 접근 수단도 유지하세요.
+
+## 기존 설치와 복구
+
+검토된 체크아웃과 네이티브 호스트 의존 항목을 준비한 후 기존 호스트에서 `system-bootstrapper firewall install`로 유닛을 설치할 수 있습니다. 후속 세대 설치로 관리 유닛이 바뀌면 설치기가 선택한 CLI로 정책 적용 상태를 갱신하고 실행 중인 제어 서비스를 새 런타임으로 재시작합니다. 부팅 초기에 비공개 소켓이 열릴 수 있으며, 제어 서비스는 규칙 적용이 완료된 뒤 요청을 처리합니다. 소유 주체가 불분명한 기존 방화벽은 유지합니다. 지원하는 기존 정책에는 별도 검토 및 마이그레이션 명령이 있습니다. 다른 관리 경로가 없으면 호스트 콘솔에서 실행하세요.
+
+```bash
+sudo system-bootstrapper firewall migration-plan > /absolute/private/firewall-plan.json
+sudo system-bootstrapper firewall migrate --file /absolute/private/firewall-plan.json
+```
+
+계획은 지원되는 기존 테이블과 이에 대응하는 root 소유 소스 및 서비스 관리 설정의 지문을 기록합니다. 적용하기 전에 명시된 파일과 jail을 검토하세요. 계획이 바뀌거나, 테이블 형식이 알려진 구조와 다르거나, 차단의 원래 만료 시각을 판단할 수 없으면 마이그레이션이 중단됩니다. 다른 테이블과 jail은 보존하며 검토한 기존 규칙 파일은 원래 위치 옆에 보관합니다. 관리 정책과 제공업체 규칙, 호스트 SSH 데몬 설정은 별도로 유지됩니다.
+
+정책 적용이 실패하면 소유권을 확인할 수 있는 이전의 정상 설정으로 되돌립니다. 결과를 확인하려면 `firewall status`와 해당 systemd 유닛의 저널을 조회하세요. 호스트 구성 중 실패하면 `configuration/.firewall/provision-recovery.json`에 이전 정책과 서비스 상태가 남을 수 있습니다. 재시도하기 전에 호스트 콘솔에서 실행 중인 커널 테이블 및 명시된 유닛과 대조하세요. 실제 상태를 확인한 뒤 기록을 지울 때는 운영자의 복구 자료에 먼저 보관하세요. 다른 방화벽 테이블을 일괄 초기화하지 마세요.
+
+## 검증
+
+단위 테스트는 입력 검증, 형식이 정의된 CLI 관리 명령과 롤백을 검사합니다. 후보 검사는 테스트용으로 파생된 Controller 이미지를 기존 일회용 데몬에 로드합니다. 검사 환경에는 외부 네트워크 접근이나 호스트 및 Docker 소켓 마운트가 없습니다. 별도 커널 네임스페이스에서 두 IP 계열, DNAT 이전 제한, DHCP 응답, 로컬 접근, 신뢰하는 SSH 및 원래 차단 유효 기간을 확인합니다. 격리된 네임스페이스가 없거나 검사가 실패하면 게시를 중단합니다. 전체 후보에서는 설정된 GitLab 호스트 이름을 조회하고 호스트, Controller, 컨테이너 브리지 및 Runner에서 설치한 규칙을 통과하는 신뢰된 HTTPS 연결을 확인합니다. 안내형 CI 흐름 동안 정책을 유지하며 정리할 때는 소유한 테스트 규칙이 제거되었는지 검증합니다.
+
+애플리케이션을 빌드한 뒤 nftables, iproute2 및 util-linux가 설치된 Linux에서 다음 명령으로 네임스페이스 검사를 실행하세요.
+
+```bash
+node --test tests/firewall/policy.js tests/firewall/service.js
+node tests/firewall/namespace.js
+```
+
+이 검사는 사용자, 네트워크 및 마운트 네임스페이스가 각각 분리되어 있어야 방화벽을 구성합니다. 자체 비공개 링크와 주소만 사용합니다.

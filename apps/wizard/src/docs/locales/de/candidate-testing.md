@@ -606,8 +606,11 @@ GitLab-Migration und vor dem bestehenden kalten Datenbank-Rollback. Die Vorberei
 wählt das ausdrücklich vorherige öffentliche Release aus dem Upgrade-Graphen,
 prüft öffentliche Manifest-/Konfigurations-Digests getrennt von erfassten
 Daemon-IDs und Quell-/Job-Labels und hält einen sauberen
-Ziel-Checkout mit Git-Objekten und Wizard-Gitlinks beider Releases vor. Es wird
-keine zweite Plattform angelegt.
+Ziel-Checkout mit den Git-Objekten beider Releases und dem jeweils deklarierten Wizard-Quellbaum oder historischen Gitlink vor. Behält ein Upgrade die ausgewählten GitLab- und Runner-Images bei, wird die Datenbankmigration getrennt geprüft. Die Prüfung verwendet dieselbe wiederhergestellte Plattform.
+
+Beim Wechsel von 2.0.1 auf 2.1.0 muss der Layout-Leser des laufenden bisherigen Controllers seinen eigenen Checkout erkennen und das neue verschachtelte Layout zurückweisen. Der Kandidat übernimmt CLI-Archiv und Beleg aus dem Job `test:npm-package` derselben Pipeline. Er prüft Quell-Commit, Wurzelbaum, Paketjob und Prüfsummen, verifiziert das installierte Archiv mit der gemeinsamen CLI-Prüfung und führt den mitgelieferten Befehl `prepare-checkout-runtime` im sauberen Ziel-Checkout aus. Container-Identitäten und Startzeiten des bisherigen Controllers und Wizards müssen während der Übergabe gleich bleiben. Die anschließenden geführten Schritte nutzen den kompilierten Code aus dem verifizierten Paket.
+
+Dasselbe Paket prüft die Quickstart-Auswahl für eine Neuinstallation in einem separaten temporären Dateisystem eines Hilfscontainers ohne Netzwerkzugang. Die Prüfung verwendet echte Git-Objekte, die native Speichervorbereitung und den Compose-Aufruf des Host-Lebenszyklus mit `--no-build`. Testadapter übernehmen Ubuntu-Vorabprüfung, Paketinstallation, Registry-Antworten für das vorbereitete Image-Paar, Compose-Ausführung und HTTP-Antworten. Damit sind Paket, Checkout, Auswahl und Startaufruf abgedeckt. Die Einrichtung eines frischen Ubuntu-Hosts, öffentliche Image-Downloads und der erste Zugriff erfordern eigene native Prüfungen.
 
 Die Phase führt tatsächlich `plan`, abgelehntes unbestätigtes `apply`, erfolgreiches
 bestätigtes `apply` und `status` der eingecheckten öffentlichen CLI aus. Apply
