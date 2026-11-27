@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { test } = require('node:test');
 const { runInNewContext } = require('node:vm');
 const { ManagedChildFailure } = require('../../apps/bootstrapper/dist/common/runtime/managedChild');
@@ -68,7 +70,11 @@ function verifyProbe(args, options) {
   );
   assert.ok(args[args.indexOf('--network') + 1] === 'none');
   assert.ok(args.some((arg) => arg.includes('@sha256:')));
-  assert.match(options.input, /statfsSync/);
+  assert.equal(args.at(-2), '-e');
+  assert.match(args.at(-1), /statfsSync/);
+  assert(!args.includes('--interactive'));
+  assert.equal(options.input, undefined);
+  assert(fs.statSync(path.dirname(args[args.indexOf('--cidfile') + 1])).isDirectory());
   return validProbe;
 }
 
@@ -269,14 +275,14 @@ test('the original metadata deadline bounds the absence and readback path', asyn
 });
 
 test('the injected native probe reads the mounted volume, container overlay and daemon memory', async () => {
-  const reads = [];
+  const reads = [], phases = [];
   const fixture = dockerFixture([
     ['volume-inspect', owner],
     [
       'run',
-      (_args, { input }) => {
+      (args) => {
         let output;
-        runInNewContext(input, {
+        runInNewContext(args.at(-1), {
           require(name) {
             assert.equal(name, 'node:fs');
             return {
@@ -293,6 +299,7 @@ test('the injected native probe reads the mounted volume, container overlay and 
             };
           },
           process: {
+            stderr: { write: (value) => phases.push(value.trim()) },
             stdout: {
               write(value) {
                 output = value;
@@ -306,6 +313,8 @@ test('the injected native probe reads the mounted volume, container overlay and 
   ]);
   const report = await checkCapacity(context, 'platform', fixture);
   assert.deepEqual(reads, ['/ci-storage', '/', '/proc/meminfo']);
+  assert.deepEqual(phases, ['started', 'volume', 'snapshot', 'memory', 'reported']
+    .map(phase => 'system-capacity-probe:' + phase));
   assert.equal(report.daemonMemory.availableBytes, gib);
   assert.equal(report.dockerVolumes.availableBytes, 8192);
   assert.deepEqual(report.dockerSnapshots.diagnostic, {
@@ -406,4 +415,78 @@ test('a cancelled probe stays unverified, and an already cancelled or invalid se
     await measureDockerStorage(context, dockerFixture([['volume-inspect', privateOutput]])),
     {},
   );
+});
+
+
+test('probe timeout retains only positive milestones and exact container events after auto-removal', async () => {
+  const id = 'a'.repeat(64), foreign = 'b'.repeat(64);
+  let cidfile;
+  const fixture = dockerFixture([
+    ['volume-inspect', owner],
+    ['run', (args, options) => {
+      verifyProbe(args, options);
+      cidfile = args[args.indexOf('--cidfile') + 1];
+      fs.writeFileSync(cidfile, id);
+      options.output(Buffer.from('system-capacity-probe:reported\n'), 'stdout');
+      options.output(Buffer.from('system-capacity-probe:start'), 'stderr');
+      options.output(Buffer.from('ed\nsystem-capacity-probe:volume\nprivate-system-capacity-probe:snapshot\n'), 'stderr');
+      options.output(Buffer.from('system-capacity-probe:memory'), 'stderr'); // Incomplete marker.
+      throw childFailure('timeout', { uncertain: true });
+    }],
+    ['events', (args, options) => {
+      assert(args.includes('container=' + id));
+      assert(args.includes('type=container'));
+      assert.equal(options.timeout, 3000);
+      assert.equal(options.maxBuffer, 8192);
+      return [
+        'container|' + id + '|create',
+        'container|' + id + '|start',
+        'container|' + foreign + '|die',
+        'container|' + id + '|die',
+        'container|' + id + '|destroy',
+        'image|' + id + '|die',
+        'container|' + id + '|die|bogus',
+        'container|' + id + '|private-daemon-output',
+      ].join('\n');
+    }],
+  ]);
+  const report = await checkCapacity(context, 'platform', fixture);
+  assert.equal(report.ready, false);
+  assert.deepEqual(report.daemonMemory.diagnostic, {
+    operation: 'probe-run', failureKind: 'timeout',
+    probe: { creationAcknowledged: true, milestone: 'volume', events: ['created', 'started', 'exited', 'removed'] },
+  });
+  const serialized = JSON.stringify(report);
+  for (const detail of [id, foreign, cidfile, privateOutput]) assert(!serialized.includes(detail));
+  assert(!fs.existsSync(path.dirname(cidfile)));
+});
+
+test('pre-create pull notice and event loss do not infer container state or authorize capacity', async () => {
+  const pull = dockerFixture([
+    ['volume-inspect', owner],
+    ['run', (args, options) => {
+      options.output(Buffer.from("Unable to find image '" + args.at(-3) + "' locally\n"), 'stderr');
+      throw childFailure('timeout');
+    }],
+  ]);
+  const pulling = await checkCapacity(context, 'isolated', pull);
+  assert.deepEqual(pulling.dockerVolumes.diagnostic, {
+    operation: 'probe-run', failureKind: 'timeout', probe: { pullRequested: true },
+  });
+  assert.equal(pull.requests.at(-1).operation, 'run');
+  for (const evidence of ['', childFailure('timeout')]) {
+    const fixture = dockerFixture([
+      ['volume-inspect', owner],
+      ['run', (args) => {
+        fs.writeFileSync(args[args.indexOf('--cidfile') + 1], 'a'.repeat(64));
+        throw childFailure('timeout');
+      }],
+      ['events', evidence],
+    ]);
+    const report = await checkCapacity(context, 'isolated', fixture);
+    assert.equal(report.ready, false);
+    assert.deepEqual(report.daemonMemory.diagnostic, {
+      operation: 'probe-run', failureKind: 'timeout', probe: { creationAcknowledged: true },
+    });
+  }
 });

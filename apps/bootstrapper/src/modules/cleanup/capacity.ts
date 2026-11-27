@@ -1,7 +1,10 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   ManagedChildFailure,
   ManagedChildProcess,
+  type ChildOptions,
   type LifecycleProcess,
   type ManagedChildFailureCause,
 } from '../../common/runtime/managedChild';
@@ -49,7 +52,25 @@ const childFailureKinds = new Set<ManagedChildFailureCause>([
   'signal',
 ]);
 
+const milestones = ['reported', 'memory', 'snapshot', 'volume', 'started'] as const;
+type ProbeMilestone = (typeof milestones)[number];
+const daemonEvents = {
+  create: 'created',
+  start: 'started',
+  die: 'exited',
+  destroy: 'removed',
+} as const;
+type ProbeEvent = (typeof daemonEvents)[keyof typeof daemonEvents];
+
+interface ProbeObservation {
+  pullRequested?: true;
+  creationAcknowledged?: true;
+  milestone?: ProbeMilestone;
+  events?: ProbeEvent[];
+}
+
 interface DaemonDiagnostic {
+  probe?: ProbeObservation;
   operation: DaemonOperation;
   failureKind:
     | ManagedChildFailureCause
@@ -98,18 +119,21 @@ export function isCapacityProfile(value: string): value is CapacityProfile {
 
 /** Sent as source to the pinned Node probe so measurements run on the selected daemon. */
 function daemonCapacityProbe() {
+  const mark = (phase: string) => process.stderr.write('system-capacity-probe:' + phase + '\n');
+  mark('started');
   const fs: typeof import('node:fs') = require('node:fs');
   const free = (directory: string) => {
     const stat = fs.statfsSync(directory, { bigint: true });
     return stat.bavail >= 0n && stat.bsize > 0n ? String(stat.bavail * stat.bsize) : undefined;
   };
-  process.stdout.write(
-    JSON.stringify({
-      volume: free('/ci-storage'),
-      snapshot: free('/'),
-      memory: fs.readFileSync('/proc/meminfo', 'utf8'),
-    }),
-  );
+  mark('volume');
+  const volume = free('/ci-storage');
+  mark('snapshot');
+  const snapshot = free('/');
+  mark('memory');
+  const memory = fs.readFileSync('/proc/meminfo', 'utf8');
+  process.stdout.write(JSON.stringify({ volume, snapshot, memory }));
+  mark('reported');
 }
 
 function failure(
@@ -131,7 +155,7 @@ async function daemonCommand(
   args: string[],
   timeout: number,
   signal?: AbortSignal,
-  input?: string,
+  onOutput?: ChildOptions['output'],
 ): Promise<string> {
   checkCancellation(operation, signal);
 
@@ -141,7 +165,7 @@ async function daemonCommand(
 
   let output: string;
   try {
-    output = await docker(args, { timeout, input, maxBuffer: 64 * 1024 });
+    output = await docker(args, { timeout, output: onOutput, maxBuffer: 64 * 1024 });
   } catch (error) {
     checkCancellation(operation, signal);
 
@@ -293,6 +317,158 @@ function readProbe(output: string): DaemonReadings {
   };
 }
 
+function acknowledgedId(cidfile: string): string | undefined {
+  try {
+    const stat = fs.lstatSync(cidfile);
+
+    if (stat.isFile() && stat.size === 64) {
+      const id = fs.readFileSync(cidfile, 'utf8');
+      return /^[a-f0-9]{64}$/.test(id) ? id : undefined;
+    }
+  } catch {
+    // Docker may have failed before recording a successful create response.
+  }
+}
+
+async function observedEvents(
+  docker: BuildDocker,
+  container: string,
+  started: number,
+): Promise<ProbeEvent[]> {
+  try {
+    const output = await docker(
+      [
+        'events',
+        '--since',
+        String(Math.floor(started / 1000)),
+        '--until',
+        String(Math.ceil(Date.now() / 1000)),
+        '--filter',
+        'type=container',
+        '--filter',
+        'container=' + container,
+        '--format',
+        '{{.Type}}|{{.Actor.ID}}|{{.Action}}',
+      ],
+      { timeout: 3000, maxBuffer: 8192 },
+    );
+    const observed = new Set<ProbeEvent>();
+    for (const line of output.split('\n')) {
+      const [type, id, action, ...extra] = line.split('|');
+
+      if (
+        type === 'container' &&
+        id === container &&
+        Object.hasOwn(daemonEvents, action) &&
+        extra.length === 0
+      ) {
+        observed.add(daemonEvents[action as keyof typeof daemonEvents]);
+      }
+    }
+    return [...observed];
+  } catch {
+    // Bounded best-effort readback must never replace the measurement error.
+    return [];
+  }
+}
+
+async function runProbe(
+  docker: BuildDocker,
+  volume: string,
+  signal?: AbortSignal,
+): Promise<DaemonReadings> {
+  checkCancellation('probe-run', signal);
+  let directory: string;
+  try {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'system-capacity-probe-'));
+  } catch {
+    throw failure('probe-run', 'process-failed');
+  }
+
+  const cidfile = path.join(directory, 'container-id');
+  const started = Date.now();
+  let stderr = '';
+  let truncated = false;
+  try {
+    const output = await daemonCommand(
+      docker,
+      'probe-run',
+      [
+        'run',
+        '--rm',
+        '--cidfile',
+        cidfile,
+        '--network',
+        'none',
+        '--read-only',
+        '--memory',
+        '64m',
+        '--cpus',
+        '0.25',
+        '--pids-limit',
+        '32',
+        '--cap-drop',
+        'ALL',
+        '--security-opt',
+        'no-new-privileges',
+        '--mount',
+        'type=volume,source=' + volume + ',target=' + volumeTarget + ',readonly,volume-nocopy',
+        '--entrypoint',
+        'node',
+        probeImage,
+        '-e',
+        '(' + daemonCapacityProbe.toString() + ')()',
+      ],
+      120_000,
+      signal,
+      (chunk, stream) => {
+        if (stream === 'stderr') {
+          stderr += chunk.toString();
+
+          if (stderr.length > 8192) {
+            truncated = true;
+            stderr = stderr.slice(-8192);
+          }
+        }
+      },
+    );
+    return readProbe(output);
+  } catch (error) {
+    if (
+      !(error instanceof DaemonMeasurementFailure) ||
+      signal?.aborted ||
+      error.diagnostic.failureKind === 'cancelled'
+    ) {
+      throw error;
+    }
+
+    const lines = new Set(stderr.split(/\r?\n/).slice(truncated ? 1 : 0, -1));
+    const container = acknowledgedId(cidfile);
+    const stage = milestones.find((phase) => lines.has('system-capacity-probe:' + phase));
+    const events = container ? await observedEvents(docker, container, started) : [];
+    const observation: ProbeObservation = {
+      ...(lines.has("Unable to find image '" + probeImage + "' locally")
+        ? { pullRequested: true }
+        : {}),
+      ...(container ? { creationAcknowledged: true } : {}),
+      ...(stage ? { milestone: stage } : {}),
+      ...(events.length ? { events } : {}),
+    };
+
+    if (Object.keys(observation).length) {
+      error.diagnostic.probe = observation;
+    }
+
+    throw error;
+  } finally {
+    try {
+      fs.rmSync(directory, { recursive: true, force: true });
+    } catch {
+      // This private scratch holds only the local acknowledgment. Do not mask the result.
+    }
+  }
+}
+
 async function measureDaemon(
   context: CleanupContext,
   process: LifecycleProcess,
@@ -317,38 +493,7 @@ async function measureDaemon(
 
     const volume = 'system-ci-capacity-' + authority.slice(0, 24) + '-' + context.projectId;
     await selectVolume(docker, volume, authority + '/' + context.projectId, context.signal);
-    const output = await daemonCommand(
-      docker,
-      'probe-run',
-      [
-        'run',
-        '--rm',
-        '--interactive',
-        '--network',
-        'none',
-        '--read-only',
-        '--memory',
-        '64m',
-        '--cpus',
-        '0.25',
-        '--pids-limit',
-        '32',
-        '--cap-drop',
-        'ALL',
-        '--security-opt',
-        'no-new-privileges',
-        '--mount',
-        'type=volume,source=' + volume + ',target=' + volumeTarget + ',readonly,volume-nocopy',
-        '--entrypoint',
-        'node',
-        probeImage,
-        '-',
-      ],
-      120_000,
-      context.signal,
-      '(' + daemonCapacityProbe.toString() + ')()',
-    );
-    return readProbe(output);
+    return await runProbe(docker, volume, context.signal);
   } catch (error) {
     const diagnostic: DaemonDiagnostic =
       error instanceof DaemonMeasurementFailure
