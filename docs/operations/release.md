@@ -71,6 +71,13 @@ step that was running. Its `code` records the sanitized failure. For
 `public-upgrade-source-archive-failed`, the preparer keeps any previously
 completed archive until its replacement has been written and checksummed.
 
+For a failed native firewall stage, the candidate's `results.json` identifies
+whether owner validation, archive loading, image identity verification, the module
+check, namespace verification or the host reboot failed. The read-only module check has a
+30-second execution limit inside the verifier container. Scheduling that container
+uses the candidate's overall deadline. A Docker client timeout leaves the remote
+outcome uncertain. The candidate records the failure and cleans up its owned daemon.
+
 For a public upgrade, inspect `system-bootstrapper upgrade --operation status`
 with the saved plan directory. An interrupted or failed apply records
 `lastActivePhase` and, when available, a structured native failure. The CLI

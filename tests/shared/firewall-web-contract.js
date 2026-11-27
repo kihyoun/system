@@ -206,7 +206,6 @@ test('the normal candidate runs the firewall check after HTTPS preparation and a
 test('the source-bound verifier smoke exits with stdin held open and preserves native helper bounds', async t => {
   const { spawn } = require('node:child_process');
   const { once } = require('node:events');
-  const path = require('node:path');
   const modules = path.resolve(__dirname, '../../apps/bootstrapper/dist');
   const { nativeProcess } = require(path.join(modules, 'common/runtime/process'));
   const run = nativeProcess.run.bind(nativeProcess);
@@ -248,7 +247,7 @@ test('the source-bound verifier smoke exits with stdin held open and preserves n
     child.stdout.on('data', bytes => { output += bytes; });
     child.stderr.on('data', bytes => { stderr += bytes; });
     try {
-      assert.deepEqual(await once(child, 'close', { signal: AbortSignal.timeout(5000) }), [0, null],
+      assert.deepEqual(await once(child, 'close', { signal: AbortSignal.timeout(40000) }), [0, null],
         'the emitted program should complete with its stdin pipe held open');
       assert.equal(child.stdin.writableEnded, false);
       assert.equal(stderr, '');
@@ -343,7 +342,8 @@ function nativeCandidate(t, stopAt, failure, deadline) {
             whitelistIsolation: true, localOriginBlocked: true, migrationRollback: true,
           }));
         }
-        assert.deepEqual(JSON.parse(options.input), { action: 'module-smoke' });
+        assert(args.at(-1).includes('module-smoke') && !args.slice(4).includes('-i'));
+        assert.equal(options.input, undefined);
         return step('module-smoke', '{"loaded":true}');
       default: assert.fail('unexpected Docker operation');
     }

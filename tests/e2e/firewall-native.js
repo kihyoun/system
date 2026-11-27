@@ -5,6 +5,24 @@ const path=require('node:path');
 const ownership='com.system-bootstrapper.test-run';
 const {firewallReceipt:sanitize,firewallHostReceipt:sanitizeHost}=require('../../apps/bootstrapper/dist/modules/firewall/proof');
 
+const specificFailures=new Set([
+  'canceled-or-overall-timeout','candidate-overall-timeout','candidate-cleanup-timeout',
+  'firewall-native-private-owner-required','firewall-native-verification-image-required',
+  'firewall-native-verification-image-mismatch','firewall-native-evidence-invalid',
+  'firewall-host-reboot-evidence-invalid',
+]);
+
+async function operation(name,action) {
+  try {
+    return await action();
+  } catch(cause) {
+    if(specificFailures.has(cause?.message))throw cause;
+    throw Object.assign(new Error('firewall-native-'+name+'-failed',{cause}),{
+      exitCode:cause?.exitCode,systemCode:cause?.systemCode,
+    });
+  }
+}
+
 async function ownedVerifier(candidate) {
   const {id,name,daemon,resources,spec}=candidate;
   const archive=spec.firewallVerifier;
@@ -43,31 +61,39 @@ async function verifyImage(candidate,archive) {
 }
 
 async function run(candidate) {
-  const archive=await ownedVerifier(candidate);
-  await candidate.inner(['load'],{inputFile:archive.archive,timeout:300000,boundedTransport:true});
-  await verifyImage(candidate,archive);
-  await require('./firewall-web').verifierSmoke(candidate,archive.id);
-  const output=await candidate.inner(['run','--rm','--pull','never','--network','none','--read-only',
-    '--memory','256m','--cpus','1','--pids-limit','128',
-    '--cap-drop','ALL','--cap-add','SYS_ADMIN','--cap-add','NET_ADMIN','--cap-add','NET_BIND_SERVICE',
-    '--security-opt','no-new-privileges','--security-opt','seccomp=unconfined',
-    '--tmpfs','/tmp:rw,size=64m,mode=1777','--entrypoint','node',archive.id,
-    '/system/tests/firewall/namespace.js'],{timeout:90000,boundedTransport:true});
-  const proof=sanitize(JSON.parse(output));
-  assert(proof,'firewall-native-evidence-invalid');
+  const archive=await operation('owner-validation',()=>ownedVerifier(candidate));
+  await operation('verifier-archive-load',()=>candidate.inner(['load'],{
+    inputFile:archive.archive,timeout:300000,boundedTransport:true,
+  }));
+  await operation('verifier-image-check',()=>verifyImage(candidate,archive));
+  await operation('module-smoke',()=>require('./firewall-web').verifierSmoke(candidate,archive.id));
+  const proof=await operation('namespace-proof',async()=>{
+    const output=await candidate.inner(['run','--rm','--pull','never','--network','none','--read-only',
+      '--memory','256m','--cpus','1','--pids-limit','128',
+      '--cap-drop','ALL','--cap-add','SYS_ADMIN','--cap-add','NET_ADMIN','--cap-add','NET_BIND_SERVICE',
+      '--security-opt','no-new-privileges','--security-opt','seccomp=unconfined',
+      '--tmpfs','/tmp:rw,size=64m,mode=1777','--entrypoint','node',archive.id,
+      '/system/tests/firewall/namespace.js'],{timeout:90000,boundedTransport:true});
+    const receipt=sanitize(JSON.parse(output));
+    assert(receipt,'firewall-native-evidence-invalid');
+    return receipt;
+  });
   candidate.evidence={...candidate.evidence,firewallNative:proof};
 }
 
 async function runHost(candidate) {
-  const archive=await ownedVerifier(candidate);
-  await verifyImage(candidate,archive);
-  const output=await candidate.inner(['run','--rm','--pull','never','--network','none','--read-only',
-    '--memory','4g','--cpus','2','--pids-limit','256','--cap-drop','ALL',
-    '--security-opt','no-new-privileges','--tmpfs','/tmp:rw,size=3g,mode=1777',
-    '--entrypoint','node',archive.id,'/system/tests/firewall/systemd-guest.js'],
-  {timeout:1200000,boundedTransport:true});
-  const proof=sanitizeHost(JSON.parse(output));
-  assert(proof,'firewall-host-reboot-evidence-invalid');
+  const archive=await operation('owner-validation',()=>ownedVerifier(candidate));
+  await operation('verifier-image-check',()=>verifyImage(candidate,archive));
+  const proof=await operation('host-reboot',async()=>{
+    const output=await candidate.inner(['run','--rm','--pull','never','--network','none','--read-only',
+      '--memory','4g','--cpus','2','--pids-limit','256','--cap-drop','ALL',
+      '--security-opt','no-new-privileges','--tmpfs','/tmp:rw,size=3g,mode=1777',
+      '--entrypoint','node',archive.id,'/system/tests/firewall/systemd-guest.js'],
+    {timeout:1200000,boundedTransport:true});
+    const receipt=sanitizeHost(JSON.parse(output));
+    assert(receipt,'firewall-host-reboot-evidence-invalid');
+    return receipt;
+  });
   candidate.evidence={...candidate.evidence,firewallHost:proof};
 }
 

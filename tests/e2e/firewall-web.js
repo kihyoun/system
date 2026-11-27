@@ -232,11 +232,16 @@ const script = fn => 'let raw="";process.stdin.on("data",c=>raw+=c);process.stdi
   'catch{process.exitCode=1;}});';
 
 async function verifierSmoke(candidate, image) {
+  // This fixed check has no input. Start its verification clock inside the
+  // container, after the private daemon has scheduled the cold image.
+  const check = '(' + manage.toString() + ')({action:"module-smoke"})' +
+    '.then(value=>process.stdout.write(JSON.stringify(value)),()=>{process.exitCode=1;});';
   const output = await candidate.inner([
-    'run', '--rm', '--pull', 'never', '-i', '--network', 'none', '--read-only',
+    'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '128m', '--cpus', '0.5',
-    '--pids-limit', '24', '--entrypoint', 'node', image, '-e', script(manage),
-  ], { ...transport, input: JSON.stringify({ action: 'module-smoke' }) });
+    '--pids-limit', '24', '--entrypoint', '/usr/bin/timeout', image,
+    '--kill-after=5s', '30s', 'node', '-e', check,
+  ]);
   assert.deepEqual(JSON.parse(output), { loaded: true }, 'firewall-verifier-module-layout-invalid');
 }
 
