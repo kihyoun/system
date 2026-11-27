@@ -11,7 +11,7 @@ const trust=require('../../apps/bootstrapper/dist/modules/host-bootstrap/caVerif
 const {buildWithJobCache}=require('../../apps/bootstrapper/dist/modules/cleanup/buildCache');
 const {cleanupAuthority}=require('../../apps/bootstrapper/dist/modules/cleanup/authority');
 const {ManagedChildProcess}=require('../../apps/bootstrapper/dist/common/runtime/managedChild');
-const {contextSourcePath,controllerDockerfile}=require('../../apps/bootstrapper/dist/modules/ci/contextSelection');
+const {contextSourcePath,controllerDockerfile,requireCandidateFirewall,MissingFirewallFixture}=require('../../apps/bootstrapper/dist/modules/ci/contextSelection');
 const {checkoutIdentity}=require('../../apps/bootstrapper/dist/modules/release/sourceIdentity');
 const {productVersion}=require('../../apps/bootstrapper/dist/common/runtime/productVersion');
 const {
@@ -103,6 +103,7 @@ async function prepare(){
   const source=checkoutIdentity(root,process.env.CI_COMMIT_SHA,
     (binary,args,options)=>execFileSync(binary,args,{...options,encoding:'utf8'}).trim());
   const {sourceLayout,sourceTree,wizardSourceTree}=source;
+  const hasFirewall=requireCandidateFirewall(trackedManifest.files,sourceLayout);
   const snapshot=validate(JSON.parse(fs.readFileSync(path.join(root,'assets/wizard-source/snapshot.json'),'utf8')));
   if(!sourceLayout||snapshot.sourceLayout!==sourceLayout||snapshot.wizardSourceTree!==wizardSourceTree||
     snapshot.sourceRevision!==process.env.CI_COMMIT_SHA||trackedManifest.sourceLayout!==sourceLayout||
@@ -145,11 +146,7 @@ async function prepare(){
   require('../bootstrapper/log-rotation-docker').run({helperImage:tags.candidate});
   run(['pull',defaults.nginx]);
   require('../persistence/http01-nginx-probe').run({helperImage:tags.candidate,nginxImage:defaults.nginx});
-  const hasFirewall=trackedManifest.files.includes(contextSourcePath(sourceLayout,'src/modules/firewall/rules.ts'));
   if(hasFirewall){
-    for(const fixture of ['namespace.js','prepare-guest.js','systemd-guest.js','systemd-workflow.js']){
-      if(!trackedManifest.files.includes('tests/firewall/'+fixture))throw Error('firewall-native-fixture-required');
-    }
     await build(['build','--provenance=false','--sbom=false','--target','firewall-verifier',...ownerLabels,
       '--label','org.system-bootstrapper.source-revision='+source.sourceRevision,
       '--label','org.system-bootstrapper.source-tree='+sourceTree,
@@ -204,6 +201,7 @@ async function prepare(){
   console.log('Prepared pinned full-platform candidate images for '+process.env.CI_COMMIT_SHA);
 }
 function preparationFailure(error){
+  if(error instanceof MissingFirewallFixture)return 'Candidate image preparation failed: '+error.message+'; regenerate the candidate context.';
   const known=new Set(['one-explicit-previous-public-upgrade-fixture-required','public-upgrade-repository-invalid',
     'cleanup-native-oci-image-handoff-required',
     'public-upgrade-download-redirect','public-upgrade-download-redirect-limit','previous-public-release-unavailable',

@@ -394,6 +394,12 @@ test('future publication config digests come from verified saved archive bytes i
 test('preparation diagnostics expose only bounded source-owned failure codes', () => {
   assert.match(preparationFailure(Error('previous-public-image-identity-mismatch')), /failed: previous-public-image-identity-mismatch;/);
   assert.match(preparationFailure(Error('previous-public-manifest-identity-mismatch')), /failed: previous-public-manifest-identity-mismatch;/);
+  const {requireCandidateFirewall}=require('../../apps/bootstrapper/dist/modules/ci/contextSelection');
+  const marker='apps/bootstrapper/src/modules/firewall/rules.ts';
+  assert.throws(()=>requireCandidateFirewall([marker,'operator-private-input'],'system-monorepo-v2'),error=>{
+    assert.equal(preparationFailure(error),'Candidate image preparation failed: firewall-native-fixture-required: tests/firewall/namespace.js; regenerate the candidate context.');
+    return true;
+  });
   assert.equal(preparationFailure(Error('secret token and private upstream output')),
     'Candidate image preparation failed: candidate-preparation-failed; see public build log.');
 });

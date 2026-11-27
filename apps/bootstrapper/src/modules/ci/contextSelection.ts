@@ -29,9 +29,38 @@ const excludedCodeql =
   /(^|\/)(node_modules|dist|test-results|\.test-context|\.candidate-context|\.codeql-context|\.projects\.env)(\/|$)/;
 export const runtimeDockerfile = 'containers/bootstrapper/Dockerfile';
 export const controllerDockerfile = 'containers/controller/Dockerfile';
+const firewallCandidateFixtures = [
+  'tests/firewall/namespace.js',
+  'tests/firewall/legacyFixture.js',
+  'tests/firewall/prepare-guest.js',
+  'tests/firewall/systemd-guest.js',
+  'tests/firewall/systemd-workflow.js',
+] as const;
+
+export class MissingFirewallFixture extends Error {
+  constructor(readonly fixture: (typeof firewallCandidateFixtures)[number]) {
+    super('firewall-native-fixture-required: ' + fixture);
+  }
+}
 
 export function contextSourcePath(layout: MonorepoSourceLayout | undefined, name: string): string {
   return layout === 'system-monorepo-v2' ? sourceResourcePath(name) : name;
+}
+
+export function requireCandidateFirewall(files: string[], layoutValue: unknown): boolean {
+  const layout = committedSourceLayout(layoutValue);
+
+  if (!files.includes(contextSourcePath(layout, 'src/modules/firewall/rules.ts'))) {
+    return false;
+  }
+
+  for (const fixture of firewallCandidateFixtures) {
+    if (!files.includes(fixture)) {
+      throw new MissingFirewallFixture(fixture);
+    }
+  }
+
+  return true;
 }
 
 function sourcePath(name: string): boolean {
@@ -144,8 +173,7 @@ export function contextSelection(layoutValue: unknown) {
         '.dockerignore',
         'tests/e2e/acme-host-runtime.js',
         'tests/e2e/cleanup-native-fixture.js',
-        'tests/firewall/namespace.js',
-        'tests/firewall/legacyFixture.js',
+        ...firewallCandidateFixtures,
       ].includes(name)
     );
   };

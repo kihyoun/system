@@ -113,6 +113,21 @@ try {
     const firewallProvider = sourceResourcePath('src/modules/firewall/definitions.ts');
     put(firewallProvider, fs.readFileSync(path.join(source, firewallProvider)));
     put('infrastructure/firewall/private.env', 'never staged into a build\n');
+    const firewallMarker = sourceResourcePath('src/modules/firewall/rules.ts');
+    put(firewallMarker, fs.readFileSync(path.join(source, firewallMarker)));
+    const firewallFixturePaths = [
+      'tests/firewall/namespace.js',
+      'tests/firewall/legacyFixture.js',
+      'tests/firewall/prepare-guest.js',
+      'tests/firewall/systemd-guest.js',
+      'tests/firewall/systemd-workflow.js',
+    ].sort();
+    const firewallFixtureBytes = new Map(
+      firewallFixturePaths.map(name => [name, fs.readFileSync(path.join(source, name))]),
+    );
+    for (const [name, bytes] of firewallFixtureBytes) put(name, bytes);
+    put('tests/firewall/service.js', 'component test outside the candidate fixture set\n');
+    put('tests/firewall/private.env', 'private test fixture\n');
     for(const name of ['package-lock.json','tsconfig.json','src/cli/main.ts',
       'src/common/publicPayload.ts','src/modules/ci/codeql.service.ts']){
       put(sourceResourcePath(name),'committed fixture\n');
@@ -140,11 +155,23 @@ try {
     const {ContextPreparationService}=require('../../apps/bootstrapper/dist/modules/ci/contextPreparation.service');
     const {CodeqlContextService}=require('../../apps/bootstrapper/dist/modules/ci/codeqlContext.service');
     for (const name of firewallInputs) put(name, 'uncommitted policy must not be used\n');
+    for (const name of firewallFixturePaths) put(name, 'uncommitted firewall fixture\n');
+    put('tests/firewall/untracked.js', 'untracked firewall fixture\n');
     const context=new ContextPreparationService(committedContext);
     const codeql = new CodeqlContextService(committedContext);
+    const candidate = context.prepareCandidate(nested);
+    const candidateOutput = path.join(nested, '.candidate-context');
+    const candidateArchive = path.join(candidateOutput, 'context.tar');
+    const candidateEntries = execFileSync('tar', ['-tf', candidateArchive], { encoding: 'utf8' }).split('\n');
+    const isFirewallFixture = name => name.startsWith('tests/firewall/') && !name.endsWith('/');
+    assert.deepStrictEqual(candidate.files.filter(isFirewallFixture).sort(), firewallFixturePaths);
+    assert.deepStrictEqual(candidateEntries.filter(isFirewallFixture).sort(), firewallFixturePaths);
+    for (const [name, bytes] of firewallFixtureBytes) {
+      assert.deepStrictEqual(execFileSync('tar', ['-xOf', candidateArchive, name]), bytes, name);
+    }
     const prepared=[
       ['.test-context',context.prepareContext(nested),'apps/bootstrapper/src/cli/main.ts'],
-      ['.candidate-context',context.prepareCandidate(nested),'apps/bootstrapper/Dockerfile.controller'],
+      ['.candidate-context',candidate,'apps/bootstrapper/Dockerfile.controller'],
       ['.wizard-browser-context',prepareWizardBrowser(nested),'apps/wizard/Dockerfile'],
       ['.codeql-context',codeql.prepare(nested),'apps/wizard/src/index.tsx'],
     ];
@@ -197,11 +224,38 @@ try {
     assert.equal(malformed.stdout, '');
     assert.equal(malformed.stderr, 'Package asset preparation failed (firewall definitions).\n');
 
+    const missingFixture = 'tests/firewall/systemd-workflow.js';
+    git(nested, 'rm', '--cached', missingFixture);
+    git(nested, 'commit', '-m', 'Missing committed native firewall fixture');
+    put('assets/wizard-source/snapshot.json', JSON.stringify(pack(nested)));
+    fs.rmSync(candidateOutput, { recursive: true });
+    assert(fs.existsSync(path.join(nested, missingFixture)), 'The missing fixture is still in the working tree');
+    assert.throws(() => context.prepareCandidate(nested), {
+      message: 'firewall-native-fixture-required: tests/firewall/systemd-workflow.js',
+    });
+    assert(!fs.existsSync(candidateOutput), 'Candidate preparation refuses before creating its output directory');
+    const failedCandidate = spawnSync(process.execPath, [
+      path.join(source, 'apps/bootstrapper/dist/cli/main.js'), 'ci', 'prepare-candidate', nested,
+    ], { encoding: 'utf8' });
+    assert.ifError(failedCandidate.error);
+    assert.strictEqual(failedCandidate.status, 1, failedCandidate.stderr);
+    assert.strictEqual(failedCandidate.stdout, '');
+    const diagnostic = failedCandidate.stderr.split('\n').find(line => line.startsWith('{'));
+    assert(diagnostic, failedCandidate.stderr);
+    assert.deepStrictEqual(JSON.parse(diagnostic), {
+      stage: 'ci',
+      operation: 'prepare-candidate',
+      reason: 'firewall-native-fixture-required',
+      fixture: 'tests/firewall/systemd-workflow.js',
+    });
+    assert(!failedCandidate.stderr.includes(nested), 'Preparation diagnostics omit the private checkout path');
+    assert(!fs.existsSync(candidateOutput), 'The CLI refuses before creating its output directory');
+
     git(nested, 'rm', '-f', firewallInputs[0]);
     git(nested, 'commit', '-m', 'Missing committed firewall build input');
     put('assets/wizard-source/snapshot.json', JSON.stringify(pack(nested)));
     assert.throws(() => codeql.prepare(nested), /Committed package build input is missing: infrastructure\/firewall\/nftables\.json/);
-    console.log('PASS: canonical build contexts preserve committed firewall bytes and the CodeQL tooling projection builds its package assets.');
+    console.log('PASS: canonical contexts preserve committed firewall bytes, require native candidate fixtures, and stage CodeQL package assets.');
   } finally {
     fs.rmSync(nested,{recursive:true,force:true});
   }

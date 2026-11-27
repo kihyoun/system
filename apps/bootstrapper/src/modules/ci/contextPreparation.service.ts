@@ -2,7 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Injectable } from '@nestjs/common';
 import { CommittedContextService, contextHash } from './committedContext.service';
-import { contextSelection, controllerDockerfile } from './contextSelection';
+import {
+  contextSelection,
+  controllerDockerfile,
+  requireCandidateFirewall,
+} from './contextSelection';
 import { sourceMetadata } from '../source-preparation/wizardSource.service';
 export interface PreparedContext {
   revision: string;
@@ -50,6 +54,10 @@ export class ContextPreparationService {
         throw Error('The committed test build inputs are incomplete.');
       }
     } else {
+      requireCandidateFirewall(
+        files.map((file) => file.name),
+        snapshot.sourceLayout,
+      );
       const wizardInputs =
         snapshot.version >= 2
           ? ['Dockerfile', 'nginx/nginx.conf', 'package.json', 'package-lock.json']

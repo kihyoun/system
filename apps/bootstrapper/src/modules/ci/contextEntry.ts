@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import path from 'node:path';
 import { NestFactory } from '@nestjs/core';
 import { ContextModule } from './context.module';
+import { MissingFirewallFixture } from './contextSelection';
 import { ContextPreparationService } from './contextPreparation.service';
 import { WizardBrowserContextService } from './wizardBrowserContext.service';
 import { CodeqlContextService } from './codeqlContext.service';
@@ -34,6 +35,19 @@ export async function contextMain(
     }
 
     return app.get(CodeqlContextService).prepare(root, environment);
+  } catch (error) {
+    if (error instanceof MissingFirewallFixture) {
+      console.error(
+        JSON.stringify({
+          stage: 'ci',
+          operation: action,
+          reason: 'firewall-native-fixture-required',
+          fixture: error.fixture,
+        }),
+      );
+    }
+
+    throw error;
   } finally {
     await app.close();
   }
