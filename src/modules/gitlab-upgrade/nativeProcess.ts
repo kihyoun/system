@@ -28,7 +28,7 @@ export class NativeUpgradeProcessFailure extends Error {
 export function run(binary: string, args: string[], options: CommandOptions = {}) {
   const r = spawnSync(binary, args, {
     encoding: 'utf8',
-    timeout: options.timeout || 180000,
+    timeout: options.timeout === null ? undefined : options.timeout || 180000,
     maxBuffer: 8 * 1024 * 1024,
     input: options.input,
     cwd: options.cwd,

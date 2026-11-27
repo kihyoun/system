@@ -183,6 +183,65 @@ function nativeProof(args, proof={}) {
     assert.equal(sleeps,20);
     if(['restarting','removing'].includes(scenario))assert.equal(commands,0,'No HTTP/SQL command may run during removal or restart.');
   }
+  for (const scenario of ['inspect','http','sql','schema','late-schema','last-gate','other-failure']) {
+    let time=0, privateDirectory=false, cleanups=0, inspections=0;
+    const timeout=Object.assign(Error('private-probe-timed-out'),{failureKind:'timeout'});
+    const primary=Object.assign(Error('native-stage-exited'),{failureKind:'nonzero-exit',exitCode:23});
+    const ready=new Upgrade({...base,readyTimeoutSeconds:60},{
+      now:()=>time,
+      sleep:async ms=>{assert(ms<=60000-time);time+=ms;},
+      run(_binary,args,options){
+        const remaining=60000-time;
+        assert(options.timeout>0&&options.timeout<=remaining);
+        assert(options.watchdogTimeout>=options.timeout&&options.watchdogTimeout<=remaining);
+        if(args[0]==='inspect'){
+          if(scenario==='inspect'||(scenario==='last-gate'&&++inspections===3)){
+            time+=options.timeout;
+            throw timeout;
+          }
+          time+=scenario==='http'?59000:500;
+          return JSON.stringify([running]);
+        }
+        if(args.includes('curl')){
+          assert(args.includes(running.Id));
+          if(scenario==='http'){time+=options.timeout;throw timeout;}
+          if(scenario==='last-gate')throw Object.assign(Error('curl-not-ready'),{exitCode:22});
+          time+=1000;
+          return '';
+        }
+        if(args.includes('db:migrate:status')){
+          assert(args.includes(running.Id));
+          time+=options.timeout;
+          if(scenario==='late-schema')return 'up 123 fixture';
+          if(scenario==='other-failure')throw primary;
+          throw timeout;
+        }
+        if(args.includes('mktemp'))privateDirectory=true;
+        if(args.includes('rm')){
+          assert(privateDirectory);
+          cleanups++;
+          privateDirectory=false;
+          if(scenario==='sql')throw Error('private-cleanup-failed');
+          return '';
+        }
+        if(args.includes('/opt/gitlab/embedded/bin/psql')&&scenario==='sql'){
+          time+=options.timeout;
+          throw timeout;
+        }
+        time+=1000;
+        return nativeProof(args);
+      }
+    });
+    ready.verifyMounts=()=>{};
+    const gates={inspect:'restarting',http:'http',sql:'background-migrations',schema:'database-migrations','late-schema':'database-migrations','last-gate':'http'};
+    await assert.rejects(ready.ready(release.toVersion,ids.next),error=>{
+      if(scenario==='other-failure')assert.equal(error,primary);
+      else assert.equal(error.message,'upgrade-readiness-timeout-'+gates[scenario]);
+      return true;
+    });
+    assert(time<=60000);
+    if(['sql','schema','late-schema','other-failure'].includes(scenario))assert.equal(cleanups,1);
+  }
   const {GitlabPreflightService}=require('../../dist/modules/gitlab-preflight/gitlabPreflight.service');
   const probe=new GitlabPreflightService(new (require('../../dist/modules/gitlab-preflight/gitlabDatabase.service').GitlabDatabaseService)()), probeCommands=[], probeInputs=[];
   const topology='production:\n  main: &db\n    adapter: postgresql\n    username: gitlab\n    database: main_data\n    host: /var/opt/gitlab/postgresql\n  ci:\n    <<: *db\n    database: ci_data\n    database_tasks: false\n';
@@ -192,6 +251,23 @@ function nativeProof(args, proof={}) {
     if(args.includes('/opt/gitlab/embedded/bin/psql')){probeCommands.push(args);assert(args.includes('--user')&&args[args.indexOf('--user')+1]==='991:991');assert(args.includes('env')&&args.includes('-i'));assert(args.includes('--no-password'));assert(args.includes('--set=ON_ERROR_STOP=1'));assert.match(args[args.indexOf('--command')+1],/^BEGIN READ ONLY; SELECT COUNT\(\*\)/);return args.some(value=>value.includes('p_ci_builds'))?'3':args.includes('service=database0')?'2':'4';}
     return nativeProof(args,{topology});
   }});
+  for (const phase of ['connection-file','query','close']) {
+    const first=Error('original-'+phase),cleanup=Error('cleanup-failed');
+    let removed=0;
+    await assert.rejects(probe.probe(running.Id,{
+      command(args){
+        if(phase==='connection-file'&&args.includes('install'))throw first;
+        if(phase==='query'&&args.includes('/opt/gitlab/embedded/bin/psql'))throw first;
+        return nativeProof(args);
+      },
+      cleanup(args){
+        assert.deepEqual(args,['exec',running.Id,'rm','-rf','--','/tmp/system-bootstrapper-gitlab-probe.abcdefghij']);
+        removed++;
+        throw cleanup;
+      },
+    }), error=>error===(phase==='close'?cleanup:first));
+    assert.equal(removed,1);
+  }
   assert.equal(proof.runningJobs,3);assert.equal(proof.unfinishedBackgroundMigrations,6);assert.equal(probeCommands.length,3);
   for(const args of probeCommands.filter(args=>!args.some(value=>value.includes('p_ci_builds'))))assert(args.some(value=>value.includes('status NOT IN (3, 6)')));
   const jobsQuery=probeCommands.find(args=>args.some(value=>value.includes('p_ci_builds')));assert(jobsQuery.includes('service=database1'));assert(probeInputs.some(value=>value.includes('dbname=main_data')&&value.includes('dbname=ci_data')&&value.includes('user=gitlab')));

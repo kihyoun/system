@@ -24,8 +24,9 @@ import {
   CHECKPOINT_JSON_MAX_BYTES,
 } from './policy';
 
-// Cold-copy size and throughput are operator-dependent, not service readiness.
-const checkpointIo = { timeout: 1800000 };
+// Cold I/O has no readiness deadline. Its watchdog owns local process-group
+// settlement; the verified checkpoint and restore marker gate subsequent writers.
+const checkpointIo = { timeout: null };
 
 @Injectable()
 export class UpgradeCheckpointService {

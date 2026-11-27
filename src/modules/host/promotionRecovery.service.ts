@@ -25,6 +25,10 @@ export class PromotionRecoveryService {
     } finally {
       try {
         this.port.finish(failed);
+      } catch (error) {
+        if (!failed) {
+          throw error;
+        }
       } finally {
         this.active = false;
       }

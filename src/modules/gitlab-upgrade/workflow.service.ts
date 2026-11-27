@@ -247,7 +247,11 @@ export class UpgradeWorkflowService {
       return await session.migrate(value.plan);
     } catch (error) {
       if (!entered) {
-        session.unlock();
+        try {
+          session.unlock();
+        } catch {
+          // Preserve the planning failure while leaving unresolved leases for recovery.
+        }
       }
 
       throw error;

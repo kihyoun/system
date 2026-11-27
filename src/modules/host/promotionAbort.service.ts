@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { record } from '../release/sourceIdentity';
 import { cube } from '../storage/configuration';
 import { requireValue as ensure } from './install';
+import { readCopyHelper, verifyCopyHelper } from './controllerCheckpoint.service';
 import {
   ColdMaintenanceService,
   type ColdMaintenancePort,
@@ -85,15 +86,11 @@ export class PromotionAbortService {
     const helper = await this.port.helper();
 
     if (helper) {
-      const remaining = await this.port.inspectOptional(String(helper.name));
+      const copy = readCopyHelper(helper);
+      const remaining = await this.port.inspectOptional(copy.name);
 
       if (remaining) {
-        ensure(
-          record(record(remaining.Config).Labels)['org.system-bootstrapper.controller-copy'] ===
-            helper.owner,
-          'checkpoint-helper-ownership-changed',
-        );
-        await this.port.command(['rm', '--force', this.id(remaining)]);
+        await this.port.command(['rm', '--force', verifyCopyHelper(copy, remaining)], 30);
       }
     }
 

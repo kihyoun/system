@@ -53,6 +53,32 @@ test('owned local subprocess timeout kills its complete group and suppresses pri
     const completed=JSON.parse(fs.readFileSync(path.join(f.lease,'child.json'),'utf8'));assert.equal(completed.phase,'completed');assert(!activeGroup(completed.group));
   }
 });
+test('guardian publishes a completed command only after orphaned live descendants drain',t=>{
+  const f=fixture(t),ready=path.join(f.state,'owned-descendant-ready');
+  const program=(ready)=>{
+    const {spawn}=require('node:child_process'),fs=require('node:fs');
+    const child=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>{});setTimeout(()=>process.exit(),15000);require('fs').writeFileSync(process.argv[1],String(process.pid))",ready],{stdio:'ignore'});
+    child.unref();setInterval(()=>{if(fs.existsSync(ready))process.exit(0);},10);
+  };
+  f.engine.ownedRun(process.execPath,['-e','('+program.toString()+')(process.argv[1])',ready],{timeout:3000});
+  const record=JSON.parse(fs.readFileSync(path.join(f.lease,'child.json'),'utf8'));
+  assert.equal(record.phase,'completed');
+  assert.equal(record.exitCode,0);
+  assert.equal(activeGroup(record.group),false);
+  const child=stat(Number(fs.readFileSync(ready,'utf8')));
+  assert(!child||child.state==='Z');
+});
+test('only cold GitLab native I/O can explicitly run without a wall-clock deadline',t=>{
+  const f=fixture(t),{parseJob}=require('../../dist/modules/gitlab-upgrade/childProcess');
+  assert.throws(()=>parseJob({binary:'docker',args:[],timeout:null}),/owner-invalid/);
+  assert.throws(()=>parseJob({binary:'rsync',args:[]}),/owner-invalid/);
+  assert.equal(parseJob({binary:'rsync',args:[],timeout:null}).timeout,null);
+  assert.match(f.engine.ownedRun('du',['-sb',f.state],{timeout:null}),/^\d+\s/);
+  const record=JSON.parse(fs.readFileSync(path.join(f.lease,'child.json'),'utf8'));
+  assert.equal(record.deadline,null);
+  assert.equal(record.phase,'completed');
+  assert.equal(activeGroup(record.group),false);
+});
 test('journaled watchdog finishes local copy work even when the invoking helper is killed',async t=>{
   const f=fixture(t),done=path.join(f.state,'copy-completed');
   const program=function(modulePath,raw,state,done){

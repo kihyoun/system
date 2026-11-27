@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { parseDocument } from 'yaml';
 export interface GitlabDatabasePort {
   command(args: string[], timeout: number, input?: string): string | Promise<string>;
+  cleanup?(args: string[], timeout: number): string | Promise<string>;
 }
 export interface GitlabDatabaseSession {
   main: number;
@@ -191,6 +192,10 @@ export class GitlabDatabaseService {
       throw Error('gitlab-preflight-private-directory-invalid');
     }
 
+    const remove = () => {
+      const args = ['exec', containerId, 'rm', '-rf', '--', directory];
+      return port.cleanup ? port.cleanup(args, 60) : port.command(args, 60);
+    };
     try {
       const privateFile = async (filename: string, value: string) => {
         await exec(['install', '-m', '0600', '/dev/null', filename]);
@@ -282,12 +287,17 @@ export class GitlabDatabaseService {
             return;
           }
 
-          await exec(['rm', '-rf', '--', directory]);
+          await remove();
           closed = true;
         },
       };
     } catch (error) {
-      await exec(['rm', '-rf', '--', directory]);
+      try {
+        await remove();
+      } catch {
+        // Preserve the failure which interrupted connection-file preparation.
+      }
+
       throw error;
     }
   }

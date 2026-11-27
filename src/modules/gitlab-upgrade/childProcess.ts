@@ -17,7 +17,7 @@ export interface WorkerJob {
   input?: string | Buffer;
 }
 export interface ChildJob extends WorkerJob {
-  timeout: number;
+  timeout: number | null;
 }
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -67,6 +67,10 @@ export function parseWorkerJob(value: unknown): WorkerJob {
 export function parseJob(value: unknown): ChildJob {
   const job = parseWorkerJob(value),
     timeout = object(value).timeout;
+
+  if (timeout === null && ['du', 'rsync'].includes(job.binary)) {
+    return { ...job, timeout };
+  }
 
   if (
     typeof timeout !== 'number' ||
@@ -172,7 +176,7 @@ export async function watchdog(directory: string): Promise<void> {
     watchdogStart: watchdogIdentity.start,
     group,
     workerStart: workerIdentity.start,
-    deadline: uptime() + job.timeout / 1000 + 3,
+    deadline: job.timeout === null ? null : uptime() + job.timeout / 1000 + 3,
     phase: 'running',
     exitCode: undefined as number | undefined,
   };
@@ -198,31 +202,73 @@ export async function watchdog(directory: string): Promise<void> {
     }
   };
   let hardKillTimer: NodeJS.Timeout | undefined;
-  const timeout = setTimeout(() => {
-    expired = true;
-    kill('SIGTERM');
-    hardKillTimer = setTimeout(() => kill('SIGKILL'), 2000);
-  }, job.timeout);
+  let drainTimer: NodeJS.Timeout | undefined;
+  let stopFailure: unknown;
+  let stopUnconfirmed: (error: Error) => void;
+  const settlement = new Promise<never>((_, reject) => {
+    stopUnconfirmed = reject;
+  });
+  const requestStop = () => {
+    drainTimer ??= setTimeout(() => {
+      stopUnconfirmed(Error('operation-group-still-running', { cause: stopFailure }));
+    }, 4000);
+    try {
+      kill('SIGTERM');
+      hardKillTimer ??= setTimeout(() => {
+        try {
+          kill('SIGKILL');
+        } catch (error) {
+          stopFailure = error;
+        }
+      }, 2000);
+    } catch (error) {
+      stopFailure = error;
+    }
+  };
+  const timeout =
+    job.timeout === null
+      ? undefined
+      : setTimeout(() => {
+          expired = true;
+          requestStop();
+        }, job.timeout);
+  process.on('SIGTERM', requestStop);
+  const detached = (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EPIPE' && error.code !== 'ECONNRESET') {
+      throw error;
+    }
+  };
+  process.stdout.on('error', detached);
+  process.stderr.on('error', detached);
   child.stdout.pipe(process.stdout);
   child.stderr.pipe(process.stderr);
   const completion = new Promise<number | null>((resolve, reject) => {
     child.on('error', reject);
     child.on('exit', resolve);
   });
+  child.stdin.on('error', () => requestStop());
   child.stdin.end(JSON.stringify(job));
-  const code = await completion;
-  clearTimeout(timeout);
-
-  if (hardKillTimer) {
+  let code: number | null;
+  try {
+    code = await Promise.race([completion, settlement]);
+  } finally {
+    clearTimeout(timeout);
     clearTimeout(hardKillTimer);
+    clearTimeout(drainTimer);
+    process.off('SIGTERM', requestStop);
   }
 
   if (activeGroup(group)) {
     kill('SIGTERM');
     await new Promise((resolve) => setTimeout(resolve, 100));
+    const until = performance.now() + 2000;
+    while (activeGroup(group) && performance.now() < until) {
+      kill('SIGKILL');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
 
     if (activeGroup(group)) {
-      kill('SIGKILL');
+      throw Error('operation-group-still-running', { cause: stopFailure });
     }
   }
 

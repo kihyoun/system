@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { options } from './policy';
 import type {
   UpgradeOptions,
@@ -19,7 +20,7 @@ import type {
   PublicPrerequisiteExecution,
 } from './types';
 import { UpgradeGuardianService } from './guardian.service';
-import { UpgradeRuntimeService } from './runtime.service';
+import { UpgradeRuntimeService, type UpgradeProbe } from './runtime.service';
 import { UpgradeRunnerService } from './runner.service';
 import { UpgradeCheckpointService } from './checkpoint.service';
 import { UpgradeWorkflowService } from './workflow.service';
@@ -59,7 +60,7 @@ export class UpgradeSession {
     this.publicExecution = dependencies.publicExecution;
     this.run = dependencies.run || ((binary, args, opts) => this.ownedRun(binary, args, opts));
     this.sleep = dependencies.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-    this.now = dependencies.now || Date.now;
+    this.now = dependencies.now || (() => performance.now());
     this.serviceData = dependencies.serviceData || '/srv/gitlab';
     this.seed = dependencies.seed || '/seed';
     this.certbot = dependencies.certbot || '/host-letsencrypt';
@@ -101,20 +102,24 @@ export class UpgradeSession {
     return this.capabilities.runtime.docker(this, args, opts);
   }
 
-  inspect(name: string): Container {
-    return this.capabilities.runtime.inspect(this, name);
+  inspect(name: string, opts?: CommandOptions): Container {
+    return this.capabilities.runtime.inspect(this, name, opts);
   }
 
   image(reference: string): string {
     return this.capabilities.runtime.image(this, reference);
   }
 
-  verifyMounts(container: Container): void {
-    return this.capabilities.runtime.verifyMounts(this, container);
+  verifyMounts(container: Container, probe?: UpgradeProbe): void {
+    return this.capabilities.runtime.verifyMounts(this, container, probe);
   }
 
-  preflight(version: string): Promise<Container> {
-    return this.capabilities.runtime.preflight(this, version);
+  preflight(
+    version: string,
+    probe?: UpgradeProbe,
+    expected?: Pick<Container, 'Id' | 'Image'>,
+  ): Promise<Container> {
+    return this.capabilities.runtime.preflight(this, version, probe, expected);
   }
 
   stop(): Promise<void> {

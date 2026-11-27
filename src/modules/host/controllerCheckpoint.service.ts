@@ -1,9 +1,81 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { ControllerLeaseService } from './controllerLease.service';
 import { requireValue as ensure, writePrivate } from './install';
 import { record } from '../release/sourceIdentity';
+import { assertOperationActive } from './operationCancellation';
+
+const copyLabel = 'org.system-bootstrapper.controller-copy';
+const containerId = /^[a-f0-9]{64}$/;
+const docker = ['docker', '--host=unix:///var/run/docker.sock'];
+const transportSeconds = 30;
+interface CopyHelper {
+  name: string;
+  owner: string;
+  image?: string;
+  id?: string;
+  source?: string;
+  destination?: string;
+}
+
+export function readCopyHelper(value: Record<string, unknown>): CopyHelper {
+  const { name, owner, image, id, source, destination } = value;
+  ensure(
+    typeof name === 'string' &&
+      /^system-controller-copy-[a-f0-9]{32}$/.test(name) &&
+      owner === name &&
+      (image === undefined
+        ? id === undefined && source === undefined && destination === undefined
+        : typeof image === 'string' &&
+          /^sha256:[a-f0-9]{64}$/.test(image) &&
+          (id === undefined || (typeof id === 'string' && containerId.test(id))) &&
+          typeof source === 'string' &&
+          path.isAbsolute(source) &&
+          typeof destination === 'string' &&
+          path.isAbsolute(destination)),
+    'controller-checkpoint-helper-record-invalid',
+  );
+  return value as unknown as CopyHelper;
+}
+
+export function verifyCopyHelper(helper: CopyHelper, row: Record<string, unknown>): string {
+  const id = row.Id;
+  ensure(
+    typeof id === 'string' &&
+      containerId.test(id) &&
+      (helper.id === undefined || helper.id === id) &&
+      row.Name === '/' + helper.name &&
+      record(record(row.Config).Labels)[copyLabel] === helper.owner,
+    'checkpoint-helper-ownership-changed',
+  );
+
+  if (helper.image !== undefined) {
+    ensure(
+      row.Image === helper.image &&
+        Array.isArray(row.Mounts) &&
+        row.Mounts.length === 2 &&
+        [
+          { source: helper.source, target: '/source', writable: false },
+          { source: helper.destination, target: '/destination', writable: true },
+        ].every(({ source, target, writable }) =>
+          (row.Mounts as unknown[])
+            .map(record)
+            .some(
+              (mount) =>
+                mount.Type === 'bind' &&
+                mount.Source === source &&
+                mount.Destination === target &&
+                mount.RW === writable,
+            ),
+        ),
+      'checkpoint-helper-image-or-mounts-changed',
+    );
+  }
+
+  return id as string;
+}
 
 type Entry = {
   path: string;
@@ -72,7 +144,10 @@ export function controllerInventory(root: string): Entry[] {
   return entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 export class ControllerCheckpointService {
-  constructor(readonly lease: ControllerLeaseService) {}
+  constructor(
+    readonly lease: ControllerLeaseService,
+    private readonly poll = () => sleep(1000),
+  ) {}
 
   verify(checkpoint: string, expected: string): void {
     const filename = path.join(checkpoint, 'cold-checkpoint.json'),
@@ -107,17 +182,28 @@ export class ControllerCheckpointService {
     }
   }
 
-  async copy(root: string, checkpoint: string, image: string): Promise<string> {
+  async copy(
+    root: string,
+    checkpoint: string,
+    image: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
     ensure(
-      path.isAbsolute(root) && path.isAbsolute(checkpoint) && image.length > 0,
+      path.isAbsolute(root) && path.isAbsolute(checkpoint) && /^sha256:[a-f0-9]{64}$/.test(image),
       'controller-checkpoint-inputs-required',
     );
     // A valid lease is required before taking even the first inventory.
     this.lease.guardFd;
+    assertOperationActive(signal);
     const sources = ['gitlab', 'configuration'].map((name) => ({
       name,
       source: path.join(root, name),
     }));
+    ensure(
+      fs.realpathSync(checkpoint) === checkpoint &&
+        sources.every(({ source }) => fs.realpathSync(source) === source),
+      'controller-checkpoint-path-changed',
+    );
     const initial = sources.map(({ source }) => controllerInventory(source));
     const size = initial.flat().reduce((sum, entry) => sum + (entry.bytes ?? 0), 0),
       space = fs.statfsSync(checkpoint);
@@ -131,80 +217,96 @@ export class ControllerCheckpointService {
       fs.mkdirSync(destination, { mode: 0o700 });
       const before = initial[index],
         helper = 'system-controller-copy-' + crypto.randomUUID().replaceAll('-', '');
-      writePrivate(
-        path.join(checkpoint, 'copy-helper.json'),
-        Buffer.from(JSON.stringify({ name: helper, owner: helper }) + '\n'),
+      const copy: CopyHelper = { name: helper, owner: helper, image, source, destination };
+      const saveHelper = () =>
+        writePrivate(
+          path.join(checkpoint, 'copy-helper.json'),
+          Buffer.from(JSON.stringify(copy) + '\n'),
+        );
+      const command = async (args: string[]) => {
+        assertOperationActive(signal);
+        return (await this.lease.command([...docker, ...args], transportSeconds)).toString().trim();
+      };
+      const inspect = async () => {
+        const rows: unknown = JSON.parse(await command(['inspect', copy.id!]));
+        ensure(Array.isArray(rows) && rows.length === 1, 'exact-container-inspection-required');
+        const row = record(rows[0]);
+        verifyCopyHelper(copy, row);
+        return record(row.State);
+      };
+
+      // Record a unique name before contacting Docker and a full ID before giving
+      // that container permission to start. Failed or interrupted requests leave
+      // the receipt for explicit recovery under the same live-state barriers.
+      saveHelper();
+      const id = await command([
+        'create',
+        '--name',
+        helper,
+        '--label',
+        copyLabel + '=' + helper,
+        '--network',
+        'none',
+        '--read-only',
+        '--user',
+        '0',
+        '--memory',
+        '256m',
+        '--cpus',
+        '1',
+        '--pids-limit',
+        '64',
+        '--mount',
+        'type=bind,src=' + source + ',dst=/source,readonly',
+        '--mount',
+        'type=bind,src=' + destination + ',dst=/destination',
+        '--entrypoint',
+        'rsync',
+        image,
+        '-a',
+        '--numeric-ids',
+        '--no-specials',
+        '--no-devices',
+        '--fsync',
+        ...excluded.map((name) => '--exclude=' + name),
+        '/source/',
+        '/destination/',
+      ]);
+      ensure(containerId.test(id), 'checkpoint-helper-identity-required');
+      copy.id = id;
+      saveHelper();
+      const created = await inspect();
+      ensure(
+        created.Status === 'created' && created.Running === false,
+        'controller-checkpoint-helper-start-state-invalid',
       );
-      const docker = ['docker', '--host=unix:///var/run/docker.sock'];
-      try {
-        await this.lease.command([
-          ...docker,
-          'run',
-          '--rm',
-          '--name',
-          helper,
-          '--label',
-          'org.system-bootstrapper.controller-copy=' + helper,
-          '--network',
-          'none',
-          '--read-only',
-          '--user',
-          '0',
-          '--memory',
-          '256m',
-          '--cpus',
-          '1',
-          '--pids-limit',
-          '64',
-          '--mount',
-          'type=bind,src=' + source + ',dst=/source,readonly',
-          '--mount',
-          'type=bind,src=' + destination + ',dst=/destination',
-          '--entrypoint',
-          'timeout',
-          image,
-          '-k',
-          '2',
-          '240',
-          'rsync',
-          '-a',
-          '--numeric-ids',
-          '--no-specials',
-          '--no-devices',
-          '--fsync',
-          ...excluded.map((name) => '--exclude=' + name),
-          '/source/',
-          '/destination/',
-        ]);
-      } catch (error) {
-        // The Docker client can fail while its remote helper is still writing.
-        // Inspection/cleanup runs under the same guardian and exact ownership.
-        let remaining: Record<string, unknown> | undefined;
-        try {
-          const inspected: unknown = JSON.parse(
-            (await this.lease.command([...docker, 'inspect', helper])).toString(),
-          );
-          ensure(
-            Array.isArray(inspected) && inspected.length === 1,
-            'exact-container-inspection-required',
-          );
-          remaining = record(inspected[0]);
-        } catch {
-          /* A missing helper is safe; an uncertain command still blocks subsequent lease operations. */
+      await command(['start', id]);
+
+      // Bound each daemon query. Running is an ownership observation. It says
+      // nothing about byte progress, which only the verified copy can prove.
+      while (true) {
+        const state = await inspect();
+        ensure(
+          state.OOMKilled === false &&
+            state.Dead === false &&
+            state.Paused === false &&
+            state.Restarting === false,
+          'controller-checkpoint-helper-state-invalid',
+        );
+
+        if (state.Status === 'exited' && state.Running === false) {
+          ensure(state.ExitCode === 0, 'controller-checkpoint-copy-failed');
+          break;
         }
 
-        if (remaining) {
-          ensure(
-            record(record(remaining.Config).Labels)['org.system-bootstrapper.controller-copy'] ===
-              helper,
-            'checkpoint-helper-ownership-changed',
-          );
-          ensure(typeof remaining.Id === 'string', 'checkpoint-helper-identity-required');
-          await this.lease.command([...docker, 'rm', '--force', remaining.Id as string]);
-        }
-
-        throw error;
+        ensure(
+          state.Status === 'running' && state.Running === true,
+          'controller-checkpoint-helper-state-invalid',
+        );
+        await this.poll();
       }
+      await command(['rm', id]);
+      assertOperationActive(signal);
       const after = controllerInventory(source),
         copied = controllerInventory(destination);
       ensure(

@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { record } from '../release/sourceIdentity';
 import { RuntimeVerificationService } from '../host-bootstrap/runtimeVerification.service';
 import { ControllerLeaseService } from './controllerLease.service';
-import { ControllerCheckpointService } from './controllerCheckpoint.service';
+import { ControllerCheckpointService, readCopyHelper } from './controllerCheckpoint.service';
 import { HostSourceService } from './source';
 import { RecoveryImageService } from './recoveryImages';
 import {
@@ -118,29 +118,61 @@ export class PromotionNativePortService implements PromotionAbortPort {
   }
 
   helper(): Row | null {
-    const filename = path.join(this.current().input.checkpoint, 'copy-helper.json');
-    return fs.existsSync(filename) ? record(JSON.parse(this.bytes(filename).toString())) : null;
-  }
+    const { config, input } = this.current();
+    const filename = path.join(input.checkpoint, 'copy-helper.json');
 
-  async inspectOptional(id: string): Promise<Row | null> {
-    try {
-      return await this.inspect(id);
-    } catch {
+    if (!fs.lstatSync(filename, { throwIfNoEntry: false })) {
       return null;
     }
+
+    const value = record(JSON.parse(this.bytes(filename).toString()));
+    const helper = readCopyHelper(value);
+
+    if (helper.image !== undefined) {
+      ensure(
+        ['gitlab', 'configuration'].some(
+          (name) =>
+            helper.source === path.join(config._root, name) &&
+            helper.destination === path.join(input.checkpoint, name),
+        ),
+        'checkpoint-helper-source-or-destination-changed',
+      );
+    }
+
+    return value;
   }
 
-  async inspect(id: string): Promise<Row> {
+  async inspectOptional(name: string): Promise<Row | null> {
+    ensure(
+      /^system-controller-copy-[a-f0-9]{32}$/.test(name),
+      'controller-checkpoint-helper-record-invalid',
+    );
+    const ids = (
+      await this.command(
+        ['ps', '--all', '--no-trunc', '--filter', 'name=^/' + name + '$', '--format', '{{.ID}}'],
+        30,
+      )
+    ).trim();
+
+    if (!ids) {
+      return null;
+    }
+
+    ensure(/^[a-f0-9]{64}$/.test(ids), 'exact-container-inspection-required');
+    return this.inspect(ids, 30);
+  }
+
+  async inspect(id: string, timeout = 300): Promise<Row> {
     // Before adoption only read-only identity probes run. Once owned, all Docker
     // commands share the descriptor inherited by the native guardian.
     const args = ['--host=unix:///var/run/docker.sock', 'inspect', id];
     let raw: string;
     try {
       this.lease.guardFd;
-      raw = (await this.lease.command(['docker', ...args])).toString();
+      raw = (await this.lease.command(['docker', ...args], timeout)).toString();
     } catch (error) {
       if (error instanceof Error && error.message === 'controller-lease-not-acquired') {
-        raw = this.host.run('docker', args);
+        raw = this.host.run('docker', args, undefined, timeout * 1000);
       } else {
         throw error;
       }

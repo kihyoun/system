@@ -204,12 +204,119 @@ test('native checkpoint verifies retained bytes and shared recovery rejects a co
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'native-checkpoint-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  for(const name of ['data/gitlab','data/configuration','checkpoint'])fs.mkdirSync(path.join(root,name),{recursive:true});
  fs.writeFileSync(path.join(root,'data/gitlab/payload'),'retained');fs.symlinkSync('payload',path.join(root,'data/gitlab/link'));
- const commands=[],lease={guardFd:3,async command(args){commands.push(args);const mounts=args.filter(value=>value.startsWith('type=bind,src=')).map(value=>value.split(',')[1].slice(4));assert.equal(mounts.length,2);fs.cpSync(mounts[0],mounts[1],{recursive:true,preserveTimestamps:true,verbatimSymlinks:true});return Buffer.alloc(0);}};
- const checkpoint=new ControllerCheckpointService(lease),directory=path.join(root,'checkpoint'),digest=await checkpoint.copy(path.join(root,'data'),directory,'accepted-image');
- checkpoint.verify(directory,digest);assert.equal(commands.length,2);assert(commands.every(args=>args.includes('--numeric-ids')&&args.includes('--fsync')&&!args.includes('/bin/sh')));
+ const image='sha256:'+'1'.repeat(64),id='2'.repeat(64),directory=path.join(root,'checkpoint'),journal=path.join(directory,'copy-helper.json');
+ const originalStat=fs.lstatSync;
+ t.mock.method(fs,'lstatSync',(...args)=>{
+  const stat=originalStat(...args);
+  if(args[0]===journal&&stat)stat.uid=0;
+  return stat;
+ });
+ const commands=[];let row,polls=0;const lease={guardFd:3,async command(args, timeout){
+  commands.push(args);assert.equal(timeout,30);
+  const receipt=JSON.parse(fs.readFileSync(journal,'utf8'));
+  switch(args[2]){
+   case 'create':{
+    assert.equal(receipt.id,undefined);assert.equal(receipt.name,args[args.indexOf('--name')+1]);assert.equal(receipt.image,image);
+    assert(!args.includes('--rm')&&!args.includes('timeout')&&!args.includes('/bin/sh'));
+    assert(args.includes('--numeric-ids')&&args.includes('--fsync'));
+    row={Id:id,Name:'/'+receipt.name,Image:image,Config:{Labels:{'org.system-bootstrapper.controller-copy':receipt.owner}},Mounts:[
+     {Type:'bind',Source:receipt.source,Destination:'/source',RW:false},
+     {Type:'bind',Source:receipt.destination,Destination:'/destination',RW:true},
+    ],State:{Status:'created',Running:false,Dead:false,OOMKilled:false,Paused:false,Restarting:false}};
+    return Buffer.from(id);
+   }
+   case 'start':
+    assert.equal(receipt.id,id);assert.equal(args.at(-1),id);
+    fs.cpSync(receipt.source,receipt.destination,{recursive:true,preserveTimestamps:true,verbatimSymlinks:true});
+    row.State={...row.State,Status:'running',Running:true};
+    return Buffer.alloc(0);
+   case 'inspect':
+    assert.equal(args.at(-1),id);
+    if(polls===301&&row.State.Status==='running')row.State={...row.State,Status:'exited',Running:false,ExitCode:0};
+    return Buffer.from(JSON.stringify([row]));
+   case 'rm':
+    assert.equal(args.at(-1),id);
+    assert.equal(row.State.Status,'exited');
+    return Buffer.alloc(0);
+   default:assert.fail('unexpected Docker command');
+  }
+ }};
+ const checkpoint=new ControllerCheckpointService(lease,async()=>{polls++;});
+ const digest=await checkpoint.copy(path.join(root,'data'),directory,image);
+ checkpoint.verify(directory,digest);assert.equal(polls,301,'productive copy outlives an arbitrary 240-second deadline');
+ assert.equal(commands.filter(args=>args[2]==='create').length,2);
+ assert.equal(commands.filter(args=>args[2]==='rm').length,2);
  fs.writeFileSync(path.join(directory,'gitlab/payload'),'changed');assert.throws(()=>checkpoint.verify(directory,digest),/content-mismatch/);
  let unblock,finished=0;const waiting=new Promise(resolve=>unblock=resolve),port={async prepare(){await waiting;return {};},finish(failed){finished++;assert.equal(failed,false);}},sequence={async run(){}};
  const recovery=new PromotionRecoveryService(port,sequence),first=recovery.abort({});await assert.rejects(recovery.abort({}),/already-running/);assert.equal(finished,0);unblock();await first;assert.equal(finished,1);
+ const initial=Error('original-recovery-failure'),cleanup=Error('lease-cleanup-failure');
+ const unavailable=new PromotionRecoveryService({prepare(){return {};},finish(failed){assert(failed);throw cleanup;}},{run(){throw initial;}});
+ await assert.rejects(unavailable.abort({}),error=>error===initial);
+ const completed=new PromotionRecoveryService({prepare(){return {};},finish(failed){assert(!failed);throw cleanup;}},{run(){}});
+ await assert.rejects(completed.abort({}),error=>error===cleanup);
+
+});
+
+test('native checkpoint retains exact helper identity if Docker start or observation becomes uncertain',async t=>{
+ const {ControllerCheckpointService,readCopyHelper,verifyCopyHelper}=require('../../dist/modules/host/controllerCheckpoint.service');
+ const {PromotionNativePortService}=require('../../dist/modules/host/promotionNativePort.service');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'native-checkpoint-fault-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ for(const name of ['data/gitlab','data/configuration','checkpoint'])fs.mkdirSync(path.join(root,name),{recursive:true});
+ const directory=path.join(root,'checkpoint'),journal=path.join(directory,'copy-helper.json'),id='2'.repeat(64),image='sha256:'+'1'.repeat(64);
+ const lstat=fs.lstatSync;
+ t.mock.method(fs,'lstatSync',(...args)=>{
+  const stat=lstat(...args);
+  if(args[0]===journal&&stat)stat.uid=0;
+  return stat;
+ });
+ for(const scenario of ['lost-create','lost-start','lost-inspect','wrong-mount','failed-copy','user-cancel']){
+  const calls=[];let started=false,row;
+  const signal=new AbortController(),failure=Error('docker-transport-failed');
+  const lease={guardFd:3,async command(args){
+   const verb=args[2],receipt=JSON.parse(fs.readFileSync(journal,'utf8'));calls.push(verb);
+   switch(verb){
+    case 'create':
+     if(scenario==='lost-create')throw failure;
+     return Buffer.from(id);
+    case 'inspect':
+     if(started&&scenario==='lost-inspect')throw failure;
+     row={Id:id,Name:'/'+receipt.name,Image:image,Config:{Labels:{'org.system-bootstrapper.controller-copy':receipt.owner}},Mounts:[
+      {Type:'bind',Source:receipt.source,Destination:'/source',RW:scenario==='wrong-mount'},
+      {Type:'bind',Source:receipt.destination,Destination:'/destination',RW:true},
+     ],State:{Status:started?(scenario==='user-cancel'?'running':'exited'):'created',Running:started&&scenario==='user-cancel',OOMKilled:false,Dead:false,Paused:false,Restarting:false,ExitCode:23}};
+     return Buffer.from(JSON.stringify([row]));
+    case 'start':
+     started=true;
+     if(scenario==='lost-start')throw failure;
+     return Buffer.alloc(0);
+    default:assert.fail('failure must preserve the helper for explicit recovery');
+   }
+  }};
+  const service=new ControllerCheckpointService(lease,async()=>signal.abort());
+  await assert.rejects(service.copy(path.join(root,'data'),directory,image,signal.signal),error=>{
+   if(scenario.startsWith('lost-'))assert.equal(error,failure);
+   if(scenario==='wrong-mount')assert.match(error.message,/mounts-changed/);
+   if(scenario==='failed-copy')assert.match(error.message,/checkpoint-copy-failed/);
+   if(scenario==='user-cancel')assert.match(error.message,/operation-interrupted/);
+   return true;
+  });
+  assert(!fs.existsSync(path.join(directory,'cold-checkpoint.json')));
+  const copy=readCopyHelper(JSON.parse(fs.readFileSync(journal,'utf8')));
+  assert.equal(copy.id,scenario==='lost-create'?undefined:id);
+  if(scenario==='wrong-mount')assert.throws(()=>verifyCopyHelper(copy,row),/mounts-changed/);
+  if(row&&scenario!=='wrong-mount')assert.equal(verifyCopyHelper(copy,row),id);
+  const port=Object.create(PromotionNativePortService.prototype);
+  port.command=async(args,timeout)=>{
+   assert(args.includes('name=^/'+copy.name+'$'));assert.equal(timeout,30);throw failure;
+  };
+  await assert.rejects(port.inspectOptional(copy.name),error=>error===failure);
+  port.command=async()=>'';
+  port.inspect=()=>assert.fail('confirmed absent helper does not have an ID to inspect');
+  assert.equal(await port.inspectOptional(copy.name),null);
+  fs.unlinkSync(journal);
+  fs.rmSync(path.join(directory,'gitlab'),{recursive:true});
+ }
 });
 
 test('retained recovery publication advances both security images without losing earlier archives',()=>{
@@ -355,8 +462,8 @@ test('native promotion abort adopts before cleanup, resumes only the exact old g
   const row=(Id,service,Image)=>({Id,Image,Config:{Labels:{'com.docker.compose.project':'system','com.docker.compose.service':service}},HostConfig:{RestartPolicy:{Name:'no'}},State:{Running:false,Paused:false,ExitCode:0,OOMKilled:false},ExecIDs:[]});
   const rows={system_bootstrapper_1:row('controller','bootstrapper',image('1')),system_gitlab_1:row('gitlab','gitlab',image(scenario==='changed-GitLab'?'3':'2')),system_web_1:row('web','web',image('4'))};
   if(scenario==='early'){rows.system_bootstrapper_1.Image=image('0');rows.system_bootstrapper_1.State={Running:true,Paused:true};rows.system_gitlab_1.State.Running=true;rows.system_web_1.State.Running=true;}
-  let main=scenario==='changed-config'?Buffer.from('changed').toString('base64'):(scenario==='early'?before:after).toString('base64'),adopted=false,released=false,journal,clock=0;const events=[];
-  const port={main:()=>main,checkout:async()=>{events.push('checkout');},inspect:async name=>rows[name]||Object.values(rows).find(row=>row.Id===name),image:async()=>({Id:image('0')}),adopt:async operation=>{events.push('adopt');assert.equal(operation,state.leaseOperation);if(scenario==='live-owner')throw Error('controller-operation-is-still-running');adopted=true;},helper:async()=>{assert(adopted);events.push('helper');return {name:'copy-helper',owner:'owned'};},inspectOptional:async()=>({Id:'helper',Config:{Labels:{'org.system-bootstrapper.controller-copy':scenario==='foreign-helper'?'foreign':'owned'}}}),verifyCheckpoint:async hash=>{assert.equal(hash,state.coldCheckpointSha256);events.push('checkpoint');if(scenario==='changed-checkpoint')throw Error('controller-cold-checkpoint-content-mismatch');},bootId:()=> 'current-boot',uptime:()=>100,now:()=>clock,sleep:async seconds=>{clock+=seconds;events.push(['sleep',seconds]);},runners:async()=>[],writeConfiguration:async value=>{events.push('write');main=value;},reload:async()=>{},services:async()=>rows,mounts:async()=>{},routes:async()=>{if(scenario==='readiness-uncertain')throw Error('route-uncertain');},sync:async()=>{},journal:async value=>{journal=value;events.push('journal');},timestamp:()=> 'completed-time',release:async()=>{released=true;events.push('release');},compose:async()=>{assert(adopted);events.push('compose');if(scenario==='compose-uncertain')throw Error('native-compose-uncertain');rows.system_bootstrapper_1.Image=image('0');},command:async args=>{assert(adopted);events.push(args);if(args[0]==='stop')rows.system_web_1.State.Running=false;}};
+  let main=scenario==='changed-config'?Buffer.from('changed').toString('base64'):(scenario==='early'?before:after).toString('base64'),adopted=false,released=false,journal,clock=0;const events=[],helperName='system-controller-copy-'+'f'.repeat(32);
+  const port={main:()=>main,checkout:async()=>{events.push('checkout');},inspect:async name=>rows[name]||Object.values(rows).find(row=>row.Id===name),image:async()=>({Id:image('0')}),adopt:async operation=>{events.push('adopt');assert.equal(operation,state.leaseOperation);if(scenario==='live-owner')throw Error('controller-operation-is-still-running');adopted=true;},helper:async()=>{assert(adopted);events.push('helper');return {name:helperName,owner:helperName};},inspectOptional:async()=>({Id:'9'.repeat(64),Name:'/'+helperName,Config:{Labels:{'org.system-bootstrapper.controller-copy':scenario==='foreign-helper'?'foreign':helperName}}}),verifyCheckpoint:async hash=>{assert.equal(hash,state.coldCheckpointSha256);events.push('checkpoint');if(scenario==='changed-checkpoint')throw Error('controller-cold-checkpoint-content-mismatch');},bootId:()=> 'current-boot',uptime:()=>100,now:()=>clock,sleep:async seconds=>{clock+=seconds;events.push(['sleep',seconds]);},runners:async()=>[],writeConfiguration:async value=>{events.push('write');main=value;},reload:async()=>{},services:async()=>rows,mounts:async()=>{},routes:async()=>{if(scenario==='readiness-uncertain')throw Error('route-uncertain');},sync:async()=>{},journal:async value=>{journal=value;events.push('journal');},timestamp:()=> 'completed-time',release:async()=>{released=true;events.push('release');},compose:async()=>{assert(adopted);events.push('compose');if(scenario==='compose-uncertain')throw Error('native-compose-uncertain');rows.system_bootstrapper_1.Image=image('0');},command:async args=>{assert(adopted);events.push(args);if(args[0]==='stop')rows.system_web_1.State.Running=false;}};
   const cold={drain:async()=>{events.push('drain');},quiesce:async()=>{events.push('quiesce');},resume:async input=>{assert.deepEqual(input.controller.HostConfig.RestartPolicy,state.previousController.restartPolicy);events.push('resume');},cleanStop:async()=>{events.push('database-stop');}};
   const service=new PromotionAbortService(port,cold),input={record:state,before:before.toString('base64'),checkout,timeout:1};
   if(['restored','early'].includes(scenario)){

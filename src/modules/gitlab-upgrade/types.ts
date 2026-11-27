@@ -30,7 +30,9 @@ export interface ChildJournal {
 export { childJournal };
 import * as childJournal from './childJournal';
 export interface CommandOptions {
-  timeout?: number;
+  timeout?: number | null;
+  /** The maximum local readiness observation budget, including watchdog setup and teardown. */
+  watchdogTimeout?: number;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   input?: string | Buffer;

@@ -1,9 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { GitlabDatabaseService } from './gitlabDatabase.service';
+import { GitlabDatabaseService, type GitlabDatabasePort } from './gitlabDatabase.service';
 
-export interface GitlabPreflightPort {
-  command(args: string[], timeout: number, input?: string): string | Promise<string>;
-}
+export type GitlabPreflightPort = GitlabDatabasePort;
 export interface GitlabPreflightProof {
   version: string;
   edition: 'CE' | 'EE';
@@ -64,6 +62,7 @@ export class GitlabPreflightService {
     }
 
     const session = await this.database.open(containerId, port);
+    let proof: GitlabPreflightProof;
     try {
       let unfinishedBackgroundMigrations = 0;
       for (const index of session.databases) {
@@ -85,14 +84,22 @@ export class GitlabPreflightService {
           "SELECT COUNT(*) FROM public.p_ci_builds WHERE type = 'Ci::Build' AND status IN ('preparing', 'running', 'canceling')",
         ),
       );
-      return {
+      proof = {
         version,
         edition: match[2] === 'ce' ? 'CE' : 'EE',
         unfinishedBackgroundMigrations,
         runningJobs,
       };
-    } finally {
-      await session.close();
+    } catch (error) {
+      try {
+        await session.close();
+      } catch {
+        // Preserve the failed read-only probe when closing its files also fails.
+      }
+
+      throw error;
     }
+    await session.close();
+    return proof;
   }
 }

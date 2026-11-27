@@ -24,6 +24,57 @@ import {
 } from './types';
 import { atomic, imageAssignment, terminalContainerState } from './policy';
 
+export type UpgradeProbe = <T>(
+  timeout: number,
+  command: (options: CommandOptions) => T,
+  cleanup?: boolean,
+) => T;
+
+type ReadinessGate =
+  'restarting' | 'http' | 'jobs' | 'background-migrations' | 'database-migrations';
+
+function readinessBudget(session: UpgradeSession, seconds: number, expired: () => Error) {
+  const until = session.now() + seconds * 1000;
+  const remaining = () => Math.floor(until - session.now());
+  const check = () => {
+    if (remaining() < 1) {
+      throw expired();
+    }
+  };
+  return {
+    check,
+    async sleep(ms: number) {
+      check();
+      await session.sleep(Math.min(ms, remaining()));
+    },
+    run<T>(timeout: number, command: (options: CommandOptions) => T, reserve = 0): T {
+      const left = remaining(),
+        available = left - Math.min(reserve, Math.floor(left / 4));
+      const budget = Math.min(timeout, available);
+
+      if (budget < 1) {
+        throw expired();
+      }
+
+      try {
+        // The child watchdog overhead is part of the observation budget too.
+        return command({ timeout: budget, watchdogTimeout: available });
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          'failureKind' in error &&
+          error.failureKind === 'timeout' &&
+          available < timeout + 5000
+        ) {
+          throw expired();
+        }
+
+        throw error;
+      }
+    },
+  };
+}
+
 @Injectable()
 export class UpgradeRuntimeService {
   constructor(private readonly gitlabPreflight: GitlabPreflightService) {}
@@ -40,8 +91,8 @@ export class UpgradeRuntimeService {
     return session.run('docker', args, opts);
   }
 
-  inspect(session: UpgradeSession, name: string): Container {
-    return parseContainer(session.docker(['inspect', name]));
+  inspect(session: UpgradeSession, name: string, opts?: CommandOptions): Container {
+    return parseContainer(session.docker(['inspect', name], opts));
   }
 
   image(session: UpgradeSession, reference: string): string {
@@ -66,7 +117,7 @@ export class UpgradeRuntimeService {
     return image.Id;
   }
 
-  verifyMounts(session: UpgradeSession, container: Container): void {
+  verifyMounts(session: UpgradeSession, container: Container, probe?: UpgradeProbe): void {
     for (const [target, suffix, volume] of [
       ['/etc/gitlab', 'gitlab/config', 'system_gitlabConfig'],
       ['/var/log/gitlab', 'gitlab/logs', 'system_gitlabLogs'],
@@ -80,7 +131,9 @@ export class UpgradeRuntimeService {
       }
 
       if (mount.Type === 'volume') {
-        const v = readRecord(JSON.parse(session.docker(['volume', 'inspect', mount.Name]))[0]);
+        const inspect = (options?: CommandOptions) =>
+          session.docker(['volume', 'inspect', mount.Name], options);
+        const v = readRecord(JSON.parse(probe ? probe(180000, inspect) : inspect())[0]);
 
         if (
           mount.Name !== volume ||
@@ -103,16 +156,36 @@ export class UpgradeRuntimeService {
     }
   }
 
-  async preflight(session: UpgradeSession, version: string): Promise<Container> {
-    const gitlab = session.inspect('system_gitlab_1');
-    session.verifyMounts(gitlab);
+  async preflight(
+    session: UpgradeSession,
+    version: string,
+    probe?: UpgradeProbe,
+    expected?: Pick<Container, 'Id' | 'Image'>,
+  ): Promise<Container> {
+    const inspect = (options?: CommandOptions) => session.inspect('system_gitlab_1', options);
+    const gitlab = probe ? probe(180000, inspect) : inspect();
+
+    if (expected && gitlab.Image !== expected.Image) {
+      throw Object.assign(Error('upgrade-current-image-mismatch'), { noRetry: true });
+    }
+
+    if (expected && gitlab.Id !== expected.Id) {
+      throw Error('upgrade-running-gitlab-required');
+    }
+
+    session.verifyMounts(gitlab, probe);
 
     if (!gitlab.State?.Running || gitlab.State?.OOMKilled) {
       throw Error('upgrade-running-gitlab-required');
     }
 
+    const command = (args: string[], timeout: number, input?: string, cleanup?: boolean) => {
+      const invoke = (options: CommandOptions) => session.docker(args, { ...options, input });
+      return probe ? probe(timeout * 1000, invoke, cleanup) : invoke({ timeout: timeout * 1000 });
+    };
     const proof = await this.gitlabPreflight.probe(gitlab.Id!, {
-      command: (args, timeout, input) => session.docker(args, { timeout: timeout * 1000, input }),
+      command,
+      cleanup: (args, timeout) => command(args, timeout, undefined, true),
     });
 
     if (proof.version !== version || proof.edition !== 'CE') {
@@ -172,12 +245,16 @@ export class UpgradeRuntimeService {
   }
 
   async ready(session: UpgradeSession, version: string, image: string): Promise<void> {
-    const until = session.now() + session.options.readyTimeoutSeconds * 1000;
-    let lastRetry:
-      'restarting' | 'http' | 'jobs' | 'background-migrations' | 'database-migrations' =
-      'restarting';
-    while (session.now() < until) {
-      const container = session.inspect('system_gitlab_1');
+    let gate: ReadinessGate = 'restarting';
+    let lastRetry: ReadinessGate | undefined;
+    const budget = readinessBudget(session, session.options.readyTimeoutSeconds, () =>
+      Error('upgrade-readiness-timeout-' + (lastRetry ?? gate)),
+    );
+    while (true) {
+      gate = 'restarting';
+      const container = budget.run(180000, (options) =>
+        session.inspect('system_gitlab_1', options),
+      );
 
       if (container.Image !== image) {
         throw Object.assign(Error('upgrade-current-image-mismatch'), { noRetry: true });
@@ -222,7 +299,7 @@ export class UpgradeRuntimeService {
         restarting
       ) {
         lastRetry = 'restarting';
-        await session.sleep(3000);
+        await budget.sleep(3000);
         continue;
       }
 
@@ -232,14 +309,33 @@ export class UpgradeRuntimeService {
 
       // Only curl's explicit HTTP/connection startup states are retryable. A
       // failed Docker exec, missing executable or malformed response is fatal.
-      if (!(await gitLabReadiness(this.control(session), 'system_gitlab_1'))) {
+      gate = 'http';
+
+      if (
+        !(await gitLabReadiness(
+          {
+            command: (args, timeout) =>
+              budget.run(timeout * 1000, (options) => session.docker(args, options)),
+          },
+          container.Id,
+        ))
+      ) {
         lastRetry = 'http';
-        await session.sleep(3000);
+        await budget.sleep(3000);
         continue;
       }
 
+      if (lastRetry === 'http' || lastRetry === 'restarting') {
+        lastRetry = undefined;
+      }
+
+      gate = 'background-migrations';
       try {
-        await session.preflight(version);
+        await session.preflight(
+          version,
+          (timeout, command, cleanup) => budget.run(timeout, command, cleanup ? 0 : 5000),
+          container,
+        );
       } catch (error) {
         if (
           (error instanceof Error && 'noRetry' in error && error.noRetry === true) ||
@@ -252,12 +348,17 @@ export class UpgradeRuntimeService {
 
         lastRetry =
           (error as Error).message === 'upgrade-jobs-active' ? 'jobs' : 'background-migrations';
-        await session.sleep(3000);
+        await budget.sleep(3000);
         continue;
       }
-      const status = session.docker(
-        ['exec', 'system_gitlab_1', 'gitlab-rake', 'db:migrate:status'],
-        { timeout: 180000 },
+
+      if (lastRetry === 'jobs' || lastRetry === 'background-migrations') {
+        lastRetry = undefined;
+      }
+
+      gate = 'database-migrations';
+      const status = budget.run(180000, (options) =>
+        session.docker(['exec', container.Id, 'gitlab-rake', 'db:migrate:status'], options),
       );
       const migrations = [...status.matchAll(/^\s*(up|down)\s+\d+/gm)];
 
@@ -267,13 +368,13 @@ export class UpgradeRuntimeService {
 
       if (migrations.some((row) => row[1] === 'down')) {
         lastRetry = 'database-migrations';
-        await session.sleep(3000);
+        await budget.sleep(3000);
         continue;
       }
 
+      budget.check();
       return;
     }
-    throw Error('upgrade-readiness-timeout-' + lastRetry);
   }
 
   start(session: UpgradeSession, reference: string, restore = false): void {
@@ -326,27 +427,33 @@ export class UpgradeRuntimeService {
       ['nginx', 'gitlab-workhorse', 'puma'],
       { svWait: 30, perService: 45, grace: 5 },
     );
-    const until = session.now() + Math.min(session.options.readyTimeoutSeconds, 300) * 1000;
-    while (session.now() < until) {
+    const budget = readinessBudget(
+      session,
+      Math.min(session.options.readyTimeoutSeconds, 300),
+      () => Error('upgrade-previous-ingress-not-ready'),
+    );
+    while (true) {
       try {
-        session.docker(
-          [
-            'exec',
-            'system_gitlab_1',
-            'curl',
-            '-fsS',
-            '--max-time',
-            '5',
-            'http://127.0.0.1/-/readiness',
-          ],
-          { timeout: 10000 },
+        budget.run(10000, (options) =>
+          session.docker(
+            [
+              'exec',
+              'system_gitlab_1',
+              'curl',
+              '-fsS',
+              '--max-time',
+              '5',
+              'http://127.0.0.1/-/readiness',
+            ],
+            options,
+          ),
         );
+        budget.check();
         return;
       } catch {
-        await session.sleep(1000);
+        await budget.sleep(1000);
       }
     }
-    throw Error('upgrade-previous-ingress-not-ready');
   }
 
   async quiesceScheduling(session: UpgradeSession): Promise<void> {
@@ -372,10 +479,15 @@ export class UpgradeRuntimeService {
       // An assignment already in flight may have committed before Puma drained.
       // Restore the old HTTP service without stopping DB/runners or taking a
       // checkpoint; do not cancel or kill that active job.
-      await session.resumeScheduling();
-      session.owner.phase = 'scheduling-aborted';
-      session.updateOwner(session.owner.checkpointSha256);
-      session.unlock();
+      try {
+        await session.resumeScheduling();
+        session.owner.phase = 'scheduling-aborted';
+        session.updateOwner(session.owner.checkpointSha256);
+        session.unlock();
+      } catch {
+        // The original refusal remains diagnostic. Recovery must settle the retained lease.
+      }
+
       throw error;
     }
   }

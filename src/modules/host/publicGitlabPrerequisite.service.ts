@@ -397,8 +397,8 @@ export class PublicGitlabPrerequisiteService {
           cwd: input.checkout,
           env: this.host.environment,
           signal: input.signal,
-          // The owned copy watchdogs and service readiness enforce their own budgets.
-          // Do not terminate the foreground migration/restore attachment during cold I/O.
+          // The helper owns its copy process groups and bounds service readiness
+          // separately. Cold I/O can continue while the foreground client is attached.
           timeout: ['promote', 'rollback'].includes(input.operation)
             ? null
             : (input.timeout * 2 + 2400) * 1000,

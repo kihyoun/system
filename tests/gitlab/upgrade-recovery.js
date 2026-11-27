@@ -39,11 +39,11 @@ test('cold checkpoint is verified before B starts, and an exit1/OOM successor ca
   assert.equal(fs.readFileSync(f.engine.config,'utf8'),f.originalConfig);assert(!fs.existsSync(path.join(f.serviceData,'data/.system-bootstrapper-restore-incomplete')));
   assert(!fs.existsSync(path.join(f.state,'.gitlab-upgrade-lock')));
 });
-test('cold checkpoint sizing, creation and restore have an explicit data I/O budget',async t=>{
+test('cold checkpoint sizing, creation and restore do not consume service readiness time',async t=>{
   const f=fixture(t),nativeRun=f.engine.run,copies=[];
   f.engine.run=(binary,args,options)=>{
     if(binary==='du'||binary==='rsync'){
-      assert.equal(options?.timeout,1800000);
+      assert.equal(options?.timeout,null);
       copies.push([binary,args.includes('--delete')]);
     }
     return nativeRun(binary,args,options);
@@ -140,6 +140,59 @@ test('a completed worker group does not permit adoption while its journal-writin
   atomic(path.join(f.state,'.gitlab-upgrade-lock/child.json'),JSON.stringify({format:'system-gitlab-upgrade-child-v1',operation:owner.operation,group:99999999,watchdogPid:process.pid,watchdogStart:stat(process.pid).start,phase:'completed'}));
   assert.throws(()=>f.engine.adopt(migrated.checkpointSha256,'checkpointSha256'),/child-still-running/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(f.state,'.gitlab-upgrade-lock/upgrade-owner.json'),'utf8')).pid,99999999);
+});
+
+test('concurrent recovery contenders cannot both adopt the same stale GitLab owner', {timeout:15000}, async t=>{
+  const {spawn}=require('node:child_process');
+  const {once}=require('node:events');
+  const {createInterface}=require('node:readline');
+  const f=fixture(t), digest='a'.repeat(64);
+  f.engine.lock(digest);
+  const guard=path.join(f.state,'.controller-host-guard.lock'),inode=fs.statSync(guard).ino;
+  const owner={...f.engine.owner,pid:99999999,start:'0'};
+  for(const lock of f.engine.held)atomic(path.join(lock,'upgrade-owner.json'),JSON.stringify(owner));
+  const program=(modulePath, state, certbot, digest)=>{
+    const {Upgrade}=require(modulePath);
+    const engine=new Upgrade({sourceRevision:'a'.repeat(40),stateDir:'/state',persistentDir:'/operator/platform',checkpointDir:'/state/gitlab-upgrades/operation',evidence:'/state/accepted.json',readyTimeoutSeconds:600},{certbot});
+    engine.state=state;
+    const fs=require('node:fs'),read=fs.readFileSync;
+    fs.readFileSync=(filename,...args)=>{
+      const value=read(filename,...args);
+      if(typeof filename==='string'&&filename.endsWith('/.wizard.env.environments.lock/upgrade-owner.json')){
+        // Keep the stale read open long enough for the other contender to race.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,100);
+      }
+      return value;
+    };
+    const input=require('node:readline').createInterface({input:process.stdin});
+    console.log('ready');
+    input.once('line',()=>{
+      try{engine.adopt(digest,'planSha256');console.log('adopted');}
+      catch(error){console.log(error.message);input.close();process.stdin.destroy();}
+    });
+    input.once('close',()=>{if(engine.held.length)engine.unlock();});
+  };
+  const contenders=[0,1].map(()=>{
+    const proc=spawn(process.execPath,['-e','('+program.toString()+')(...process.argv.slice(1))',require.resolve('../../dist/modules/gitlab-upgrade/compatibility'),f.state,f.engine.certbot,digest],{stdio:['pipe','pipe','inherit']});
+    const lines=createInterface({input:proc.stdout});
+    return {proc,lines,exit:once(proc,'exit')};
+  });
+  try{
+    assert.deepEqual(await Promise.all(contenders.map(({lines})=>once(lines,'line'))),[['ready'],['ready']]);
+    const results=contenders.map(({lines})=>once(lines,'line').then(([line])=>line));
+    for(const {proc} of contenders)proc.stdin.write('go\n');
+    const adopted=await Promise.all(results);
+    assert.deepEqual(adopted.sort(),['adopted','upgrade-operation-still-running']);
+    assert.equal(fs.statSync(guard).ino,inode);
+    const live=JSON.parse(fs.readFileSync(path.join(f.state,'.gitlab-upgrade-lock/upgrade-owner.json')));
+    assert(live.pid===contenders[0].proc.pid||live.pid===contenders[1].proc.pid);
+    for(const {proc} of contenders)if(!proc.stdin.destroyed)proc.stdin.end();
+    assert.deepEqual(await Promise.all(contenders.map(({exit})=>exit)),[[0,null],[0,null]]);
+    assert(!fs.existsSync(path.join(f.state,'.gitlab-upgrade-lock')));
+    assert.equal(fs.statSync(guard).ino,inode);
+  }finally{
+    for(const {proc} of contenders)if(proc.exitCode===null&&proc.signalCode===null)proc.kill('SIGKILL');
+  }
 });
 
 test('API scheduling quiescence and final job check precede full GitLab stop and cold checkpoint',async t=>{

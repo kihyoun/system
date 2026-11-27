@@ -341,7 +341,12 @@ export class PromotionService {
             },
             probe: async () => ({ ...(await preflight()) }),
             checkpoint: () =>
-              this.checkpoints.copy(config._root, input.checkpoint, String(release.imageId)),
+              this.checkpoints.copy(
+                config._root,
+                input.checkpoint,
+                String(release.imageId),
+                input.signal,
+              ),
             now: () => performance.now() / 1000,
             sleep: (seconds) => new Promise((resolve) => setTimeout(resolve, seconds * 1000)),
             uptime: () => Number(fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0]),
@@ -422,7 +427,13 @@ export class PromotionService {
       failed = false;
       return result;
     } finally {
-      context.finish(failed);
+      try {
+        context.finish(failed);
+      } catch (error) {
+        if (!failed) {
+          throw error;
+        }
+      }
     }
   }
 
