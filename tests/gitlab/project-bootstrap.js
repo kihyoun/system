@@ -43,6 +43,15 @@ process.stdin.on('end', () => {
  input.action === 'availability' ? {availability: input.projectKey === 'occupied' ? 'occupied' : 'available'} :
  input.projectKey === 'race' ? {state: 'failed', conflict: true, message: 'Repository already exists'} :
  {repository: {id: 42, namespaceId: Number(input.namespaceId), path: 'root/' + input.projectKey, defaultBranch: 'main', webUrl: 'http://gitlab.localhost/root/' + input.projectKey}};
+ if (input.projectKey === 'detach') {
+   const release = setInterval(() => {
+     if (require('fs').existsSync('release-detached-project')) {
+       clearInterval(release);
+       console.log(JSON.stringify(result));
+     }
+   }, 15);
+   return;
+ }
  setTimeout(() => console.log(JSON.stringify(result)), 100);
 });
 }
@@ -468,6 +477,38 @@ let child;
   let job;
   do { await new Promise(resolve => setTimeout(resolve, 50)); job = await request('/projects/jobs/' + accepted.data.id, token); } while (job.data.state === 'running');
   assert.equal(job.data.state, 'complete');
+  // Drop the initiating client's connection as soon as headers arrive. A new
+  // authenticated connection observes the same pending operation and its receipt.
+  await new Promise((resolve, reject) => {
+    const initiating = http.request({
+      hostname: '127.0.0.1', port: 8071, path: '/projects', method: 'POST', agent: false,
+      headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
+    }, response => {
+      assert.equal(response.statusCode, 202);
+      response.destroy();
+      resolve();
+    });
+    initiating.on('error', reject);
+    initiating.end(JSON.stringify(input('detach')));
+  });
+  const detachedFile = path.join(root, 'state/.projects.env/.detach.env');
+  const detached = bootstrap.readReceipt(fs.readFileSync(detachedFile, 'utf8'));
+  const jobRoute = '/projects/jobs/' + detached.operation;
+  assert.equal((await request(jobRoute, token)).data.state, 'running');
+  assert.equal((await request('/projects', token, input('detach'))).status, 409);
+  fs.writeFileSync(path.join(root, 'release-detached-project'), '');
+  const until = Date.now() + 10000;
+  let observed;
+  do {
+    observed = (await request(jobRoute, token)).data;
+    if (observed.state === 'running') await new Promise(resolve => setTimeout(resolve, 20));
+  } while (observed.state === 'running' && Date.now() < until);
+  assert.equal(observed.state, 'complete');
+  assert.equal(observed.id, detached.operation);
+  assert.equal(bootstrap.readReceipt(fs.readFileSync(detachedFile, 'utf8')).state, 'complete');
+  const detachedWrites = fs.readFileSync(path.join(root, 'native-requests.jsonl'), 'utf8').trim().split('\n')
+    .map(JSON.parse).filter(row => row.projectKey === 'detach' && row.action === 'create');
+  assert.equal(detachedWrites.length, 1);
   const fetched = await request('/config/projects', token);
   const project = fetched.data.find(file => file.filename === '.api.env');
   assert.equal(project.repository.id, 42);

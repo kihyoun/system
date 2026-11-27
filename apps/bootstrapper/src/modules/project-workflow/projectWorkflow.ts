@@ -4,7 +4,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { validConfigurationSignature } from '../../common/configurationValidation';
 import { applicationTemplates, prepareApplication } from './applicationTemplates';
-import { execFile } from 'child_process';
+import { ProjectWorkflowProcess } from './projectWorkflowProcess';
 import type {
   NativeProjectRequest,
   NativeProjectResult,
@@ -21,7 +21,8 @@ const directory = projectsDirectory();
 const jobs = new Map<string, ProjectJobEnvelope & { created: number }>();
 const completions = new WeakMap<ProjectJobEnvelope, Promise<void>>();
 const active = new Set<string>();
-export const projectBusy = () => active.size > 0;
+const nativeProcess = new ProjectWorkflowProcess();
+export const projectBusy = () => active.size > 0 || nativeProcess.terminationPending();
 const digest = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
 const receiptLine = '# BOOTSTRAPPER_PROJECT=';
 // Fetch carries this server-owned state back through the Wizard form.
@@ -32,7 +33,6 @@ const withoutReceipt = (data: string) =>
     .join('\n');
 import * as wizardAliases from '../projects-routing/wizardAliases';
 import * as applicationAliases from '../projects-routing/applicationAliases';
-import { sourceCheckoutRoot, cliArguments } from '../../common/runtime/installationPaths';
 
 export function validateAliasProject(data: string, projectKey: string) {
   if (!fs.existsSync(mainConfigPath())) {
@@ -148,282 +148,8 @@ export function validateProject(value: unknown) {
   return values;
 }
 
-let railsWorkers = 0;
-const railsQueue: (() => void)[] = [];
-export async function rails(input: NativeProjectRequest): Promise<NativeProjectResult> {
-  if (railsQueue.length >= 50) {
-    throw new Error('GitLab setup queue is busy. Retry shortly.');
-  }
-
-  if (railsWorkers >= 2) {
-    await new Promise<void>((resolve) => railsQueue.push(resolve));
-  }
-
-  railsWorkers++;
-  try {
-    if (
-      ['wizard-environments-primary', 'wizard-environments-primary-status'].includes(input.action)
-    ) {
-      return await runNativeActivation(input);
-    }
-
-    if (['namespaces', 'availability', 'create', 'pipeline'].includes(input.action)) {
-      return await runNativeProject(input);
-    }
-
-    if (['wizard-source', 'wizard-source-primary-status'].includes(input.action)) {
-      return await runNativeWizardSource(input);
-    }
-
-    if (
-      [
-        'wizard-build',
-        'wizard-build-status',
-        'wizard-environments',
-        'wizard-environments-status',
-      ].includes(input.action)
-    ) {
-      return await runNativeWizardSource(input, 'managed-recipe');
-    }
-
-    if (input.action === 'token-expiry-status') {
-      return await runNativeTokenMetadata(input);
-    }
-
-    if (String(input.action).startsWith('preview-setup-')) {
-      return await runNativeProject(input, 'preview');
-    }
-
-    throw new Error('Unsupported GitLab action.');
-  } finally {
-    railsWorkers--;
-    const next = railsQueue.shift();
-
-    if (next) {
-      next();
-    }
-  }
-}
-function runNativeProject(
-  input: NativeProjectRequest,
-  command = 'project',
-): Promise<NativeProjectResult> {
-  return new Promise((resolve, reject) => {
-    let launched = false;
-    const failure = () =>
-      Object.assign(
-        new Error('GitLab operation completion was not confirmed; inspect the recorded operation.'),
-        {
-          uncertain:
-            launched &&
-            ['create', 'pipeline', 'preview-setup-project', 'preview-setup-revoke'].includes(
-              input.action,
-            ),
-          action: input.action,
-        },
-      );
-    const child = execFile(
-      process.execPath,
-      cliArguments('gitlab-provision', [command, '--checkout', sourceCheckoutRoot()]),
-      { cwd: sourceCheckoutRoot(), timeout: 240000, maxBuffer: 2 * 1024 * 1024 },
-      (error, stdout) => {
-        if (error) {
-          reject(failure());
-          return;
-        }
-
-        try {
-          const decoded: unknown = JSON.parse(stdout);
-          const result = inputRecord(decoded);
-
-          if (!result || !Object.keys(result).length) {
-            throw Error('terminal');
-          }
-
-          const { diagnostic: diagnosticValue, ...publicResult } = result;
-
-          if (Object.hasOwn(result, 'diagnostic')) {
-            const diagnostic = inputRecord(diagnosticValue);
-
-            if (
-              !diagnostic ||
-              Object.keys(diagnostic).length !== 2 ||
-              diagnostic.phase !== 'managed-ci-commit' ||
-              typeof diagnostic.httpStatus !== 'number' ||
-              !Number.isInteger(diagnostic.httpStatus) ||
-              diagnostic.httpStatus < 100 ||
-              diagnostic.httpStatus > 599 ||
-              diagnostic.httpStatus === 201 ||
-              result.state !== 'failed' ||
-              result.message !== 'CI installation failed; retry Save'
-            ) {
-              throw Error('terminal');
-            }
-
-            console.log('BOOTSTRAPPER_PROJECT_CI_COMMIT_HTTP:' + diagnostic.httpStatus);
-          }
-
-          resolve(readNativeProjectResult(publicResult));
-        } catch {
-          reject(failure());
-        }
-      },
-    );
-    child.once('spawn', () => {
-      launched = true;
-    });
-
-    if (!child.stdin) {
-      child.kill();
-      reject(new Error('GitLab operation input transport is unavailable.'));
-      return;
-    }
-
-    child.stdin.on('error', () => undefined);
-    child.stdin.end(JSON.stringify(input));
-  });
-}
-function runNativeActivation(input: NativeProjectRequest): Promise<NativeProjectResult> {
-  return new Promise((resolve, reject) => {
-    let launched = false;
-    const child = execFile(
-      process.execPath,
-      cliArguments('gitlab-provision', ['activate', '--checkout', sourceCheckoutRoot()]),
-      { cwd: sourceCheckoutRoot(), timeout: 240000, maxBuffer: 2 * 1024 * 1024 },
-      (error, stdout) => {
-        const failure = () =>
-          Object.assign(
-            new Error(
-              'GitLab activation completion was not confirmed; refresh the recorded operation.',
-            ),
-            {
-              uncertain: launched && input.action === 'wizard-environments-primary',
-              action: input.action,
-            },
-          );
-
-        if (error) {
-          reject(failure());
-          return;
-        }
-
-        try {
-          const decoded: unknown = JSON.parse(stdout);
-          const result = inputRecord(decoded);
-
-          if (!result || !inputRecord(result.environments)) {
-            throw Error('Incomplete activation response');
-          }
-
-          resolve(readNativeProjectResult(result));
-        } catch {
-          reject(failure());
-        }
-      },
-    );
-    child.once('spawn', () => {
-      launched = true;
-    });
-
-    if (!child.stdin) {
-      child.kill();
-      reject(new Error('GitLab operation input transport is unavailable.'));
-      return;
-    }
-
-    child.stdin.on('error', () => undefined);
-    child.stdin.end(JSON.stringify(input));
-  });
-}
-function runNativeTokenMetadata(input: NativeProjectRequest): Promise<NativeProjectResult> {
-  return new Promise((resolve, reject) => {
-    const child = execFile(
-      process.execPath,
-      cliArguments('gitlab-provision', ['token-metadata', '--checkout', sourceCheckoutRoot()]),
-      { cwd: sourceCheckoutRoot(), timeout: 240000, maxBuffer: 2 * 1024 * 1024 },
-      (error, stdout) => {
-        if (error) {
-          reject(new Error('GitLab token metadata is unavailable.'));
-          return;
-        }
-
-        try {
-          const decoded: unknown = JSON.parse(stdout);
-          const value = inputRecord(decoded);
-
-          if (!value || !Array.isArray(value.credentials)) {
-            throw Error();
-          }
-
-          resolve(readNativeProjectResult(value));
-        } catch {
-          reject(new Error('GitLab token metadata is unavailable.'));
-        }
-      },
-    );
-
-    if (!child.stdin) {
-      child.kill();
-      reject(new Error('GitLab operation input transport is unavailable.'));
-      return;
-    }
-
-    child.stdin.on('error', () => undefined);
-    child.stdin.end(JSON.stringify(input));
-  });
-}
-function runNativeWizardSource(
-  input: NativeProjectRequest,
-  command = 'wizard-source',
-): Promise<NativeProjectResult> {
-  return new Promise((resolve, reject) => {
-    let launched = false;
-    const failure = () =>
-      Object.assign(
-        new Error('GitLab operation completion was not confirmed; inspect the recorded operation.'),
-        {
-          uncertain:
-            launched &&
-            ['wizard-source', 'wizard-build', 'wizard-environments'].includes(input.action),
-          action: input.action,
-        },
-      );
-    const child = execFile(
-      process.execPath,
-      cliArguments('gitlab-provision', [command, '--checkout', sourceCheckoutRoot()]),
-      { cwd: sourceCheckoutRoot(), timeout: 240000, maxBuffer: 2 * 1024 * 1024 },
-      (error, stdout) => {
-        if (error) {
-          reject(failure());
-          return;
-        }
-
-        try {
-          const value: unknown = JSON.parse(stdout);
-
-          if (!value || typeof value !== 'object' || Array.isArray(value)) {
-            throw Error();
-          }
-
-          resolve(readNativeProjectResult(value));
-        } catch {
-          reject(failure());
-        }
-      },
-    );
-    child.once('spawn', () => {
-      launched = true;
-    });
-
-    if (!child.stdin) {
-      child.kill();
-      reject(new Error('GitLab operation input transport is unavailable.'));
-      return;
-    }
-
-    child.stdin.on('error', () => undefined);
-    child.stdin.end(JSON.stringify(input));
-  });
+export function rails(input: NativeProjectRequest): Promise<NativeProjectResult> {
+  return nativeProcess.gitlab(input);
 }
 
 export function readReceipt(content: string): ProjectReceipt | undefined {
@@ -468,7 +194,10 @@ function trimJobs() {
   }
 }
 export function withProjectLock<T>(id: string, operation: () => T, parentOperation?: string): T {
-  if (active.size > 0 && !(parentOperation && active.size === 1 && active.has(parentOperation))) {
+  if (
+    nativeProcess.terminationPending() ||
+    (active.size > 0 && !(parentOperation && active.size === 1 && active.has(parentOperation)))
+  ) {
     throw new Error('Another project operation is running. Retry after it completes.');
   }
 
@@ -570,6 +299,10 @@ export function queryGitlab(input: NativeProjectRequest): ProjectJob {
 export function createProject(value: unknown, defaultProject = false): ProjectJob {
   if (inputRecord(value)?.template === 'wizard' && !defaultProject) {
     throw new Error('The system Wizard project is managed automatically.');
+  }
+
+  if (nativeProcess.terminationPending()) {
+    throw new Error('Another project operation is running. Retry after it completes.');
   }
 
   const settings = validateProject(value);
@@ -689,20 +422,7 @@ export function createProject(value: unknown, defaultProject = false): ProjectJo
       // Persist identity before routing. Retry can repair routing without
       // recreating the project or overwriting a repository file.
       writeReceipt(file, input.data, receipt);
-      await new Promise<void>((resolve, reject) =>
-        execFile(
-          process.execPath,
-          cliArguments('projects-routing', [
-            'routing',
-            'apply',
-            sourceCheckoutRoot(),
-            '/templates',
-          ]),
-          { cwd: sourceCheckoutRoot(), timeout: 180000 },
-          (error) =>
-            error ? reject(new Error('Repository ready; routing failed. Retry Save.')) : resolve(),
-        ),
-      );
+      await nativeProcess.applyRouting();
 
       if (input.files) {
         const pipeline = await rails({
