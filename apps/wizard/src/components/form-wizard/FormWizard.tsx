@@ -24,6 +24,8 @@ import PreviewSetupDialog from './projects-overview/PreviewSetupDialog';
 import BackupWorkflowDialog from './dialog/BackupWorkflowDialog';
 import SystemDiagnosticsDialog from '../dialogs/SystemDiagnosticsDialog';
 import TokenOverviewDialog from '../dialogs/TokenOverviewDialog';
+import FirewallDialog from '../dialogs/FirewallDialog';
+import { firewallText } from '../../i18n/firewall';
 const TabPanel = (props: any) => {
   const { children, value, index, ...other } = props;
   return (
@@ -64,7 +66,7 @@ const useStyles = makeStyles<{
   downloadButtons: { textAlign: 'center' },
 }));
 const FormWizard = observer((props: any) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [main, setMain] = useState(props.main);
   const [tab, setTab] = useState(0);
   const [downloadDocker, setDownloadDocker] = useState(false);
@@ -128,6 +130,9 @@ const FormWizard = observer((props: any) => {
       )}
       {operation === 'backup' && (
         <BackupWorkflowDialog sync={main.sync} onClose={() => setOperation('')} />
+      )}
+      {operation === 'firewall' && (
+        <FirewallDialog sync={main.sync} onClose={() => setOperation('')} />
       )}
       {operation === 'credentials' && (
         <TokenOverviewDialog main={main} onClose={() => setOperation('')} />
@@ -282,6 +287,9 @@ const FormWizard = observer((props: any) => {
               </Button>
               <Button disabled={!main.sync.connected} onClick={() => setOperation('credentials')}>
                 {t('Credential expiry')}
+              </Button>
+              <Button disabled={!main.sync.connected} onClick={() => setOperation('firewall')}>
+                {firewallText(locale, 'title')}
               </Button>
               <Button disabled={!main.sync.connected} onClick={() => setOperation('diagnostics')}>
                 {t('System diagnostics')}
