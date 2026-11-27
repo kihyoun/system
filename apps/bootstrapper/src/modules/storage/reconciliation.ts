@@ -78,7 +78,7 @@ export interface StorageReconciliationPlan {
 
 interface ReconciliationPorts {
   mounts(selection: Selection): StorageReconciliationPlan['mounts'];
-  runtime(): MigrationRuntime;
+  runtime(roots: string[]): MigrationRuntime;
   acquire(root: string): { release(): void; detach(): void };
   replace: typeof replaceOwned;
 }
@@ -179,7 +179,66 @@ function nativeMounts(selection: Selection): StorageReconciliationPlan['mounts']
   };
 }
 
-export function inspectStorageRuntime(host: HostInstallService): MigrationRuntime {
+function activeMountUsers(
+  docker: (args: string[]) => string,
+  roots: string[],
+  volumeBindings: Record<string, string>,
+): string[] {
+  const ids = docker(['container', 'ls', '--no-trunc', '--format', '{{.ID}}'])
+    .split('\n')
+    .filter(Boolean);
+  requireValue(
+    ids.length <= 2048 &&
+      ids.every((id) => containerId.test(id)) &&
+      new Set(ids).size === ids.length,
+    'ambiguous-storage-runtime',
+  );
+  const active: string[] = [];
+  const format = '{"id":{{json .Id}},"mounts":{{json .Mounts}}}';
+  for (let index = 0; index < ids.length; index += 32) {
+    const batch = ids.slice(index, index + 32);
+    const rows = docker(['container', 'inspect', '--format', format, ...batch])
+      .split('\n')
+      .map((line) => record(JSON.parse(line)));
+    requireValue(
+      rows.length === batch.length &&
+        rows.every((row, i) => row.id === batch[i] && Array.isArray(row.mounts)),
+      'ambiguous-storage-runtime',
+    );
+    for (const row of rows) {
+      const writable = (row.mounts as unknown[]).map(record).filter((mount) => mount.RW === true);
+
+      if (
+        writable.some((mount) => {
+          const source =
+            mount.Type === 'bind'
+              ? mount.Source
+              : typeof mount.Name === 'string'
+                ? volumeBindings[mount.Name]
+                : undefined;
+          return (
+            typeof source === 'string' &&
+            roots.some(
+              (root) =>
+                source === '/' ||
+                source === root ||
+                root.startsWith(source + '/') ||
+                source.startsWith(root + '/'),
+            )
+          );
+        })
+      ) {
+        active.push(String(row.id));
+      }
+    }
+  }
+  return active;
+}
+
+export function inspectStorageRuntime(
+  host: HostInstallService,
+  roots: string[] = [],
+): MigrationRuntime {
   const docker = (args: string[]) =>
     host.run('docker', ['--host=unix:///var/run/docker.sock', ...args], undefined, 15000).trim();
   const projects = ['runner', 'system'];
@@ -232,7 +291,10 @@ export function inspectStorageRuntime(host: HostInstallService): MigrationRuntim
     );
     volumeBindings[name] = absolute(options.device);
   }
-  const runtime: MigrationRuntime = { active: [], volumes: volumeBindings };
+  const runtime: MigrationRuntime = {
+    active: roots.length ? activeMountUsers(docker, roots, volumeBindings) : [],
+    volumes: volumeBindings,
+  };
 
   if (!ids.length) {
     return runtime;
@@ -264,7 +326,9 @@ export function inspectStorageRuntime(host: HostInstallService): MigrationRuntim
     observed.add(id);
 
     if (state.Running || !['created', 'exited'].includes(state.Status)) {
-      runtime.active.push(id);
+      if (!runtime.active.includes(id)) {
+        runtime.active.push(id);
+      }
     }
 
     if (project !== 'system' || service !== 'bootstrapper') {
@@ -326,7 +390,7 @@ export class StorageReconciliation {
   ) {
     this.ports = {
       mounts: nativeMounts,
-      runtime: () => inspectStorageRuntime(host),
+      runtime: (roots) => inspectStorageRuntime(host, roots),
       acquire: (root) => {
         const held = new ControllerLeaseService();
         held.acquire({ root });
@@ -364,8 +428,14 @@ export class StorageReconciliation {
       'separate-storage-reconciliation-selection-required',
     );
     const savedHost = onlySelectors(environmentAssignments(old.bytes.toString('utf8')));
-    const runtime = this.ports.runtime();
     const previous = storageEnvironment(savedHost).PERSISTENT_DIR;
+    const runtime = this.ports.runtime([
+      proposed.PERSISTENT_DIR,
+      proposed.SEED_DIR,
+      ...[previous, savedHost.SEED_DIR]
+        .filter((value): value is string => Boolean(value))
+        .map(absolute),
+    ]);
     const blocked: string[] = [];
 
     if (runtime.active.length) {

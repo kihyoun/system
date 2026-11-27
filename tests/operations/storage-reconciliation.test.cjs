@@ -170,3 +170,15 @@ test('storage administration accepts only explicit local commands and exact appl
   assert.throws(() => parseStorageAdministration(['checkpoints', 'apply', '--checkout', '/chosen', '--checkpoint', 'gitlab:../outside',
     '--confirm', 'a'.repeat(64)]), /invalid-storage-checkpoint/);
 });
+
+
+test('planned storage paths detect writers in separately named runner pools or other containers without reading their environment', () => {
+  const ids=['1'.repeat(64),'2'.repeat(64),'3'.repeat(64)];
+  const host={run(_,args){
+    if(args[1]==='volume')return '';
+    if(args[2]==='ls')return args.includes('--all')?'':ids.join('\n');
+    assert(args.includes('--format'));assert(args.every(arg=>!arg.includes('.Env')));
+    return ids.map((id,index)=>JSON.stringify({id,mounts:[{Type:'bind',RW:index!==1,Source:index===2?'/other':'/platform/runners'}]})).join('\n');
+  }};
+  assert.deepEqual(inspectStorageRuntime(host,['/platform']).active,[ids[0]]);
+});
