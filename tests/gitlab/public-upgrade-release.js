@@ -187,6 +187,11 @@ for (const sourceLayout of ['system-monorepo-v1','system-monorepo-v2']) test('fu
   value.guidedOrigin={runId:'e'.repeat(24),guidedPreview:beta,results:[...require('../../apps/bootstrapper/dist/modules/release/guidedPreviewEvidence').stagesV2,'recovery-original-host-removed','cleanup'].map(name=>({name,status:'passed'}))};
   const {PublicUpgradePublicationService}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradePublication.service');
   const service=new PublicUpgradePublicationService({verify(){throw Error('unexpected checkpoint');}});
+  if(sourceLayout==='system-monorepo-v2'){
+    const native=require('../shared/migration-evidence-fixture').storageMigrationFixture(value.gitlabUpgrade.fromImageId);
+    value.selectedRestore=native.selectedRestore;
+    value.workloadBeforeRollback={...native.representative,rollbackVerified:false};
+  }
   const published=JSON.parse(service.prepare(root,value).proof);
   assert.equal(runtime.evidence.validateEvidence(published.evidence,published.release),spec.images.candidate.id);
   assert.equal(published.evidence.guidedPreviewReceipt.runId,value.guidedOrigin.runId);

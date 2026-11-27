@@ -26,6 +26,11 @@ test('host authority binds actual candidate CI and source to full System Beta pr
  const relocated=structuredClone(value),sourceLayout='system-monorepo-v2';
  relocated.sourceLayout=sourceLayout;
  assert.throws(()=>verify(relocated,{sourceLayout}),/System-Beta-authority/);
+ const native=require('../shared/migration-evidence-fixture').storageMigrationFixture(relocated.evidence.gitlabUpgrade.fromImageId);
+ relocated.evidence.selectedRestore=native.selectedRestore;
+ relocated.evidence.gitlabUpgrade.representative=native.representative;
+ relocated.results.push(...native.stages);
+ assert.throws(()=>verify(relocated,{sourceLayout}),/System-Beta-authority/);
  relocated.evidence.guidedPreview.sourceLayout=sourceLayout;
  assert.equal(verify(relocated,{sourceLayout}).release.sourceLayout,sourceLayout);
  assert.throws(()=>verify(relocated),/System-Beta-authority/);

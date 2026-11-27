@@ -249,6 +249,14 @@ for (const sourceLayout of [undefined, 'system-monorepo-v1', 'system-monorepo-v2
     original.evidence.guidedPreview = proof;
     original.results = [...beta.results, {name: 'recovery-original-host-removed', status: 'passed'}, {name: 'cleanup', status: 'passed'}];
   }
+  if(nested){
+    Object.assign(restored.evidence.gitlabUpgrade,{fromImageId:id('7'),toImageId:id('8')});
+    restored.images.gitlab=id('8');
+    const native=require('../shared/migration-evidence-fixture').storageMigrationFixture(restored.evidence.gitlabUpgrade.fromImageId);
+    restored.evidence.selectedRestore=native.selectedRestore;
+    restored.evidence.gitlabUpgrade.representative=native.representative;
+    restored.results.push(...native.stages);
+  }
   const candidateDirectory = path.join(root, 'test-results/e2e');
   for (const receipt of [original, restored]) {
     const directory = path.join(candidateDirectory, receipt.runId);
