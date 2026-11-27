@@ -239,6 +239,20 @@ test('cleanup skips active builds, rechecks agreement before deletion, and keeps
   assert.equal(f.calls.some(({ args }) => args.includes('prune') || args.includes('--force')), false);
 });
 
+test('recent caches skip activity probes until their own job finalizes', async t => {
+  const f = fixture(t);
+  await f.build();
+  const context = { ...f.context, now: Date.parse(created) + 1000 };
+  const usageCalls = () => f.calls.filter(({ args }) => args[0] === 'exec' && args.includes('du'));
+  const [retained] = await f.backend.inventory({ ...context, jobId: '54' });
+  assert.equal(retained.protectedReason, 'within-retention');
+  assert.equal(usageCalls().length, 0);
+  const [owned] = await f.backend.inventory({ ...context, phase: 'post' });
+  assert.equal(owned.protectedReason, undefined);
+  assert.equal(owned.estimatedBytes, 1536);
+  assert.ok(usageCalls().length > 0);
+});
+
 test('an interrupted build and partial removal reconcile on subsequent inventory', async t => {
   const f = fixture(t);
   f.fault.copy = true;

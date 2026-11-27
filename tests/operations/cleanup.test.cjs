@@ -68,7 +68,7 @@ test('ambiguous inventory and mutation failures retain original evidence and rel
   const f=fixture(t);
   f.items.push(f.items[0]);
   await assert.rejects(f.service.execute(f.context,['containers'],true),/duplicate-identity/);
-  assert.deepEqual(f.calls,['lease','release']);
+  assert.deepEqual(f.calls,[]);
   f.items.pop();
   const original=Error('fixture native transport lost'),secondary=Error('fixture lease readback failed');
   f.backend.remove=async()=>{throw original;};
@@ -114,4 +114,22 @@ test('manual and CI cleanup validate authorities, retention, scopes and the sele
   }
   assert.throws(()=>cleanupAuthority({...f.env,CI_API_V4_URL:'https://other.test/api/v4'}));
   assert.throws(()=>cleanupAuthority({CI_SERVER_URL:'https://user:private@example.test'}));
+});
+
+test('concurrent empty sweeps need no daemon lease and recheck eligibility after waiting for a mutation',async t=>{
+  const f=fixture(t);
+  f.ports.jobState=async()=> 'active';
+  const empty=await Promise.all(Array.from({length:4},()=>f.service.execute(f.context,['containers'],true)));
+  assert(empty.every(report=>report.complete&&!report.dryRun&&report.items.every(item=>item.action==='retained')));
+  assert.deepEqual(f.calls,[]);
+  f.ports.jobState=async()=> 'terminal';
+  f.ports.acquire=async()=>{
+    f.calls.push('lease');
+    f.items.length=0;
+    return async()=>{f.calls.push('release');};
+  };
+  const raced=await f.service.execute(f.context,['containers'],true);
+  assert(raced.complete&&!raced.dryRun);
+  assert.equal(raced.items.length,0);
+  assert.deepEqual(f.calls,['lease','release']);
 });
