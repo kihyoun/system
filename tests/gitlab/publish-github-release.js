@@ -156,6 +156,15 @@ test('gates bind required successful jobs and byte-identical artifacts before Gi
     return {only_allow_merge_if_pipeline_succeeds: true, default_branch: 'master'};
   };
   await gates(ci, environment, root, gitlab);
+  const requiredJob = jobs.find(row => row.name === 'test:platform-candidate');
+  requiredJob.pipeline = {id: ci.pipelineId + 1};
+  await assert.rejects(gates(ci, environment, root, gitlab), /Every required/,
+    'a successful MR job on the identical commit cannot satisfy a protected pipeline gate');
+  requiredJob.pipeline = {id: ci.pipelineId};
+  requiredJob.commit = {id: '9'.repeat(40)};
+  await assert.rejects(gates(ci, environment, root, gitlab), /Every required/,
+    'an identical artifact and tree cannot substitute a different merge revision');
+  requiredJob.commit = {id: ci.sourceRevision};
   await assert.rejects(gates(ci, environment, root, gitlab, 'system-monorepo-v1'), /Every required/);
   jobs.push({name:'test:npm-package',id:77,status:'success',allow_failure:false,pipeline:{id:10},commit:{id:sha}});
   await gates(ci, environment, root, gitlab, 'system-monorepo-v1');

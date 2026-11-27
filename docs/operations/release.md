@@ -38,6 +38,23 @@ recovery provenance retain the original layout and source identity. Both
 monorepo layouts keep the same native pipeline acceptance gates and the
 same-attempt CLI package requirement.
 
+### Evidence reuse between pipelines
+
+An MR and a protected default-branch run may have the same source tree. The
+merge commit can have a different revision, and even a fast-forward starts a
+new pipeline. The candidate images embed the building job's identity. A new
+build of identical sources can therefore produce different image digests.
+Neither a tree match nor a commit match authorizes promotion of MR results
+into a default-branch release.
+
+Within one accepted attempt, publishers reuse the frozen candidate report,
+the exact CLI archive and the two image digests. Publication retries recheck
+the owning job, pipeline, revision, artifact checksums and image identities.
+All release gates run on the protected pipeline. An operator can reproduce
+the rejection of an earlier job or substituted report with
+`node --test tests/gitlab/publish-github-release.js tests/operations/release.test.cjs`
+after building the Bootstrapper package.
+
 From the repository root, run `npm --prefix apps/bootstrapper run build` and
 `node --test tests/operations/release.test.cjs tests/operations/source-layout.test.cjs`.
 The repository's existing `tests/gitlab/publish-successor.js` also tests the thin
