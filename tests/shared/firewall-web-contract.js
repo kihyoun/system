@@ -1,9 +1,13 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { test } = require('node:test');
 const { fixture, owned, manage, probe, verifierSmoke } = require('../e2e/firewall-web');
-const { LABEL } = require('./disposable-candidate');
+const { scenario } = require('../e2e/candidate');
+const { Candidate, LABEL, recover } = require('./disposable-candidate');
 
 const hex = digit => digit.repeat(64);
 const image = digit => 'sha256:' + hex(digit);
@@ -171,7 +175,6 @@ test('probes reject a host-namespace mismatch before looking up DNS', async () =
 });
 
 test('the normal candidate runs the firewall check after HTTPS preparation and around real guided CI', async () => {
-  const { scenario } = require('../e2e/candidate');
   const order = [];
   const dummy = {
     spec: { fullAcceptance: true, recoveryAcceptance: true, guidedPreviewAcceptance: true,
@@ -213,4 +216,162 @@ test('verify the real web helper layout and native namespace commands in the soc
     return '{"loaded":true}';
   } };
   await verifierSmoke(candidate, verifier);
+});
+
+function nativeCandidate(t, stopAt, failure, deadline) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'firewall-native-contract-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const verifier = { id: image('1'), archive: path.join(directory, 'verifier.tar') };
+  fs.writeFileSync(verifier.archive, '');
+  const spec = {
+    daemonImage: 'docker:dind@' + image('2'),
+    example: fs.readFileSync(path.join(__dirname, '../../infrastructure/system/.docker.env.example'), 'utf8'),
+    firewallVerifier: verifier,
+    sourceRevision: 'a'.repeat(40), sourceTree: 'b'.repeat(40),
+    ciIdentity: { projectId: 1, pipelineId: 2, candidateJobId: 3 },
+    images: Object.fromEntries(['candidate', 'wizard', 'gitlab', 'runner', 'nginx'].map((role, index) =>
+      [role, { id: image(String(index + 3)), archive: path.join(directory, role + '.tar') }])),
+  };
+  const calls = [], progress = [];
+  const resources = new Map();
+  let cleaning = false;
+  const labels = {
+    'org.system-bootstrapper.source-revision': spec.sourceRevision,
+    'org.system-bootstrapper.source-tree': spec.sourceTree,
+    'org.system-bootstrapper.test-kind': 'platform',
+    'org.system-bootstrapper.test-project': '1',
+    'org.system-bootstrapper.test-job': '3',
+  };
+  const step = (operation, response) => {
+    calls.push(operation);
+    if (operation === stopAt) throw failure;
+    return response;
+  };
+  const docker = (args, options) => {
+    const [kind, verb] = args;
+    if (kind === 'create') {
+      resources.set('container', {
+        Id: hex('c'), Name: '/' + candidate.name, State: { Running: true },
+        Config: { Image: spec.daemonImage, Labels: { [LABEL]: candidate.id }, Cmd: ['--host=unix:///var/run/docker.sock'] },
+        HostConfig: { Privileged: true, PortBindings: {} },
+        Mounts: [{ Type: 'volume', Name: candidate.name, Destination: '/var/lib/docker' }],
+      });
+      return hex('c');
+    }
+    if (verb === 'create' && (kind === 'network' || kind === 'volume')) {
+      const Id = kind === 'network' ? hex('d') : candidate.name;
+      resources.set(kind, { Id, Name: candidate.name, Labels: { [LABEL]: candidate.id } });
+      return Id;
+    }
+    if (kind === 'start') return '';
+    if (verb === 'ls') {
+      cleaning = true;
+      const resource = resources.get(kind);
+      return resource ? JSON.stringify({ ID: resource.Id, Name: resource.Name }) : '';
+    }
+    if (verb === 'inspect') {
+      const resource = JSON.stringify([resources.get(kind)]);
+      return kind === 'container' && !cleaning ? step('owner-validation', resource) : resource;
+    }
+    if (verb === 'rm') {
+      assert.equal(args.at(-1), resources.get(kind).Id);
+      resources.delete(kind);
+      return '';
+    }
+    assert.deepEqual(args.slice(0, 4), ['exec', '-i', candidate.daemon, 'docker']);
+    switch (args[4]) {
+      case 'info': return 'private-engine';
+      case 'tag': return '';
+      case 'load': return options.inputFile === verifier.archive ? step('verifier-archive-load', '') : '';
+      case 'image':
+        if (args.includes('--format')) return args.at(-1);
+        return step('verifier-image-check', JSON.stringify([{ Id: verifier.id, Config: { Labels: labels } }]));
+      case 'run':
+        if (args.at(-1) === '/system/tests/firewall/systemd-guest.js') return step('host-reboot');
+        if (args.at(-1) === '/system/tests/firewall/namespace.js') {
+          return step('namespace-proof', JSON.stringify({
+            format: 'system-firewall-native-v1', dualStack: true, preDnat: true,
+            repliesAndDhcp: true, selfExemption: true, originalBanExpiry: true,
+            whitelistIsolation: true, localOriginBlocked: true, migrationRollback: true,
+          }));
+        }
+        assert.deepEqual(JSON.parse(options.input), { action: 'module-smoke' });
+        return step('module-smoke', '{"loaded":true}');
+      default: assert.fail('unexpected Docker operation');
+    }
+  };
+  const candidate = new Candidate(spec, {
+    docker, now: () => 0, checkpoint: instance => instance.report(directory),
+    progress: result => progress.push(result),
+  });
+  if (deadline) candidate[deadline] = 1000;
+  return { candidate, directory, docker, calls, progress };
+}
+
+const ingressOperations = [
+  'owner-validation', 'verifier-archive-load', 'verifier-image-check', 'module-smoke', 'namespace-proof',
+];
+const hostOperations = [...ingressOperations, 'owner-validation', 'verifier-image-check', 'host-reboot'];
+
+for (const operation of [...ingressOperations, 'host-reboot']) {
+  test('native firewall receipt identifies ' + operation + ' without leaking transport details', async t => {
+    const secret = 'private-firewall-transport-token';
+    const exit = operation === 'host-reboot' ? { exitCode: 23 } : { systemCode: 'ETIMEDOUT' };
+    const transportFailure = Object.assign(Error(operation === 'module-smoke' ? secret : 'docker-exec-failed'), {
+      ...exit, path: '/private/' + secret, args: [secret], stdout: secret, stderr: secret,
+      stack: secret, cause: Error(secret),
+    });
+    const { candidate, directory, docker, calls, progress } = nativeCandidate(t, operation, transportFailure);
+    await assert.rejects(scenario(candidate));
+    assert.deepEqual(calls, hostOperations.slice(0, hostOperations.indexOf(operation) + 1));
+    assert(candidate.cleanup());
+    candidate.report(directory);
+    const json = fs.readFileSync(path.join(directory, 'results.json'), 'utf8');
+    assert(!json.includes(secret));
+    assert(!JSON.stringify(progress).includes(secret));
+    assert(!fs.readFileSync(path.join(directory, 'junit.xml'), 'utf8').includes(secret));
+    const receipt = JSON.parse(json);
+    assert.equal(receipt.results.at(-1).name, 'cleanup');
+    assert.equal(receipt.results.at(-1).status, 'passed');
+    assert(!receipt.results.some(result => result.name === 'bootstrap'));
+    assert.equal(receipt.results.find(result => result.name === 'firewall-native-private-ingress')?.status,
+      operation === 'host-reboot' ? 'passed' : 'failed');
+    assert.equal(receipt.evidence?.firewallNative?.format,
+      operation === 'host-reboot' ? 'system-firewall-native-v1' : undefined);
+    assert.equal(receipt.evidence?.firewallHost, undefined);
+    const expected = {
+      name: operation === 'host-reboot' ? 'firewall-native-host-reboot' : 'firewall-native-private-ingress',
+      status: 'failed', milliseconds: 0, reason: 'firewall-native-' + operation + '-failed', ...exit,
+    };
+    const failure = receipt.results.at(-2);
+    assert.deepEqual(progress.at(-1), failure);
+    assert.deepEqual(recover(receipt, docker).results.at(-2), failure);
+    assert.deepEqual(failure, expected);
+  });
+}
+
+for (const [deadline, reason] of [['deadline', 'candidate-overall-timeout'], ['cleanupDeadline', 'candidate-cleanup-timeout']]) {
+  test('native firewall preserves ' + reason + ' at the shared deadline', async t => {
+    const transportFailure = Object.assign(Error('docker-exec-failed'), { systemCode: 'ETIMEDOUT' });
+    const { candidate, calls } = nativeCandidate(t, 'module-smoke', transportFailure, deadline);
+    await assert.rejects(scenario(candidate));
+    assert.deepEqual(calls, ingressOperations.slice(0, ingressOperations.indexOf('module-smoke') + 1));
+    assert.deepEqual(candidate.results.at(-1), {
+      name: 'firewall-native-private-ingress', status: 'failed', milliseconds: 0, reason, systemCode: 'ETIMEDOUT',
+    });
+  });
+}
+
+test('native firewall retains explicit ownership and verifier archive refusals', async () => {
+  const { run, runHost } = require('../e2e/firewall-native');
+  const id = 'a'.repeat(24), name = 'system-candidate-' + id, daemon = hex('c');
+  const candidate = {
+    id, name, daemon, spec: {},
+    resources: [{ kind: 'container', name, id: daemon }, { kind: 'volume', name, id: name }],
+    async call() { assert.fail('an invalid owner or archive must not invoke Docker'); },
+  };
+  for (const verify of [run, runHost]) {
+    await assert.rejects(verify({ ...candidate, id: 'foreign' }), { message: 'firewall-native-private-owner-required' });
+    await assert.rejects(verify(candidate), { message: 'firewall-native-verification-image-required' });
+  }
 });
