@@ -56,6 +56,7 @@ const REASONS = new Set([
   'firewall-native-namespace-isolation-required',
   'firewall-native-namespace-creation-refused',
   'firewall-native-host-reboot-failed',
+  ...Object.values(require('../firewall/systemd-guest').bootFailureCodes),
   'firewall-native-private-owner-required',
   'firewall-native-verification-image-required',
   'firewall-native-verification-image-mismatch',

@@ -13,6 +13,25 @@ const guestTest = '/opt/firewall-fixture/systemd-workflow.js';
 const guestState = '/var/lib/system-bootstrapper/firewall-fixture';
 const firstBootTimeout = 480_000;
 const secondBootTimeout = 300_000;
+const rebootMarker = 'firewall-systemd-guest-rebooting';
+const milestones = {
+  first: ['first-boot-started', 'offline-packages-installed', 'enforcing-while-waiting-for-gitlab-logs',
+    'initial-runtime-ready', 'native-ban-readback', 'rejected-successor-rolled-back', 'accepted-successor-ready',
+    'timer-contention-settled', 'rebooting'],
+  second: ['second-boot-started', 'reboot-services-ready', 'reboot-history-and-native-unban-verified'],
+};
+const proofFormat = 'system-firewall-host-reboot-v1';
+const proofFields = ['freshSshGuard', 'nativeUfw', 'nativeFail2Ban', 'successorRuntime',
+  'rejectedRuntimeRolledBack', 'restarted', 'rebooted', 'originalBanExpiry', 'whitelistPreserved',
+  'permittedHealth', 'timerContention'];
+
+const failureCode = (phase, outcome, milestone) => 'firewall-native-host-' + phase + '-boot-' + outcome + '-after-' + milestone;
+const failureLine = code => 'Firewall systemd guest boot failure: ' + code;
+const bootFailureCodes = Object.freeze(Object.fromEntries(Object.entries(milestones).flatMap(([phase, markers]) =>
+  ['timeout', 'failed'].flatMap(outcome => ['no-milestone', ...markers].map(marker => {
+    const code = failureCode(phase, outcome, marker);
+    return [failureLine(code), code];
+  })))));
 
 function selected(name, kind = 'file') {
   const value = process.env[name];
@@ -110,7 +129,49 @@ function prepare(rootfs, input, nonce) {
   }
 }
 
-function boot(input, disk, nonce, timeout) {
+function lastMilestone(phase, output) {
+  // Only full serial lines can identify a milestone, even after a truncated boot.
+  let last = 'no-milestone';
+  for (const line of output.split(/\r?\n/).slice(0, -1)) {
+    const name = line === rebootMarker ? 'rebooting' : /^firewall-guest ([a-z-]+) at [0-9]{1,15}\.[0-9]{2}s$/.exec(line)?.[1];
+    if (milestones[phase].includes(name)) last = name;
+  }
+  return last;
+}
+
+class BootFailure extends Error {
+  constructor(phase, result, output) {
+    super(failureCode(phase, result.error?.code === 'ETIMEDOUT' ? 'timeout' : 'failed', lastMilestone(phase, output)));
+    const signal = os.constants.signals[result.signal];
+    // Use the confirmed native exit or conventional signal exit status. A
+    // timeout or missing proof is a failure even if QEMU exited with status 0.
+    this.exitCode = !result.error && Number.isInteger(result.status) && result.status > 0 && result.status <= 255
+      ? result.status : !result.error && Number.isInteger(signal) ? 128 + signal : 1;
+  }
+}
+
+function bootProof(phase, result) {
+  const output = result.stdout ?? '';
+  if (!result.error && result.status === 0 && !result.signal) {
+    if (phase === 'first' && output.split(/\r?\n/).includes(rebootMarker)) return;
+    if (phase === 'second') {
+      const receipt = output.split('\n').find(line => line.startsWith('{"format":"' + proofFormat + '"'));
+      if (receipt) {
+        try {
+          const proof = JSON.parse(receipt);
+          if (proof.format === proofFormat && proofFields.every(field => proof[field] === true)) {
+            return JSON.stringify({ format: proofFormat, ...Object.fromEntries(proofFields.map(field => [field, true])) });
+          }
+        } catch {
+          // An incomplete or malformed receipt is an ordinary boot failure.
+        }
+      }
+    }
+  }
+  throw new BootFailure(phase, result, output);
+}
+
+function boot(input, disk, nonce, timeout, phase) {
   const result = spawnSync(input.qemu, [
     '-no-user-config', '-nodefaults', '-no-reboot', '-machine', 'pc',
     '-accel', input.accelerator === 'kvm' ? 'kvm' : 'tcg,thread=multi,tb-size=128', '-smp', '2', '-m', '896',
@@ -123,9 +184,7 @@ function boot(input, disk, nonce, timeout) {
     PATH: process.env.PATH,
     ...(process.env.SYSTEM_TEST_GUEST_QEMU_LIBRARIES ? { LD_LIBRARY_PATH: selected('SYSTEM_TEST_GUEST_QEMU_LIBRARIES', 'dir') } : {}),
   } });
-  assert(!result.error, [result.error?.message, result.stdout, result.stderr].filter(Boolean).join('\n'));
-  assert.equal(result.status, 0, result.stderr);
-  return result.stdout;
+  return bootProof(phase, result);
 }
 
 function run() {
@@ -160,19 +219,21 @@ function run() {
     fs.truncateSync(disk, 2 * 1024 ** 3);
     native('mkfs.ext4', ['-q', '-m', '0', '-L', 'cloudimg-rootfs', '-d', archive, disk]);
     fs.unlinkSync(archive);
-    const first = boot(input, disk, nonce, firstBootTimeout);
-    assert(/^firewall-systemd-guest-rebooting\r?$/m.test(first), first);
-    const second = boot(input, disk, nonce, secondBootTimeout);
-    const receipt = second.split('\n').find(line => line.startsWith('{"format":"system-firewall-host-reboot-v1"'));
-    assert(receipt, second);
-    const proof = JSON.parse(receipt);
-    for (const field of ['freshSshGuard', 'nativeUfw', 'nativeFail2Ban', 'successorRuntime',
-      'rejectedRuntimeRolledBack', 'restarted', 'rebooted', 'originalBanExpiry', 'whitelistPreserved',
-      'permittedHealth', 'timerContention']) assert.equal(proof[field], true, field);
-    console.log(receipt.trim());
+    boot(input, disk, nonce, firstBootTimeout, 'first');
+    console.log(boot(input, disk, nonce, secondBootTimeout, 'second'));
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true });
   }
 }
 
-run();
+if (require.main === module) {
+  try {
+    run();
+  } catch (error) {
+    if (!(error instanceof BootFailure)) throw error;
+    console.error(failureLine(error.message));
+    process.exitCode = error.exitCode;
+  }
+}
+
+module.exports = { bootProof, bootFailureCodes };

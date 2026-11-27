@@ -24,7 +24,7 @@ const manual = '198.51.100.10';
 const failedLogin = '198.51.100.20';
 const deniedPort = 8070;
 const awaitLimit = 40_000;
-const milestone = name => console.log('firewall-guest ' + name + ' at ' +
+const milestone = name => console.log('\nfirewall-guest ' + name + ' at ' +
   fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0] + 's');
 
 function run(binary, args, options = {}) {
@@ -267,6 +267,7 @@ async function firstBoot() {
     timeout: 0,
     env: { ...process.env, DEBIAN_FRONTEND: 'noninteractive' },
   });
+  milestone('offline-packages-installed');
   systemctl('disable', '--now', 'fail2ban.service');
   fs.mkdirSync(state, { recursive: true, mode: 0o700 });
   fs.writeFileSync(persistence, 'PERSISTENCE_MODE=local\nPERSISTENT_MOUNT=/\nPERSISTENT_DIR=' + live + '\n', { mode: 0o600 });
@@ -368,6 +369,7 @@ async function secondBoot() {
     assert.equal(systemctl('is-enabled', unit), 'enabled', unit);
   }
   assert.deepEqual(interfaces(), ['lo', 'fwedge0']);
+  milestone('reboot-services-ready');
   await reconcileJails('Fail2Ban and policy restored at boot');
   await checkLayers(proof);
   await health(successor);
@@ -404,8 +406,10 @@ async function main() {
   }
   try {
     if (fs.existsSync(persisted)) {
+      milestone('second-boot-started');
       await secondBoot();
     } else {
+      milestone('first-boot-started');
       assert.deepEqual(interfaces(), ['lo']);
       await firstBoot();
     }

@@ -337,7 +337,7 @@ function nativeCandidate(t, stopAt, failure, deadline) {
         if (args.includes('--format')) return args.at(-1);
         return step('verifier-image-check', JSON.stringify([{ Id: verifier.id, Config: { Labels: labels } }]));
       case 'run':
-        if (args.at(-1) === '/system/tests/firewall/systemd-guest.js') return step('host-reboot');
+        if (args.at(-1) === '/system/tests/firewall/systemd-guest.js') return step('host-reboot', undefined, options);
         if (args.at(-1) === '/system/tests/firewall/namespace.js') {
           assert.deepEqual(args.flatMap((value, index) => value === '--cap-add' ? [args[index + 1]] : []),
             ['SYS_ADMIN', 'SETFCAP']);
@@ -486,6 +486,83 @@ test('native namespace receipts classify only exact refusal lines from confirmed
       };
       assert.deepEqual(receipt.results.at(-1), stage);
       assert.deepEqual(recover(receipt).results.at(-1), stage);
+    }
+  } finally {
+    process.env.PATH = previousPath;
+  }
+});
+
+test('guest boot result requires a completed QEMU process and fully verified receipt', () => {
+  const { bootProof } = require('../firewall/systemd-guest');
+  const proof = { format: 'system-firewall-host-reboot-v1', freshSshGuard: true, nativeUfw: true, nativeFail2Ban: true,
+    successorRuntime: true, rejectedRuntimeRolledBack: true, restarted: true, rebooted: true, originalBanExpiry: true,
+    whitelistPreserved: true, permittedHealth: true, timerContention: true };
+  const privateText = 'private-serial-console-output';
+  const valid = JSON.stringify({ ...proof, unused: privateText });
+  const rebooting = 'firewall-systemd-guest-rebooting\r\n';
+  const secondMarker = 'firewall-guest reboot-history-and-native-unban-verified at 18.00s\r\n';
+  const processResult = { status: 0, signal: null, stderr: privateText };
+  assert.equal(bootProof('first', { ...processResult, stdout: rebooting }), undefined);
+  assert.equal(bootProof('second', { ...processResult, stdout: secondMarker + valid }), JSON.stringify(proof));
+  for (const [phase, result, suffix, exitCode] of [
+    ['first', { stdout: null, error: { code: 'ETIMEDOUT', message: privateText } }, 'timeout-after-no-milestone', 1],
+    ['first', { status: 17, stdout: 'firewall-guest first-boot-started at 1.00s\r\n' +
+      'firewall-guest offline-packages-installed at 20.00s\r\n' +
+      'firewall-guest native-ban-readback at 50.00s ' + privateText + '\r\n' +
+      'firewall-guest reboot-services-ready at 90.00s\r\n' +
+      'firewall-guest initial-runtime-ready at 100.00s' }, 'failed-after-offline-packages-installed', 17],
+    ['first', { stdout: rebooting, error: { code: 'ETIMEDOUT' } }, 'timeout-after-rebooting', 1],
+    ['second', { stdout: secondMarker + valid, error: { code: 'ETIMEDOUT' } },
+      'timeout-after-reboot-history-and-native-unban-verified', 1],
+    ['second', { status: null, signal: 'SIGTERM', stdout: secondMarker + valid },
+      'failed-after-reboot-history-and-native-unban-verified', 128 + os.constants.signals.SIGTERM],
+    ['second', { stdout: secondMarker + '{"format":"system-firewall-host-reboot-v1",' + privateText },
+      'failed-after-reboot-history-and-native-unban-verified', 1],
+    ['second', { stdout: 'firewall-guest reboot-services-ready at 10.00s\r\n' + JSON.stringify({ ...proof, rebooted: false }) },
+      'failed-after-reboot-services-ready', 1],
+    ['second', { error: { code: 'ENOBUFS', message: privateText }, stdout: null }, 'failed-after-no-milestone', 1],
+  ]) {
+    assert.throws(() => bootProof(phase, { ...processResult, ...result }), error => {
+      assert.equal(error.message, 'firewall-native-host-' + phase + '-boot-' + suffix);
+      assert.equal(error.exitCode, exitCode);
+      assert(!String(error.stack).includes(privateText));
+      assert(!JSON.stringify(error).includes(privateText));
+      return true;
+    });
+  }
+});
+
+test('native host boot diagnostics survive confirmed Docker exits and candidate receipt replay', async t => {
+  const first = 'firewall-native-host-first-boot-timeout-after-no-milestone';
+  const second = 'firewall-native-host-second-boot-failed-after-reboot-services-ready';
+  const previousPath = process.env.PATH;
+  const secret = 'private-guest-transport-stderr';
+  try {
+    for (const [message, outcome, reason, exit] of [
+      [first, 'exit 1', first, { exitCode: 1 }],
+      [second, 'exit 143', second, { exitCode: 143 }],
+      [second + ' ' + secret, 'exit 7', 'firewall-native-host-reboot-failed', { exitCode: 7 }],
+      [first, 'exec sleep 2', 'firewall-native-host-reboot-failed', { systemCode: 'ETIMEDOUT' }],
+      [first, 'exec sleep 2', 'candidate-overall-timeout', { systemCode: 'ETIMEDOUT' }],
+    ]) {
+      const boundary = options => execute(['exec'], { ...options, timeout: 250 });
+      const { candidate, directory, calls, progress } = nativeCandidate(t, 'host-reboot', boundary);
+      if (reason !== 'candidate-overall-timeout') candidate.deadline += 1000;
+      const execute = new Candidate(candidate.spec).exec;
+      const line = 'Firewall systemd guest boot failure: ' + message;
+      fs.writeFileSync(path.join(directory, 'docker'),
+        '#!/bin/sh\nprintf "%s\\n" "' + line + '" "' + secret + '" >&2\n' + outcome + '\n', { mode: 0o755 });
+      process.env.PATH = directory + path.delimiter + previousPath;
+      await assert.rejects(scenario(candidate));
+      assert.deepEqual(calls, hostOperations);
+      const json = fs.readFileSync(path.join(directory, 'results.json'), 'utf8');
+      assert(!json.includes(secret) && !json.includes(line));
+      const receipt = JSON.parse(json);
+      const stage = { name: 'firewall-native-host-reboot', milliseconds: 0, status: 'failed', reason, ...exit };
+      assert.deepEqual(progress.at(-1), stage);
+      assert.deepEqual(receipt.results.at(-1), stage);
+      assert.deepEqual(recover(receipt).results.at(-1), stage);
+      assert.equal(receipt.evidence.firewallHost, undefined);
     }
   } finally {
     process.env.PATH = previousPath;

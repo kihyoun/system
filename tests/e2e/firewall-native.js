@@ -4,12 +4,14 @@ const fs=require('node:fs');
 const path=require('node:path');
 const ownership='com.system-bootstrapper.test-run';
 const {firewallReceipt:sanitize,firewallHostReceipt:sanitizeHost}=require('../../apps/bootstrapper/dist/modules/firewall/proof');
+const {bootFailureCodes}=require('../firewall/systemd-guest');
 
 const namespaceFailureCodes={
   'Firewall namespace fixture requires launcher and inherited namespace isolation.':'firewall-native-namespace-isolation-required',
   'unshare: unshare failed: Operation not permitted':'firewall-native-namespace-creation-refused',
   'unshare: write failed /proc/self/uid_map: Operation not permitted':'firewall-native-namespace-creation-refused',
 };
+const hostBootFailures=new Set(Object.values(bootFailureCodes));
 const specificFailures=new Set([
   'canceled-or-overall-timeout','candidate-overall-timeout','candidate-cleanup-timeout',
   'firewall-native-private-owner-required','firewall-native-verification-image-required',
@@ -22,7 +24,7 @@ async function operation(name,action) {
   try {
     return await action();
   } catch(cause) {
-    if(specificFailures.has(cause?.message))throw cause;
+    if(specificFailures.has(cause?.message)||(name==='host-reboot'&&hostBootFailures.has(cause?.message)))throw cause;
     throw Object.assign(new Error('firewall-native-'+name+'-failed',{cause}),{
       exitCode:cause?.exitCode,systemCode:cause?.systemCode,
     });
@@ -95,7 +97,7 @@ async function runHost(candidate) {
       '--memory','4g','--cpus','2','--pids-limit','256','--cap-drop','ALL',
       '--security-opt','no-new-privileges','--tmpfs','/tmp:rw,size=3g,mode=1777',
       '--entrypoint','node',archive.id,'/system/tests/firewall/systemd-guest.js'],
-    {timeout:1200000,boundedTransport:true});
+    {timeout:1200000,boundedTransport:true,failureCodes:bootFailureCodes});
     const receipt=sanitizeHost(JSON.parse(output));
     assert(receipt,'firewall-host-reboot-evidence-invalid');
     return receipt;
