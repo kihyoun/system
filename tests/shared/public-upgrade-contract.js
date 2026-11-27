@@ -6,7 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const {execFileSync} = require('node:child_process');
-const {download, prepare, archiveConfigDigest, prepareSource, run, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI} = require('../e2e/public-upgrade');
+const {publishedSource, download, prepare, archiveConfigDigest, prepareSource, run, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI} = require('../e2e/public-upgrade');
 const {preparationFailure} = require('../e2e/prepare-images');
 const edge = require('../../infrastructure/releases/upgrade-paths.json').transitions.find(row => row.to === fs.readFileSync(path.join(__dirname, '../../VERSION'), 'utf8').trim());
 const id = char => 'sha256:' + char.repeat(64);
@@ -307,6 +307,15 @@ test('previous public fixture is selected explicitly and redirects stay anonymou
   assert.deepEqual(await download('example/system', edge.from, async () => Response.json(metadata)), metadata);
   await assert.rejects(download('example/system', edge.from, async () => new Response(null, {status: 302, headers: {location: 'http://attacker.invalid/file'}})), /redirect/);
   await assert.rejects(download('example/system', edge.from, async () => new Response(null, {status: 404})), /unavailable/);
+});
+test('published predecessor layout selects its exact Wizard identity and rejects conflicting fields', async () => {
+  const metadata = fixture();
+  const {wizardRevision, ...source} = metadata.source;
+  metadata.source = {...source, sourceLayout: 'system-monorepo-v1', wizardSourceTree: 'd'.repeat(40)};
+  assert.deepEqual(await download('example/system', edge.from, async () => Response.json(metadata)), metadata);
+  assert.equal(publishedSource(metadata).wizardSourceTree, 'd'.repeat(40));
+  metadata.source.wizardRevision = wizardRevision;
+  await assert.rejects(download('example/system', edge.from, async () => Response.json(metadata)), /identity-invalid/);
 });
 test('image preparation verifies manifest/config independently of the exact accepted daemon ID before saving archives', async () => {
   const metadata = fixture(), calls = [];

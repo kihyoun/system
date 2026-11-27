@@ -7,6 +7,8 @@ const os = require('node:os');
 const {execFileSync} = require('node:child_process');
 const graph = require('../../infrastructure/releases/upgrade-paths.json');
 const {createPublicationRuntime} = require('../../apps/bootstrapper/dist/modules/release/publicationRuntime');
+const {readSourceIdentity, wizardTreeEntry} = require('../../apps/bootstrapper/dist/modules/release/sourceIdentity');
+const {sourceWizardPaths} = require('../../apps/bootstrapper/dist/common/runtime/sourceLayout');
 const recovery = require('./recovery');
 const {terminalContainerState} = require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/policy');
 const {fixtureRuntime,runtimeVolumes} = require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeTransport.service');
@@ -16,6 +18,19 @@ const {manifest} = createPublicationRuntime(security).images;
 const hash = raw => crypto.createHash('sha256').update(raw).digest('hex');
 const required = (value, code) => { if (!value) throw Error(code); };
 const root = path.resolve(__dirname, '../..');
+
+function publishedSource(metadata) {
+  const source = metadata?.source;
+  try {
+    return readSourceIdentity({
+      sourceRevision: source.revision, sourceTree: source.tree,
+      sourceLayout: source.sourceLayout, wizardRevision: source.wizardRevision,
+      wizardSourceTree: source.wizardSourceTree,
+    });
+  } catch {
+    throw Error('previous-public-release-identity-invalid');
+  }
+}
 
 function sanitizeGitlabFailure(value) {
   if(!value||!['running','completed','unavailable'].includes(value.phase))return undefined;
@@ -40,9 +55,9 @@ async function download(repository, version, request = fetch) {
     const bytes = Buffer.from(await response.arrayBuffer());
     required(bytes.length <= 1024 ** 2, 'previous-public-metadata-too-large');
     const metadata = JSON.parse(bytes);
+    publishedSource(metadata);
     required(metadata.format === 'system-accepted-release-v1' && metadata.version === version && metadata.tag === 'v' + version &&
       metadata.platform === 'linux/amd64' && metadata.source.repository === 'https://github.com/' + repository + '.git' &&
-      ['revision', 'tree', 'wizardRevision'].every(key => /^[a-f0-9]{40}$/.test(metadata.source[key] || '')) &&
       metadata.acceptance?.requiredChecksPassed === true && metadata.acceptance?.controllerWizardSameAttempt === true &&
       Number.isSafeInteger(metadata.acceptance.candidateJobId) && metadata.acceptance.candidateJobId > 0,
     'previous-public-release-identity-invalid');
@@ -56,6 +71,7 @@ async function prepare(output, env = process.env, execute = execFileSync, reques
   required(incoming.length === 1, 'one-explicit-previous-public-upgrade-fixture-required');
   const edge = incoming[0];
   const metadata = await download(env.SYSTEM_TEST_PUBLIC_RELEASE_REPOSITORY || 'kihyoun/system', edge.from, request);
+  const source = publishedSource(metadata);
   const images = {};
   for (const role of ['controller', 'wizard']) {
     const row = metadata.images[role];
@@ -73,7 +89,8 @@ async function prepare(output, env = process.env, execute = execFileSync, reques
     // manifest ID. The publisher records its accepted local ID independently.
     required(image.Id === row.imageId && image.Os === 'linux' && image.Architecture === 'amd64' &&
       (image.RepoDigests || []).map(value => value.replace(/^docker.io\//, '')).includes(row.reference.replace(/^docker.io\//, '')) &&
-      image.Config?.Labels?.['org.opencontainers.image.revision'] === metadata.source[role === 'controller' ? 'revision' : 'wizardRevision'] &&
+      image.Config?.Labels?.['org.opencontainers.image.revision'] ===
+        (role === 'controller' || source.sourceLayout ? source.sourceRevision : source.wizardRevision) &&
       image.Config?.Labels?.['org.system-bootstrapper.test-job'] === String(metadata.acceptance.candidateJobId) &&
       (role !== 'wizard' || image.Config?.Labels?.['org.system-bootstrapper.source-revision'] === metadata.source.revision),
     'previous-public-image-identity-mismatch');
@@ -106,6 +123,7 @@ function preserved(files) {
     name === '.docker.env' ? raw.replace(/^(?:export )?(?:BOOTSTRAPPER_IMAGE|WIZARD_IMAGE)=.*(?:\n|$)/gm, '') : raw]))));
 }
 function prepareSource(output, previous, env = process.env, execute = execFileSync) {
+  const identity = publishedSource(previous);
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'public-upgrade-source-'));
   const source = path.join(temporary, 'source'), archive = path.join(output, 'public-upgrade-source.tar.gz');
   const git = args => execute('git', args, {stdio: 'pipe', timeout: 120000,
@@ -117,8 +135,8 @@ function prepareSource(output, previous, env = process.env, execute = execFileSy
     git(['-C', source, 'checkout', '--detach', env.CI_COMMIT_SHA]);
     git(['-C', source, 'fetch', '--depth=1', previous.source.repository, previous.source.revision]);
     required(String(git(['-C', source, 'rev-parse', previous.source.revision + '^{tree}'])).trim() === previous.source.tree &&
-      String(git(['-C', source, 'ls-tree', previous.source.revision, 'wizard'])).trim() ===
-      '160000 commit ' + previous.source.wizardRevision + '\twizard', 'previous-public-source-identity-mismatch');
+      String(git(['-C', source, 'ls-tree', previous.source.revision, ...sourceWizardPaths])).trim() ===
+      wizardTreeEntry(identity), 'previous-public-source-identity-mismatch');
     execute('tar', ['-czf', archive, '-C', source, '.'], {timeout: 120000});
     return {archive, sha256: recovery.hashFile(archive)};
   } finally { fs.rmSync(temporary, {recursive: true, force: true}); }
@@ -574,4 +592,4 @@ async function prepareGitlabMigration(candidate,expected) {
   candidate.publicUpgradeNative=native;
   return native;
 }
-module.exports = {sanitizeGitlabFailure, prepareGitlabMigration, download, prepare, archiveConfigDigest, prepareSource, configuration, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI, run};
+module.exports = {sanitizeGitlabFailure, prepareGitlabMigration, publishedSource, download, prepare, archiveConfigDigest, prepareSource, configuration, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI, run};
