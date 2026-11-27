@@ -11,7 +11,7 @@ services. A standalone Nest context alone grants no authority
 and performs no deployment. Prepare the pinned Node runtime, compiled code and
 dependencies [before host operations](../Prepare-Host.md#prepare-the-host-operations-runtime).
 
-The [native process lifecycle](operations/process-lifecycle.md) describes process ownership, observation, cancellation, deadline categories and recovery evidence.
+The [native process lifecycle](operations/process-lifecycle.md) describes process ownership, observation, cancellation, deadline categories and recovery evidence. The [CI cleanup guide](operations/cleanup.md) covers the shared project lease, resource inventory, release retention and capacity checks.
 
 ## Entry points and execution authority
 

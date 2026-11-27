@@ -127,6 +127,8 @@ build failure. No private configuration enters the committed build contexts.
 
 ## GitLab CI boundaries
 
+Trusted Docker jobs install the CLI before pre-cleanup, check capacity and finalize their owned resources on completion or interruption. The [cleanup and capacity guide](../docs/operations/cleanup.md) explains thresholds, runner access, reports and reconciliation after a crash.
+
 The root pipeline uses two categories on merge requests and the default branch:
 
 - **Documentation:** changes limited to root `AGENTS.md`, `README.md`,
