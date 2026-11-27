@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { fileLock } from '../../common/runtime/fileLock';
 import { atomic } from '../gitlab-upgrade/checkpointFiles';
+import { upgradeStatus } from '../gitlab-upgrade/status';
 import { record } from '../release/sourceIdentity';
 import { UpgradeReadCredentialService } from '../gitlab-provision/upgradeReadCredential.service';
 import { readBackupPair } from '../storage/backupPair';
@@ -697,7 +698,28 @@ export class GuidedUpgradeService {
       }
 
       const { plan, state } = this.load(input, config);
-      return this.report(input, plan, state);
+      const report = this.report(input, plan, state);
+
+      if (plan.gitlab) {
+        try {
+          const native = upgradeStatus(plan.gitlab.checkpoint, detail(config));
+          report.gitlabRecovery = {
+            phase:
+              typeof native.phase === 'string' && /^[a-z][a-z0-9-]*$/.test(native.phase)
+                ? native.phase
+                : 'unconfirmed',
+            locked: native.locked,
+            checkpointSha256:
+              typeof native.checkpointSha256 === 'string' && sha.test(native.checkpointSha256)
+                ? native.checkpointSha256
+                : undefined,
+          };
+        } catch {
+          report.gitlabRecovery = { phase: 'unconfirmed' };
+        }
+      }
+
+      return report;
     }
 
     const leave = fileLock(path.join(detail(config), '.guided-upgrade.lock'));

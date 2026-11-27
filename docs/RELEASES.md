@@ -201,7 +201,8 @@ only issuance and revocation evidence on disk and verifies revocation when
 the read scope ends. [GitLab access-token scopes](https://docs.gitlab.com/security/tokens/access_token_scopes/)
 
 Use the same checkout, persistence selector and plan directory with
-`--operation status` to inspect progress after an interruption. For a credential
+`--operation status` to inspect progress after an interruption. Its GitLab
+recovery details include the retained checkpoint SHA-256 when available. For a credential
 receipt still marked requested or issued, use `--operation recover-credential`
 and provide the approved plan hash if planning had completed. A lost response
 requires exact GitLab ownership and revocation evidence before another temporary

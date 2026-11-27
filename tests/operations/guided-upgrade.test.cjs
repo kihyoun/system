@@ -174,6 +174,13 @@ test('a completed GitLab migration is checked and adopted after a lost response 
   const plan = await f.service.execute(f.input);
   f.flags.lostMigrationResponse = true;
   await assert.rejects(f.service.execute(apply(f, plan)), /lost-migration-response/);
+  mkdir(plan.gitlab.checkpoint);
+  privateFile(path.join(plan.gitlab.checkpoint, 'operation.json'), body({
+    phase: 'checkpoint-complete', checkpointSha256: checkpointDigest,
+  }));
+  const inspected = await f.service.execute({ ...f.input, operation: 'status' });
+  assert.equal(inspected.phase, 'gitlab-started');
+  assert.equal(inspected.gitlabRecovery.checkpointSha256, checkpointDigest);
   f.flags.migrationLocked = true;
   await assert.rejects(f.service.execute(apply(f, plan)), /gitlab-outcome-unconfirmed/);
   assert.ok(!f.trace.includes('paired-apply'));
