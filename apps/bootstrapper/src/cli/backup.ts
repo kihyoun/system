@@ -135,6 +135,11 @@ function print(
 }
 
 export async function backupMain(args: readonly string[]): Promise<void> {
+  if (args[0] === 'sync') {
+    const { backupSyncMain } = await import('./backupSync.js');
+    return backupSyncMain(args.slice(1));
+  }
+
   const options = parseBackupArguments(args);
   const app = await NestFactory.createApplicationContext(HostModule.register(), {
     logger: false,

@@ -203,6 +203,7 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
         '  backup              Start a coordinated Seed and configuration backup [--wait] [--json]\n' +
         '  backup status [ID]  Show the progress or outcome of a coordinated backup [--json]\n' +
         '  backup export ID    Export the verified ZIP and pair descriptor with --output /absolute/file.zip [--json]\n' +
+        '  backup sync ID      Transfer a verified pair to --destination SSH_ALIAS:TARGET [--json]\n' +
         '  harvest             Save persistent data to the configured Seed destination\n' +
         '  restore             Restore a completed Seed into fresh storage [--json]\n' +
         '  cleanup             Inventory or remove verified disposable CI resources\n' +

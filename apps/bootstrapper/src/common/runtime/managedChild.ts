@@ -13,6 +13,8 @@ export interface ChildOptions {
   input?: string;
   /** Stream a regular file directly to stdin without buffering an archive in memory. */
   inputFile?: string;
+  /** Forward a native duplex protocol on the caller’s stdin without buffering it. */
+  inheritStdin?: boolean;
   /** null omits a wall-clock deadline when the operation has its own lifecycle evidence. */
   timeout: number | null;
   maxBuffer?: number;
@@ -192,7 +194,11 @@ class ChildExecution {
   }
 
   private openInput(): number | undefined {
-    if (this.options.inputFile && this.options.input !== undefined) {
+    if (
+      (this.options.inputFile && this.options.input !== undefined) ||
+      (this.options.inheritStdin &&
+        (this.options.inputFile !== undefined || this.options.input !== undefined))
+    ) {
       throw Error('ambiguous-process-input');
     }
 
@@ -233,7 +239,7 @@ class ChildExecution {
         detached: !this.options.inheritGroup,
         shell: false,
         stdio: [
-          inputFd ?? 'pipe',
+          inputFd ?? (this.options.inheritStdin ? 'inherit' : 'pipe'),
           this.options.inherit ? 'inherit' : 'pipe',
           this.options.inherit ? 'inherit' : 'pipe',
         ],

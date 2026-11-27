@@ -10,6 +10,11 @@ export async function applicationCommand(command: string, args: string[]): Promi
       await main(command, args);
       return true;
     }
+    case 'backup-receiver': {
+      const { backupReceiverMain } = await import('./backupReceiver.js');
+      await backupReceiverMain(args);
+      return true;
+    }
     case 'runtime-version': {
       if (args.length) {
         throw Error('unexpected-runtime-version-arguments');
