@@ -335,15 +335,15 @@ export class PublicUpgradeService {
       return readJson(path.join(directory, 'preflight.json'));
     }
 
-    const plan = readJson(planFile),
+    const planBytes = readPrivateInput(planFile),
+      plan = record(JSON.parse(planBytes.toString())),
       checkpoint = String(plan.checkpoint),
       operationFile = path.join(directory, 'operation.json');
     let state = fs.existsSync(operationFile) ? readJson(operationFile) : { phase: 'planned' };
 
     if (input.operation === 'recover') {
       ensure(
-        input.confirmation === bytesSha(readPrivateInput(planFile)) &&
-          (input.tokenFile || input.gitlabRead),
+        input.confirmation === bytesSha(planBytes) && (input.tokenFile || input.gitlabRead),
         'explicit-plan-confirmation-and-own-token-required-for-recovery',
       );
       ensure(
@@ -352,10 +352,16 @@ export class PublicUpgradeService {
       );
       const unlock = fileLock(path.join(directory, '.coordinator.lock'));
       try {
-        state = fs.existsSync(operationFile) ? readJson(operationFile) : { phase: 'planned' };
-        const retained = readJson(path.join(directory, 'previous-images.json'));
-        input.progress?.('rolling-back-controller');
-        await this.paired.rollback({
+        ensure(
+          readPrivateInput(planFile).equals(planBytes),
+          'public-upgrade-recovery-plan-changed',
+        );
+        const outer = readPrivateInput(operationFile);
+        state = record(JSON.parse(outer.toString()));
+        const retainedFile = path.join(directory, 'previous-images.json');
+        const retainedBytes = readPrivateInput(retainedFile);
+        const retained = record(JSON.parse(retainedBytes.toString()));
+        const rollbackInput = {
           signal: input.signal,
           checkout: input.checkout,
           persistenceEnv: input.persistenceEnv,
@@ -364,8 +370,65 @@ export class PublicUpgradeService {
           gitlabRead: input.gitlabRead,
           timeout: input.timeout,
           config,
-          retainedImages: { directory, descriptors: retained },
-        });
+        };
+        const native = this.paired.status(config, checkpoint);
+
+        if (native.phase === 'rolled-back' && state.phase !== 'rolled-back') {
+          input.progress?.('verifying-completed-controller-rollback');
+          ensure(
+            plan.format === 'system-public-upgrade-plan-v1' &&
+              plan.repository === input.repository &&
+              checkpoint ===
+                path.join(config._root, 'recovery/controller-updates', path.basename(directory)) &&
+              (state.phase === 'completed' ||
+                state.phase === 'paired-update-starting' ||
+                (state.phase === 'needs-inspection' &&
+                  state.lastActivePhase === 'paired-update-starting')),
+            'completed-public-rollback-plan-mismatch',
+          );
+          const names = ['target.json', 'provenance.json', 'baseline.json'];
+          const bytes = names.map((name) => readPrivateInput(path.join(directory, name)));
+          ensure(
+            [plan.targetSha256, plan.provenanceSha256, plan.baselineSha256].every(
+              (checksum, index) => bytesSha(bytes[index]) === checksum,
+            ),
+            'completed-public-rollback-plan-mismatch',
+          );
+          const metadata = record(JSON.parse(bytes[0].toString()));
+          const provenance = record(JSON.parse(bytes[1].toString()));
+          ensure(
+            metadata.version === plan.targetVersion &&
+              record(metadata.publicUpgrade).sha256 === plan.provenanceSha256 &&
+              provenance.version === plan.targetVersion,
+            'completed-public-rollback-plan-mismatch',
+          );
+          await this.paired.verifyCompletedPublicRollback(rollbackInput, {
+            release: record(provenance.release),
+            provenanceSha256: String(plan.provenanceSha256),
+            configurationSha256: String(plan.configurationSha256),
+            selectionSha256: String(plan.selectionSha256),
+            baseline: record(JSON.parse(bytes[2].toString())),
+            retainedImages: retained,
+          });
+          ensure(
+            names.every((name, index) =>
+              readPrivateInput(path.join(directory, name)).equals(bytes[index]),
+            ) && readPrivateInput(retainedFile).equals(retainedBytes),
+            'public-upgrade-recovery-plan-changed',
+          );
+        } else {
+          input.progress?.('rolling-back-controller');
+          await this.paired.rollback({
+            ...rollbackInput,
+            retainedImages: { directory, descriptors: retained },
+          });
+        }
+
+        ensure(
+          readPrivateInput(planFile).equals(planBytes) &&
+            readPrivateInput(operationFile).equals(outer),
+          'public-upgrade-recovery-plan-changed',
+        );
         state = this.lifecycle.transition(
           directory,
           'rolled-back',

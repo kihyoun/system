@@ -2,7 +2,7 @@ import { cancellationPort } from './operationCancellation';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { record } from '../release/sourceIdentity';
+import { imageId, record } from '../release/sourceIdentity';
 import {
   RuntimeVerificationService,
   type RuntimeBaseline,
@@ -15,7 +15,7 @@ import {
   writePrivate,
 } from './install';
 import { HostSourceService } from './source';
-import { RecoveryImageService } from './recoveryImages';
+import { RecoveryImageService, retainedRecoveryAlias } from './recoveryImages';
 import { releaseInstalledSource } from './recoveryPublication.service';
 import { runnerCount, type RuntimeConfig, type ContainerRow } from './runtimeInspection';
 import { PublicUpgradePreparationService } from './publicUpgradePreparation.service';
@@ -37,6 +37,15 @@ import { ControllerUpdateSequenceService } from './controllerUpdateSequence.serv
 import { ControllerRollbackSequenceService } from './controllerRollbackSequence.service';
 
 type Row = Record<string, unknown>;
+interface CompletedPublicRollback {
+  release: Row;
+  provenanceSha256: string;
+  configurationSha256: string;
+  selectionSha256: string;
+  baseline: Row;
+  retainedImages: Row;
+}
+
 export interface PairedCandidateAuthority {
   pipeline(): Promise<Row>;
   pair(controller: string, wizard: string): Promise<Row>;
@@ -374,17 +383,159 @@ export class PairedUpdateService {
     }
   }
 
-  status(config: RuntimeConfig, checkpoint: string): Row {
+  private checkpointJournal(config: RuntimeConfig, checkpoint: string) {
     this.runtime.manifestAbsent(config);
     pairedCheckpoint(config._root, checkpoint);
-    const state = record(
-      JSON.parse(readPrivateInput(path.join(checkpoint, 'operation.json')).toString()),
-    );
+    const bytes = readPrivateInput(path.join(checkpoint, 'operation.json'));
+    const state = record(JSON.parse(bytes.toString()));
     ensure(
       state.format === 'system-public-controller-update-v1',
       'invalid-public-controller-operation',
     );
-    return state;
+    return { bytes, state };
+  }
+
+  status(config: RuntimeConfig, checkpoint: string): Row {
+    return this.checkpointJournal(config, checkpoint).state;
+  }
+
+  /** Confirm an already completed public rollback without restarting or replacing services. */
+  async verifyCompletedPublicRollback(
+    input: PairedRuntimeInput & { config: RuntimeConfig; checkpoint: string },
+    expected: CompletedPublicRollback,
+  ): Promise<void> {
+    const { config, checkpoint } = input;
+    const filename = path.join(checkpoint, 'operation.json');
+    const { bytes: initial, state } = this.checkpointJournal(config, checkpoint);
+    const operation = state.leaseOperation;
+    ensure(
+      state.phase === 'rolled-back' &&
+        state.databaseRewound === false &&
+        !state.repairStoppedController &&
+        typeof operation === 'string' &&
+        /^[a-f0-9]{32}$/.test(operation) &&
+        Number.isFinite(Date.parse(String(state.rolledBackAt))) &&
+        state.configurationBeforeSha256 === expected.configurationSha256 &&
+        isDeepStrictEqual(state.release, expected.release) &&
+        record(state.pipeline).authority === 'public-github-release' &&
+        record(state.pipeline).provenanceSha256 === expected.provenanceSha256 &&
+        record(state.publication).provenanceSha256 === expected.provenanceSha256,
+      'completed-public-rollback-identity-mismatch',
+    );
+    this.source.verifyCheckout(state.release, input.checkout);
+    const context = this.native.context(input, config);
+    const locked = fs.lstatSync(path.join(config._root, 'configuration/.gitlab-upgrade-lock'), {
+      throwIfNoEntry: false,
+    });
+    context.acquire(locked ? operation : undefined);
+    let failed = true;
+    try {
+      context.stoppedIdle();
+      ensure(
+        readPrivateInput(filename).equals(initial),
+        'completed-public-rollback-journal-changed',
+      );
+      const baseline = structuredClone(expected.baseline);
+      const selected = record(baseline.selectedImages);
+      const recovered = record(state.recoveredImages);
+      for (const [role, name, previous] of [
+        ['controller', 'system_bootstrapper_1', 'previousController'],
+        ['wizard', 'system_wizard_1', 'previousWizard'],
+      ]) {
+        const original = record(selected[name]);
+        const retained = record(expected.retainedImages[role]);
+        const rolled = record(recovered[role]);
+        const prior = record(state[previous]);
+        ensure(
+          imageId(original.imageId) &&
+            typeof original.reference === 'string' &&
+            retained.imageId === original.imageId &&
+            typeof retained.sha256 === 'string' &&
+            rolled.reference ===
+              retainedRecoveryAlias(original.reference, original.imageId, retained.sha256) &&
+            rolled.originalReference === original.reference &&
+            rolled.imageId === original.imageId &&
+            rolled.archiveSha256 === retained.sha256 &&
+            rolled.file === retained.file &&
+            prior.imageId === rolled.imageId &&
+            prior.reference === rolled.reference &&
+            prior.originalReference === original.reference,
+          'completed-public-rollback-recovered-pair-mismatch',
+        );
+        original.reference = rolled.reference;
+      }
+      const selection = state.releaseSelection as ReleaseSelection | undefined;
+      ensure(
+        selection?.before['.release-images.json']?.sha256 === expected.selectionSha256,
+        'completed-public-rollback-selection-required',
+      );
+
+      const receiptFile = path.join(path.dirname(config._main), '.release-images.recovered.json');
+      const verificationFile = path.join(checkpoint, 'rollback-verification.json');
+      const originalFile = path.join(checkpoint, 'main-before.env');
+      const original = readPrivateInput(originalFile);
+      ensure(
+        bytesSha(original) === expected.configurationSha256,
+        'completed-public-rollback-configuration-mismatch',
+      );
+      const restored = imageAssignment(
+        imageAssignment(original, String(record(recovered.controller).reference)),
+        String(record(recovered.wizard).reference),
+        'WIZARD_IMAGE',
+      );
+      const restoredSha256 = bytesSha(restored);
+      const receiptBytes = readPrivateInput(receiptFile, 16384);
+      const savedReceipt = record(JSON.parse(receiptBytes.toString()));
+      const verificationBytes = readPrivateInput(verificationFile);
+      const savedVerification = record(JSON.parse(verificationBytes.toString()));
+      ensure(
+        state.recoveredConfigurationSha256 === restoredSha256 &&
+          savedReceipt.format === 'system-public-recovered-images-v1' &&
+          savedReceipt.checkpoint === checkpoint &&
+          savedReceipt.configurationSha256 === restoredSha256 &&
+          isDeepStrictEqual(savedReceipt.images, recovered) &&
+          savedVerification.passed === true &&
+          savedVerification.configurationUnchanged === true &&
+          savedVerification.authenticatedFetchMatchesSavedBytes === true &&
+          savedVerification.sourceCommit === baseline.sourceCommit &&
+          savedVerification.sourceTree === baseline.sourceTree &&
+          savedVerification.hostToolsRevision === baseline.hostToolsRevision &&
+          record(savedVerification.runnerManagers).checked === true,
+        'completed-public-rollback-verification-required',
+      );
+      const originalConfiguration = record(baseline.configurationFiles);
+      ensure(
+        originalConfiguration['configuration/.docker.env'] === expected.configurationSha256,
+        'completed-public-rollback-baseline-mismatch',
+      );
+      originalConfiguration['configuration/.docker.env'] = restoredSha256;
+      baseline.startedAt = state.rolledBackAt;
+      const metadata = record(state.configurationMetadata);
+      const revalidate = () => {
+        context.stoppedIdle();
+        this.selections.verifyCheckpoint(checkpoint, selection);
+        this.selections.verify(config._main, selection);
+        const live = readPrivateSnapshot(config._main);
+        ensure(
+          readPrivateInput(filename).equals(initial) &&
+            readPrivateInput(receiptFile, 16384).equals(receiptBytes) &&
+            readPrivateInput(verificationFile).equals(verificationBytes) &&
+            readPrivateInput(originalFile).equals(original) &&
+            live.bytes.equals(restored) &&
+            (live.stat.mode & 0o7777) === metadata.mode &&
+            live.stat.uid === metadata.uid &&
+            live.stat.gid === metadata.gid,
+          'completed-public-rollback-journal-changed',
+        );
+      };
+      revalidate();
+      const readiness = await context.waitReady(baseline);
+      ensure(readiness.passed === true, 'completed-public-rollback-verification-required');
+      revalidate();
+      failed = false;
+    } finally {
+      context.finish(failed);
+    }
   }
 
   async rollback(

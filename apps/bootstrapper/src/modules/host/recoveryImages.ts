@@ -11,6 +11,25 @@ interface Inspection {
   RepoDigests?: string[];
 }
 const docker = ['--host=unix:///var/run/docker.sock'];
+export function retainedRecoveryAlias(
+  reference: string,
+  id: string,
+  archiveSha256: string,
+): string {
+  canonicalDigest(reference);
+  requireValue(
+    imageId(id) && /^[a-f0-9]{64}$/.test(archiveSha256),
+    'invalid-retained-image-identity',
+  );
+  return (
+    'system-bootstrapper-recovery:' +
+    crypto
+      .createHash('sha256')
+      .update(reference + id + archiveSha256)
+      .digest('hex')
+  );
+}
+
 export class RecoveryImageService {
   constructor(readonly host = new HostInstallService()) {}
 
@@ -68,13 +87,7 @@ export class RecoveryImageService {
         'loaded-image-id-mismatch',
       );
       const reference = String(selected.originalReference ?? selected.reference);
-      canonicalDigest(reference);
-      const alias =
-        'system-bootstrapper-recovery:' +
-        crypto
-          .createHash('sha256')
-          .update(reference + row.imageId + row.sha256)
-          .digest('hex');
+      const alias = retainedRecoveryAlias(reference, row.imageId as string, row.sha256);
       const found = (
         await command(['image', 'ls', '--filter', 'reference=' + alias, '--format', '{{.ID}}'], 300)
       ).trim();

@@ -48,6 +48,7 @@ function fixture(t, databaseMigration = true) {
     release: { sourceRevision: revision }, security: {}, metadata: {} };
   let native = 'not-started';
   let paired = 'not-started';
+  let nativeRecoveryPublished = true;
 
   const service = new GuidedUpgradeService(
     { rootUser: () => true, environment: {} },
@@ -129,10 +130,16 @@ function fixture(t, databaseMigration = true) {
             throw Error('fixture-interrupted-paired-rollback');
           }
           paired = 'rolled-back';
+          if (flags.loseNativeRecoveryPublication) {
+            flags.loseNativeRecoveryPublication = false;
+            nativeRecoveryPublished = false;
+            throw Error('fixture-native-rollback-coordinator-lost');
+          }
+          nativeRecoveryPublished = true;
         }
         return {
           controller: paired,
-          operation: { phase: paired, version: edge.to, sourceRevision: revision,
+          operation: { phase: paired === 'rolled-back' && !nativeRecoveryPublished ? 'completed' : paired, version: edge.to, sourceRevision: revision,
             dataSampleVerified: true, configurationPreserved: true, runnerRegistryOperationalChecks: true,
             databaseRewound: false },
         };
@@ -214,6 +221,18 @@ test('interrupted paired recovery resumes the exact native rollback and settles 
   await assert.rejects(f.service.execute(recover), /fixture-interrupted-paired-rollback/);
   assert.equal((await f.service.execute({ ...f.input, operation: 'status' })).phase, 'paired-recovery-started');
   assert.equal((await f.service.execute(recover)).phase, 'paired-rolled-back');
+  assert.equal((await f.service.execute(recover)).phase, 'paired-rolled-back');
+  assert.equal(f.trace.filter(value => value === 'paired-recover').length, 2);
+});
+
+test('guided recovery delegates completed but unpublished native rollback to the settlement path', async t => {
+  const f = fixture(t, false);
+  const plan = await f.service.execute(f.input);
+  await f.service.execute(apply(f, plan));
+  const recover = {...apply(f, plan), operation: 'recover-paired'};
+  f.flags.loseNativeRecoveryPublication = true;
+  await assert.rejects(f.service.execute(recover), /native-rollback-coordinator-lost/);
+  assert.equal((await f.service.execute({...f.input, operation: 'status'})).phase, 'paired-recovery-started');
   assert.equal((await f.service.execute(recover)).phase, 'paired-rolled-back');
   assert.equal(f.trace.filter(value => value === 'paired-recover').length, 2);
 });

@@ -801,11 +801,14 @@ export class GuidedUpgradeService {
           ensure(native.controller !== 'not-started', 'guided-paired-recovery-not-started');
 
           if (state.phase === 'paired-recovery-started') {
-            ensure(native.controller === 'rollback-started', 'guided-paired-recovery-unconfirmed');
+            ensure(
+              ['rollback-started', 'rolled-back'].includes(String(native.controller)),
+              'guided-paired-recovery-unconfirmed',
+            );
           }
 
-          // The native rollback adopts only its exact settled lease and verifies
-          // retained image bytes before resuming an interrupted rollback.
+          // Native recovery resumes its exact owned lease or verifies an
+          // already completed rollback before closing the public journal.
           this.save(input, state, 'paired-recovery-started');
           await this.pairedInput(plan, input, config, 'recover', state.pairedPlanSha256);
           native = await this.pairedInput(plan, input, config, 'status');
