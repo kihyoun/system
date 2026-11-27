@@ -35,7 +35,7 @@ test('historical source remains a separate Wizard commit and cannot be silently 
 test('monorepo publication binds both accepted images to one source and retains private cleanup',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'release-module-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const value=sharedProof(),directory=path.join(root,'test-results/e2e',value.runId);fs.mkdirSync(directory,{recursive:true});fs.writeFileSync(path.join(directory,'results.json'),JSON.stringify(value));
- let auth;let wizardRevision=revision;const calls=[];
+ let auth;let wizardRevision=revision;const calls=[],aliases=new Map();
  const execute=(binary,args,options={})=>{
   calls.push([binary,...args]);
   if(binary==='git'&&args[0]==='--no-replace-objects'){
@@ -44,6 +44,9 @@ test('monorepo publication binds both accepted images to one source and retains 
   }
   if(binary==='git')return args[0]==='ls-tree'?'040000 tree '+wizardTree+'\twizard':args[1]==='HEAD'?revision:sourceTree;
   if(args[0]==='login'){auth=options.env.DOCKER_CONFIG;assert.equal(options.input,env.CI_REGISTRY_PASSWORD);return '';}
+  if(args[0]==='tag'){aliases.set(args[2],args[1]);return '';}
+  if(args[0]==='image'&&args[1]==='ls')return aliases.get(args[4].slice('reference='.length))??'';
+  if(args[0]==='image'&&args[1]==='rm'){aliases.delete(args[2]);return '';}
   if(args[0]==='image'&&args[1]==='inspect'){
    const wizard=args[2].includes('wizard');return JSON.stringify([{Id:id(wizard?'2':'1'),RepoDigests:[env.CI_REGISTRY_IMAGE+(wizard?'/successor-wizard':'/successor')+'@'+id(wizard?'8':'7')],Config:{Labels:{'org.system-bootstrapper.test-job':'20','org.opencontainers.image.revision':wizard?wizardRevision:revision,'org.system-bootstrapper.source-revision':revision}}}]);
   }
@@ -52,6 +55,7 @@ test('monorepo publication binds both accepted images to one source and retains 
  const result=api.publishSuccessor(evidence,execute,env,root);
  assert.equal(result.sourceLayout,'system-monorepo-v1');assert.equal(result.wizardSourceTree,wizardTree);assert.equal(result.wizardRevision,undefined);
  assert.equal(fs.existsSync(auth),false);assert(!calls.some(c=>c.includes('build')||c.includes(env.CI_REGISTRY_PASSWORD)));
+ assert.equal(aliases.size,0);
  const bytes=fs.readFileSync(path.join(root,result.candidateEvidencePath));
  assert.deepEqual(api.readSuccessorRelease(result,bytes,evidence.context(env),env.CI_REGISTRY_IMAGE,evidence),result);
  for(const invalid of [{...result,wizardSourceTree:'HEAD'},{...result,candidateEvidenceSha256:'0'.repeat(64)},{...result,wizardImageId:id('f')},{...result,registryReference:'foreign/image@'+id('7')}])assert.throws(()=>api.readSuccessorRelease(invalid,bytes,evidence.context(env),env.CI_REGISTRY_IMAGE,evidence));

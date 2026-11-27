@@ -4,6 +4,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const {spawnSync} = require('node:child_process');
+const {ProcessFailure} = require('../../apps/bootstrapper/dist/common/runtime/process');
 const runtime=require('../../apps/bootstrapper/dist/modules/release');
 const authority=runtime.createPublicationRuntime(runtime.readPublicationProfile(path.resolve(__dirname,'../..')));
 const {context,validateEvidence,candidates}=authority.evidence;
@@ -30,6 +32,69 @@ const proof = {runId: 'f'.repeat(24), sourceRevision: sha, fullAcceptance: true,
     storage: {localLiveVerified: true, externalSeedRestored: true, backupDetached: true,
       missingBackupGuardVerified: true, globalLeaseVerified: true, invalidRestoreGuardVerified: true}}};
 const ci = context(env);
+const images = {sha, tree, wizard, id, wizardId, registryDigest, wizardDigest, repository:ci.registryRepository};
+function publicationFixture(root, env, images) {
+  const assert = require('node:assert/strict');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const aliases = new Map(), calls = [];
+  const tag = images.repository + ':pipeline-' + env.CI_PIPELINE_ID + '-job-' + env.CI_JOB_ID;
+  const wizardTag = tag.replace(':pipeline-', '-wizard:pipeline-');
+  const native = { aliases, calls, tag, wizardTag, auth: undefined, fault: {} };
+  native.execute = (binary, args, options = {}) => {
+    calls.push([binary, ...args]);
+    if (binary === 'git') {
+      if (args.join(' ') === 'rev-parse HEAD^{tree}') return images.tree;
+      if (args.join(' ') === 'rev-parse HEAD') return images.sha;
+      if (args.includes('--full-tree') && args.at(-1) === 'src/modules/firewall/rules.ts') return '';
+      return '160000 commit ' + images.wizard + '\twizard';
+    }
+    assert.equal(binary, 'docker');
+    const [kind, action, ref] = args;
+    if (kind === 'login') {
+      native.auth = options.env.DOCKER_CONFIG;
+      assert(path.relative(path.join(root, 'test-results'), native.auth).startsWith('..'));
+      assert.equal(options.input, env.CI_REGISTRY_PASSWORD);
+      fs.writeFileSync(path.join(native.auth, 'config.json'), 'fixture-private-auth');
+      return '';
+    }
+    if (kind === 'tag' || kind === 'push' || action === 'ls' || action === 'rm' || [tag, wizardTag].includes(ref)) {
+      assert.equal(options.env.DOCKER_CONFIG, native.auth, 'all alias mutations and readbacks use the push daemon');
+    }
+    if (kind === 'tag') {
+      assert.equal(action, ref === wizardTag ? images.wizardId : images.id, 'tag must use the verified immutable image ID');
+      native.fault.beforeTag?.(ref);
+      assert(!aliases.has(ref));
+      aliases.set(ref, action);
+      native.fault.afterTag?.(ref);
+    } else if (kind === 'push') {
+      assert.equal(aliases.get(action), action === wizardTag ? images.wizardId : images.id);
+      native.fault.push?.(action);
+    } else if (kind === 'image' && action === 'ls') {
+      const listed = args.find(value=>value.startsWith('reference=')).slice('reference='.length);
+      native.fault.list?.(listed);
+      return aliases.get(listed) ?? '';
+    } else if (kind === 'image' && action === 'rm') {
+      assert(aliases.has(ref));
+      const remove = () => aliases.delete(ref);
+      if (native.fault.remove) native.fault.remove(ref, remove);
+      else remove();
+    } else if (kind === 'image' && action === 'inspect') {
+      const isWizard = ref.includes('wizard');
+      const image = [tag, wizardTag].includes(ref) ? aliases.get(ref) :
+        native.fault.wrongImage ? images.registryDigest : isWizard ? images.wizardId : images.id;
+      assert(image, 'alias inspection requires a positive listing');
+      return JSON.stringify([{Id:image,
+        RepoDigests:[(isWizard ? images.repository + '-wizard' : images.repository) + '@' +
+          (isWizard ? images.wizardDigest : images.registryDigest)],
+        Config:{Labels:{'org.system-bootstrapper.test-job':env.CI_JOB_ID,
+          'org.opencontainers.image.revision':isWizard ? images.wizard : images.sha,
+          'org.system-bootstrapper.source-revision':images.sha}}}]);
+    } else assert.fail('unexpected controlled publication command');
+    return '';
+  };
+  return native;
+}
 for(const change of [value=>delete value.evidence.guidedPreview,
   value=>value.evidence.guidedPreview.credentialCleanupUncertain=true,
   ...['source','review','merge','beta'].map(context=>value=>delete value.evidence.guidedPreview[context]),
@@ -128,37 +193,15 @@ try {
   fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify({...restored, results: restored.results.slice(1)}));
   assert.throws(() => candidates(path.join(root, 'test-results/e2e'), ci), /required successor acceptance stage/);
   fs.writeFileSync(path.join(dir, 'results.json'), original);
-  let privateAuth, wrongImage = false, pushFails = false;
-  const calls = [];
-  const execute = (binary, args, options = {}) => {
-    calls.push([binary, ...args]);
-    if (binary === 'git') {
-      if (args.join(' ') === 'rev-parse HEAD^{tree}') return tree;
-      if (args.join(' ') === 'rev-parse HEAD') return sha;
-      if (args.includes('--full-tree') && args.at(-1) === 'src/modules/firewall/rules.ts') return '';
-      return '160000 commit ' + wizard + '\twizard';
-    }
-    if (args[0] === 'login') {
-      privateAuth = options.env.DOCKER_CONFIG;
-      assert.equal(path.relative(path.join(root, 'test-results'), privateAuth).startsWith('..'), true);
-      assert.equal(options.input, env.CI_REGISTRY_PASSWORD);
-      fs.writeFileSync(path.join(privateAuth, 'config.json'), 'fixture-private-auth');
-    }
-    if (args[0] === 'push' && pushFails) throw Error('fixture-push-failure');
-    if (args[0] === 'image' && args[1] === 'inspect') {
-      const isWizard = args[2].includes('wizard');
-      return JSON.stringify([{Id: wrongImage ? registryDigest : isWizard ? wizardId : id,
-        RepoDigests: [(isWizard ? ci.registryRepository + '-wizard' : ci.registryRepository) + '@' + (isWizard ? wizardDigest : registryDigest)], Config: {Labels: {
-          'org.system-bootstrapper.test-job': env.CI_JOB_ID, 'org.opencontainers.image.revision': isWizard ? wizard : sha,
-          'org.system-bootstrapper.source-revision': sha}}}]);
-    }
-    return '';
-  };
+  const native = publicationFixture(root, env, images);
+  const {execute, calls, aliases, tag, wizardTag} = native;
+  const removed = () => calls.filter(call => call.slice(0, 3).join(' ') === 'docker image rm').map(call => call[3]);
   const result = publish(env, root, execute);
   assert.equal(result.registryReference, ci.registryRepository + '@' + registryDigest);
   assert.equal(result.wizardImageId, wizardId);
   assert.equal(result.wizardRegistryReference, ci.registryRepository + '-wizard@' + wizardDigest);
-  assert.equal(fs.existsSync(privateAuth), false, 'private registry config is cleaned after success');
+  assert.equal(fs.existsSync(native.auth), false, 'private registry config is cleaned after success');
+  assert.deepEqual(removed(), [wizardTag, tag]);
   fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify({...restored,
     results: [...restored.results, {name: 'cleanup', status: 'passed'}]}));
   const frozen = fs.readFileSync(path.join(root, result.candidateEvidencePath));
@@ -181,10 +224,133 @@ try {
   assert.throws(() => publish(env, root, execute), /Exactly one full successor acceptance receipt/,
     'two complete migration receipts still refuse ambiguous publication');
   fs.rmSync(duplicateDir, {recursive: true});
-  pushFails = true;
-  assert.throws(() => publish(env, root, execute));
-  assert.equal(fs.existsSync(privateAuth), false, 'private registry config is cleaned after push failure');
-  wrongImage = true;
-  assert.throws(() => publish(env, root, execute));
-  console.log('Successor publication checks passed: exact source/image, required evidence, frozen receipt, no rebuild and credential cleanup.');
+  const tagFailure = Error('fixture-tag-reply-lost');
+  for (const after of [false, true]) {
+    native.fault = {[after ? 'afterTag' : 'beforeTag'](ref) {if (ref === wizardTag) throw tagFailure;}};
+    calls.length = 0;
+    assert.throws(() => publish(env,root,execute), error => error.cause === tagFailure && error.phase === 'wizard-alias');
+    assert(!calls.some(call => call[1] === 'push'));
+    assert.deepEqual(removed(), after ? [wizardTag, tag] : [tag]);
+    assert.equal(aliases.size, 0);
+    assert(!fs.existsSync(native.auth));
+  }
+
+  native.fault = {};
+  aliases.set(tag, id);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    calls.length = 0;
+    assert.equal(publish(env,root,execute).registryReference,result.registryReference);
+    assert.deepEqual(removed(), [wizardTag]);
+    assert(!calls.some(call => call[1] === 'tag' && call[3] === tag));
+    assert.deepEqual([...aliases], [[tag, id]]);
+  }
+  aliases.clear(); aliases.set(wizardTag, registryDigest); calls.length = 0;
+  assert.throws(() => publish(env,root,execute), error => /unrelated local image alias/.test(error.cause.message));
+  assert.deepEqual([...aliases], [[wizardTag, registryDigest]]);
+  assert(!calls.some(call => call[1] === 'push'));
+
+  aliases.clear(); calls.length = 0;
+  native.fault = {afterTag(ref) {if (ref === wizardTag) aliases.set(tag, registryDigest);}};
+  assert.throws(() => publish(env,root,execute), error => error.phase === 'controller-alias' &&
+    error.cause.message === 'successor-publication-alias-identity-unverified');
+  assert(!calls.some(call => call[1] === 'push'));
+  assert.deepEqual(removed(), [wizardTag]);
+  assert.deepEqual([...aliases], [[tag, registryDigest]]);
+
+  aliases.clear(); calls.length = 0;
+  let attempts = 0;
+  native.fault = {remove(ref, apply) {if (ref !== wizardTag || ++attempts === 2) apply();}};
+  assert.equal(publish(env,root,execute).wizardRegistryReference,result.wizardRegistryReference);
+  assert.deepEqual(removed(), [wizardTag, wizardTag, tag], 'false success requires readback before a bounded retry');
+  assert.equal(aliases.size, 0);
+
+  aliases.clear(); calls.length = 0;
+  const primary = new ProcessFailure('docker', null, null, true);
+  native.fault = {
+    push(ref) { if(ref === wizardTag) { aliases.set(ref, registryDigest); throw primary; } },
+    remove(ref, apply) { apply(); throw Error('fixture-lost-remove-reply'); },
+  };
+  const removeFile = fs.rmSync, authFailure = Error('fixture-private-auth-cleanup-error');
+  fs.rmSync = (target, options) => {
+    if (target === native.auth) throw authFailure;
+    return removeFile(target, options);
+  };
+  try {
+    assert.throws(() => publish(env,root,execute), error => {
+      assert(error instanceof AggregateError);
+      assert.equal(error.cause, primary);
+      assert.equal(error.errors[0], primary);
+      assert.equal(error.errors[1].message, 'successor-publication-alias-cleanup-ownership-changed');
+      assert.equal(error.errors[2], authFailure);
+      return true;
+    });
+    assert.deepEqual(removed(), [tag], 'lost deletion reply settles by readback, even with another ownership failure');
+    assert.deepEqual([...aliases], [[wizardTag, registryDigest]]);
+  } finally {
+    fs.rmSync = removeFile;
+    removeFile(native.auth, {recursive:true,force:true});
+  }
+
+  aliases.clear(); calls.length = 0;
+  let deletionStarted = false;
+  native.fault = {
+    remove(ref, apply) { if (ref === wizardTag) deletionStarted = true; else apply(); },
+    list(ref) { if (deletionStarted && ref === wizardTag) throw Error('fixture-readback-unavailable'); },
+  };
+  fs.rmSync(path.join(root, 'test-results/successor'), {recursive:true,force:true});
+  assert.throws(() => publish(env,root,execute), error => {
+    assert.equal(error.message, 'successor-publication-cleanup-failed');
+    assert.equal(error.errors[0].message, 'successor-publication-alias-cleanup-readback-unverified');
+    return true;
+  });
+  assert.deepEqual(removed(), [wizardTag, tag], 'unverified cleanup cannot retry a mutation or skip independent work');
+  assert.deepEqual([...aliases], [[wizardTag, wizardId]]);
+  assert(!fs.existsSync(native.auth));
+  assert(!fs.existsSync(path.join(root, 'test-results/successor/release.json')));
+
+  native.fault = {wrongImage:true};
+  assert.throws(() => publish(env,root,execute), /accepted image/);
+
+  const boundary = path.join(root,'native-publication.cjs');
+  const processModule = require.resolve('../../apps/bootstrapper/dist/common/runtime/process');
+  const releaseEntry = require.resolve('../../apps/bootstrapper/dist/modules/release/releaseEntry');
+  const profile = path.join(root, 'config/gitlab/security-release.json');
+  fs.mkdirSync(path.dirname(profile), {recursive:true});
+  fs.writeFileSync(profile,JSON.stringify(release));
+  fs.writeFileSync(boundary,`const fs=require('node:fs');
+const {nativeProcess,ProcessFailure}=require(${JSON.stringify(processModule)});
+const fixture=(${publicationFixture.toString()})(process.cwd(),process.env,${JSON.stringify(images)});
+const remove=fs.rmSync;
+if(process.env.FIXTURE_PUBLICATION_FAILURE==='1'){
+fixture.fault.push=ref=>{if(ref===fixture.wizardTag){fixture.aliases.set(ref,${JSON.stringify(registryDigest)});
+throw new ProcessFailure('docker',null,'SIGTERM',true,undefined,'arbitrary-native-stderr');}};
+fs.rmSync=(target,options)=>{if(target===fixture.auth)throw Error('arbitrary-auth-cleanup-output');return remove(target,options)};
+}
+process.on('exit',()=>{if(fixture.auth)remove(fixture.auth,{recursive:true,force:true})});
+nativeProcess.run=(binary,args,options)=>({stdout:fixture.execute(binary,args,options),stderr:'',status:0});\n`);
+  const launch = (action,fail=false) => spawnSync(process.execPath, ['--require',boundary,releaseEntry,action], {
+    cwd:root,env:{PATH:process.env.PATH,...env,FIXTURE_PUBLICATION_FAILURE:fail?'1':'0'},encoding:'utf8',timeout:15000,maxBuffer:65536,
+  });
+  const subprocess = launch('successor',true);
+  assert.equal(subprocess.status,1);
+  assert.equal(subprocess.stdout,'');
+  assert(!subprocess.stderr.includes('arbitrary-') && !subprocess.stderr.includes(env.CI_REGISTRY_PASSWORD));
+  const [diagnostic, refusal] = subprocess.stderr.trim().split('\n');
+  assert.deepEqual(JSON.parse(diagnostic),{stage:'successor-publication',outcome:'failed',phase:'wizard-push',
+    primary:{reason:'native-outcome-unconfirmed',uncertain:true,status:null,signal:'SIGTERM'},cleanup:[
+      {operation:'wizard-alias-cleanup',reason:'alias-cleanup-ownership-changed'},
+      {operation:'registry-auth-cleanup',reason:'registry-auth-cleanup-failed'},
+    ]});
+  assert.match(refusal,/^Release operation refused/);
+  const publicSubprocess=launch('dockerhub');
+  assert.equal(publicSubprocess.status,1);
+  assert.equal(publicSubprocess.stderr.trim(),refusal,'public entrypoint failure remains unchanged');
+  const success=launch('successor');
+  assert.equal(success.status,0,success.stderr);
+  assert.match(success.stdout,/^Accepted release operation completed\./);
+  assert.equal(success.stderr,'');
+  const published=JSON.parse(fs.readFileSync(path.join(root,'test-results/successor/release.json')));
+  assert.equal(published.registryReference,result.registryReference);
+  assert.equal(published.wizardRegistryReference,result.wizardRegistryReference);
+  console.log('Successor publication checks passed: immutable alias ownership, partial effects, separate cleanup, frozen evidence and bounded standalone diagnostics.');
 } finally { fs.rmSync(root, {recursive: true, force: true}); }

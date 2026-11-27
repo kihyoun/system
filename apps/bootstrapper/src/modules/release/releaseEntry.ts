@@ -4,7 +4,7 @@ import { ReleaseModule } from './release.module';
 import { GithubPublicationService } from './githubPublication.service';
 import { NpmPublicationService } from './npmPublication.service';
 import { createPublicationRuntime, readPublicationProfile } from './publicationRuntime';
-import { publishSuccessor } from './successorPublication';
+import { publishSuccessor, successorPublicationDiagnostic } from './successorPublication';
 export type ReleaseAction = 'successor' | 'dockerhub' | 'github' | 'package-cli' | 'npm';
 export async function releaseMain(
   action: string = process.argv[2] || '',
@@ -48,9 +48,14 @@ export async function releaseMain(
 }
 
 if (require.main === module) {
-  void releaseMain()
+  const action = process.argv[2] || '';
+  void releaseMain(action)
     .then(() => console.log('Accepted release operation completed.'))
-    .catch(() => {
+    .catch((error) => {
+      if (action === 'successor') {
+        console.error(JSON.stringify(successorPublicationDiagnostic(error)));
+      }
+
       console.error(
         'Release operation refused; verify protected source, accepted artifacts, immutable destinations and publisher credentials.',
       );
