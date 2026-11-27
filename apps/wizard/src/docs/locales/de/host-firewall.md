@@ -47,7 +47,7 @@ Ein einzelnes unzulässiges Paket kann ein falsches Ziel oder eine gefälschte Q
 
 ## Bestehende Installationen und Wiederherstellung
 
-Nach Vorbereitung des geprüften Checkouts und der nativen Abhängigkeiten installiert `system-bootstrapper firewall install` die aktuellen Units auf einem bestehenden Host. Ändert eine Nachfolgegeneration die verwalteten Units, aktualisiert der Installer die Durchsetzung mit der gewählten CLI und startet einen aktiven Steuerdienst mit dieser Laufzeit neu. Beim Systemstart kann der private Socket früh öffnen. Der Steuerdienst bearbeitet Anfragen, sobald die Richtlinie aktiv ist.
+Nach Vorbereitung des geprüften Checkouts und der nativen Abhängigkeiten installiert `system-bootstrapper firewall install` die aktuellen Units auf einem bestehenden Host. Ändert eine Nachfolgegeneration die verwalteten Units, aktualisiert der Installer die Durchsetzung mit der gewählten CLI und startet einen aktiven Steuerdienst mit dieser Laufzeit neu. Für jeden benötigten Zugriff auf die Sperre wartet der Installer bis zu 30 Sekunden, damit ein laufender geplanter Checkpoint abschließen kann. Beim Systemstart kann der private Socket früh öffnen. Der Steuerdienst bearbeitet Anfragen, sobald die Richtlinie aktiv ist.
 
 Die Plattform-Images lassen sich unabhängig von Node und CLI auf dem Host aktualisieren. Führen Sie vor dem Entfernen der alten Host-Laufzeit die Firewall-Einrichtung mit Node, CLI und Checkout des geprüften Nachfolgers aus. Verwenden Sie während des Wechsels dieselbe Speicherumgebung und denselben Konfigurationszustand.
 
