@@ -11,6 +11,8 @@ services. A standalone Nest context alone grants no authority
 and performs no deployment. Prepare the pinned Node runtime, compiled code and
 dependencies [before host operations](../Prepare-Host.md#prepare-the-host-operations-runtime).
 
+The [native process lifecycle](operations/process-lifecycle.md) describes process ownership, observation, cancellation, deadline categories and recovery evidence.
+
 ## Entry points and execution authority
 
 Paths in the table are relative to the repository root. Native Docker socket
