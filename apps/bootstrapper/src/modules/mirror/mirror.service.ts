@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { eligibility, remoteProtocol } from './policy';
 import { mirrorPort, MirrorPort, MirrorContext } from './ports';
+import { MirrorTransportUnconfirmed } from './transport';
 @Injectable()
 export class MirrorService {
   constructor(@Inject(mirrorPort) private readonly port: MirrorPort) {}
@@ -100,6 +101,7 @@ export class MirrorService {
         ],
         context,
       );
+    let transportUnconfirmed = false;
     try {
       const shallow = git('rev-parse', '--is-shallow-repository') === 'true';
 
@@ -167,15 +169,20 @@ export class MirrorService {
       }
 
       return 'GitHub backup verified: target contains the pinned commit';
+    } catch (error) {
+      transportUnconfirmed = error instanceof MirrorTransportUnconfirmed;
+      throw error;
     } finally {
-      for (const ref of [source, target]) {
-        try {
-          git('update-ref', '-d', ref);
-        } catch {
-          /* Temporary refs never authorize publication. */
+      if (!transportUnconfirmed) {
+        for (const ref of [source, target]) {
+          try {
+            git('update-ref', '-d', ref);
+          } catch {
+            /* Temporary refs never authorize publication. */
+          }
         }
+        fs.rmdirSync(lock);
       }
-      fs.rmdirSync(lock);
     }
   }
 }

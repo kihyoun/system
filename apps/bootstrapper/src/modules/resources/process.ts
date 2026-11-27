@@ -1,5 +1,9 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
+import { ManagedChildFailure, ManagedChildProcess } from '../../common/runtime/managedChild';
+
+const outputLimit = 2_000_000;
+
 export class ObservationFailure extends Error {
   constructor(
     readonly reason: 'command-unavailable' | 'command-timeout' | 'output-limit' | 'cancelled',
@@ -7,9 +11,55 @@ export class ObservationFailure extends Error {
     super(reason);
   }
 }
-/** Own only the created process group (or Windows PID/tree), with bounded output and cleanup. */
+/** Bound resource command output and retain only stdout in the observation result. */
 export class ObservationProcess {
+  private readonly managed = new ManagedChildProcess();
+
   run(
+    args: string[],
+    timeout: number,
+    signal?: AbortSignal,
+    output?: (chunk: Buffer) => void,
+  ): Promise<string> {
+    return process.platform === 'linux'
+      ? this.runManaged(args, timeout, signal, output)
+      : this.runPlatformCommand(args, timeout, signal, output);
+  }
+
+  private async runManaged(
+    args: string[],
+    timeout: number,
+    signal?: AbortSignal,
+    output?: (chunk: Buffer) => void,
+  ): Promise<string> {
+    try {
+      const text = await this.managed.run(args[0], args.slice(1), {
+        cwd: process.cwd(),
+        env: process.env,
+        timeout: Math.max(1, timeout),
+        signal,
+        output,
+        maxBuffer: outputLimit,
+        // Sampling has a short per-sample budget independent of cleanup.
+        termination: { graceMs: 100, confirmationMs: 200 },
+      });
+      return text.replace(/\r\n?/g, '\n');
+    } catch (error) {
+      const failure = error instanceof ManagedChildFailure ? error.failureKind : undefined;
+      switch (failure) {
+        case 'timeout':
+          throw new ObservationFailure('command-timeout');
+        case 'output-limit':
+        case 'cancelled':
+          throw new ObservationFailure(failure);
+        default:
+          throw new ObservationFailure('command-unavailable');
+      }
+    }
+  }
+
+  /** Windows needs taskkill for its child tree. Other POSIX systems lack Linux procfs. */
+  private runPlatformCommand(
     args: string[],
     timeout: number,
     signal?: AbortSignal,
@@ -93,7 +143,7 @@ export class ObservationProcess {
       const consume = (chunk: Buffer, retain: boolean) => {
         bytes += chunk.length;
 
-        if (bytes > 2_000_000) {
+        if (bytes > outputLimit) {
           stop('output-limit');
           return;
         }

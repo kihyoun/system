@@ -1,6 +1,14 @@
 // Private mirror transport boundary. Never emit Git/SSH output.
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { ManagedChildFailure, ManagedChildProcess } from '../../common/runtime/managedChild';
+
+export class MirrorTransportUnconfirmed extends Error {
+  constructor() {
+    super('Mirror transport termination unconfirmed; inspect the checkout before retrying');
+  }
+}
+
 const quote = (value: string) => "'" + value.replace(/'/g, "'\"'\"'") + "'";
 
 export function startTransport(
@@ -13,7 +21,6 @@ export function startTransport(
     throw new Error('Transport deadline must be an integer from 1 to 300 seconds');
   }
 
-  const windows = process.platform === 'win32';
   const hostsFile = environment.GITHUB_BACKUP_KNOWN_HOSTS_FILE;
   const identity = environment.GITHUB_BACKUP_IDENTITY_FILE;
 
@@ -31,18 +38,59 @@ export function startTransport(
       ? ' -o ' + quote('UserKnownHostsFile=' + hostsFile) + ' -o GlobalKnownHostsFile=/dev/null'
       : '') +
     (identity ? ' -o IdentitiesOnly=yes -i ' + quote(identity) : '');
-  const child = spawn('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+  const argv = ['-c', 'core.hooksPath=/dev/null', ...args];
+  const env = {
+    ...environment,
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'Never',
+    GIT_SSH_VARIANT: 'ssh',
+    GIT_SSH_COMMAND: ssh,
+  };
+  const timeout = seconds * 1000;
+
+  if (process.platform === 'linux') {
+    const child = new ManagedChildProcess().start('git', argv, {
+      cwd,
+      env,
+      timeout,
+      discardOutput: true,
+      termination: { graceMs: 2000 },
+    });
+    const done = child.result.then(
+      () => 0,
+      (error: unknown) => {
+        if (!(error instanceof ManagedChildFailure)) {
+          return 1;
+        }
+
+        if (!error.terminationConfirmed()) {
+          throw new MirrorTransportUnconfirmed();
+        }
+
+        return error.failureKind === 'timeout' || error.failureKind === 'cancelled' ? 124 : 1;
+      },
+    );
+
+    return { done, cancel: () => child.cancel() };
+  }
+
+  return startPlatformTransport(argv, timeout, env, cwd);
+}
+
+/** Windows needs taskkill for its child tree. Other POSIX systems lack Linux procfs. */
+function startPlatformTransport(
+  args: string[],
+  timeout: number,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+) {
+  const windows = process.platform === 'win32';
+  const child = spawn('git', args, {
     cwd,
+    env,
     detached: !windows,
     windowsHide: true,
     stdio: 'ignore',
-    env: {
-      ...environment,
-      GIT_TERMINAL_PROMPT: '0',
-      GCM_INTERACTIVE: 'Never',
-      GIT_SSH_VARIANT: 'ssh',
-      GIT_SSH_COMMAND: ssh,
-    },
   });
   let stopping = false;
   let finished = false;
@@ -110,7 +158,7 @@ export function startTransport(
       }, 2000);
     }
   }
-  const deadline = setTimeout(cancel, seconds * 1000);
+  const deadline = setTimeout(cancel, timeout);
   child.once('error', () => finish(1));
   child.once('exit', (code) => {
     if (!stopping) {

@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Inject, Injectable } from '@nestjs/common';
 import { mirrorPort, type MirrorPort, type MirrorContext } from './ports';
+import { MirrorTransportUnconfirmed } from './transport';
 const revision = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const number = (value: unknown) =>
@@ -182,6 +183,7 @@ export class WizardSourcePublicationService {
     fs.chmodSync(directory, 0o700);
     const bare = path.join(directory, 'source.git');
     const options = ['--git-dir=' + bare, '-c', 'protocol.allow=never'];
+    let transportUnconfirmed = false;
     try {
       run(['init', '--bare', bare], clean, cwd);
 
@@ -276,8 +278,13 @@ export class WizardSourcePublicationService {
         JSON.stringify(receipt, null, 2) + '\n',
       );
       return receipt;
+    } catch (error) {
+      transportUnconfirmed = error instanceof MirrorTransportUnconfirmed;
+      throw error;
     } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
+      if (!transportUnconfirmed) {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
     }
   }
 }

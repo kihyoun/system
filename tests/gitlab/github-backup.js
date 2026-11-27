@@ -78,6 +78,9 @@ case " $* " in
       wait
       exit 1
     fi
+    if [ ${quote(mode)} = noisy-fetch ]; then
+      node -e 'const line = "FIXTURE_SECRET_DO_NOT_LOG".repeat(100000);process.stdout.write(line);process.stderr.write(line)'
+    fi
     ;;
 esac
 if [ ${quote(mode)} = noninteractive ]; then
@@ -238,7 +241,7 @@ async function main() {
   pass(f.run({}, shallow));
   assert.equal(git(shallow, 'rev-parse', '--is-shallow-repository'), 'false');
   assert.equal(f.tip(), f.sha);
-  for (const mode of ['fail-once', 'lost-response', 'always-fail', 'noninteractive']) {
+  for (const mode of ['fail-once', 'lost-response', 'always-fail', 'noninteractive', 'noisy-fetch']) {
     f = fixture(); const extra = wrapper(f, mode);
     const result = f.run(extra);
     if (mode === 'always-fail') {
@@ -277,6 +280,43 @@ async function main() {
   assert.equal(f.tip(), f.sha, 'independent checkouts converge safely');
 
   f = fixture();
+  const { MirrorService } = require(path.join(path.dirname(helper), 'mirror.service.js'));
+  const { MirrorTransportUnconfirmed, startTransport } = require(path.join(path.dirname(helper), 'transport.js'));
+  const sourceRef = 'refs/system-backup/source';
+  let attempts = 0;
+  const mirror = new MirrorService({
+    git: args => git(f.work, ...args),
+    async transport() {
+      attempts++;
+      git(f.work, 'update-ref', sourceRef, f.sha);
+      throw new MirrorTransportUnconfirmed();
+    },
+  });
+  await assert.rejects(mirror.publish({ cwd: f.work, env: f.env }), MirrorTransportUnconfirmed);
+  assert.equal(attempts, 1, 'unconfirmed transport must stop retries');
+  assert.equal(git(f.work, 'rev-parse', sourceRef), f.sha, 'unconfirmed transport retains temporary ref');
+  await assert.rejects(mirror.publish({ cwd: f.work, env: f.env }), /checkout backup lock held/);
+  assert.equal(attempts, 1, 'retained lock prevents another local writer');
+  assert.equal(await startTransport(['--version'], 30, f.env, f.work).done, 0);
+  assert.equal(await startTransport(['not-a-git-command'], 30, f.env, f.work).done, 1);
+  if (process.platform === 'linux') {
+    assert.equal(await startTransport(['--version'], 30, { ...f.env, PATH: f.dir }, f.work).done, 1);
+    const read = fs.readFileSync;
+    try {
+      fs.readFileSync = (file, ...args) => {
+        if (typeof file === 'string' && /^\/proc\/\d+\/stat$/.test(file)) {
+          throw Object.assign(Error('FIXTURE_SECRET_DO_NOT_LOG'), { code: 'EACCES' });
+        }
+        return read(file, ...args);
+      };
+      await assert.rejects(startTransport(['--version'], 30, f.env, f.work).done, error =>
+        error instanceof MirrorTransportUnconfirmed && !String(error).includes('FIXTURE_SECRET_DO_NOT_LOG'));
+    } finally {
+      fs.readFileSync = read;
+    }
+  }
+
+  f = fixture();
   let extra = wrapper(f, 'hang-fetch');
   let started = Date.now();
   fail(f.run({ ...extra, GITHUB_BACKUP_TIMEOUT_SECONDS: '1' }), /transport deadline/);
@@ -292,7 +332,6 @@ async function main() {
   const savedDirectory = process.cwd();
   process.env = { ...f.env, ...extra };
   process.chdir(f.work);
-  const { startTransport } = require(path.join(path.dirname(helper), 'transport.js'));
   const transport = startTransport(['fetch', 'origin'], 30);
   process.env = savedEnv;
   process.chdir(savedDirectory);

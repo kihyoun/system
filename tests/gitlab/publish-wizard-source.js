@@ -6,6 +6,7 @@ const path = require('path');
 const {spawnSync} = require('child_process');
 const {WizardSourcePublicationService,isolatedEnvironment}=require('../../apps/bootstrapper/dist/modules/mirror/wizardSourcePublication.service');
 const {NativeMirrorPort}=require('../../apps/bootstrapper/dist/modules/mirror/ports');
+const {MirrorTransportUnconfirmed}=require('../../apps/bootstrapper/dist/modules/mirror/transport');
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'wizard-source-publication-test-'));
 const base = {...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'Fixture', GIT_COMMITTER_NAME: 'Fixture',
@@ -114,6 +115,26 @@ async function main() {
   });
   assert(interrupted, 'Lost successful push response must be exercised');
   assert.equal(f.tip('refs/heads/system-release/' + f.sha), f.sha);
+
+  f = fixture();
+  const tempSelector = process.platform === 'win32' ? 'TEMP' : 'TMPDIR';
+  const priorTemp = process.env[tempSelector];
+  let staging, attempts = 0;
+  try {
+    process.env[tempSelector] = f.root;
+    await assert.rejects(f.run({}, async args => {
+      attempts++;
+      staging = args.find(arg => arg.startsWith('--git-dir=')).slice('--git-dir='.length);
+      throw new MirrorTransportUnconfirmed();
+    }), MirrorTransportUnconfirmed);
+    assert.equal(attempts, 1);
+    assert.equal(path.dirname(path.dirname(staging)), f.root);
+    assert(fs.existsSync(path.join(staging, 'HEAD')), 'uncertain transport still owns the bare repository');
+  } finally {
+    if (priorTemp === undefined) delete process.env[tempSelector];
+    else process.env[tempSelector] = priorTemp;
+  }
+  assert(!fs.existsSync(path.join(f.system, 'test-results/github/wizard-source.json')));
 
   f = fixture();
   await assert.rejects(f.run({}, async (args, env) => args.includes('https://github.com/example/wizard.git') ? 1 : f.transport(args, env)), /Anonymous/);
