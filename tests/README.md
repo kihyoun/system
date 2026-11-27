@@ -103,6 +103,13 @@ The operations-runtime check runs at most two isolated test-file processes in pa
 using independent temporary directories. Its test scope and manifest budget are unchanged;
 the parent harness still runs manifest entries sequentially.
 
+`storage-reconciliation.test.cjs` and `storage-checkpoints.test.cjs` run in that
+same bootstrapper check. They cover reviewed-selector changes, host and
+controller binding disagreement, active leases, checkpoint integrity and expiry
+after revalidation. The checkpoint fixtures take the production filesystem lease
+against temporary live roots. The host-migration fixtures supply controlled mount
+and Docker observations.
+
 The manifest is authoritative for exact check names, prerequisites and budgets.
 Tests use temporary files, synthetic Git repositories, fake Rails/Docker/API
 transports and isolated HTTP processes. A fixture passing does not establish

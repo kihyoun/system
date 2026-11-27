@@ -225,6 +225,8 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
         '  api                 Run the authenticated Sync HTTP application\n' +
         '  host-bootstrap      Prepare and inspect the host runtime\n' +
         '  lifecycle / storage Run shared controller and storage operations\n' +
+        '  storage reconcile   Review and update host storage selectors after migration\n' +
+        '  storage checkpoints Inspect and explicitly retire an obsolete checkpoint\n' +
         '  configuration       Apply verified configuration through shared services\n' +
         '  projects-routing    Validate and apply owned routing\n' +
         '  project-environments / system-beta / wizard-production\n' +

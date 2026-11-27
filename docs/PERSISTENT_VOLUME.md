@@ -162,6 +162,48 @@ sudo system-certbot renew --dry-run
 Use this wrapper for manual renewal too. Do not modify certificate state through
 unmanaged Certbot processes while Harvest or restore is active.
 
+## Reconcile storage selectors on a replacement host
+
+Use reconciliation when copied service data already exists at its intended
+destination and either filesystem identity or path differs from the saved host
+configuration. Mount both filesystems first. A volume-backed live selection and
+the Seed selection each require their intended filesystem UUID. Local live mode
+uses the root filesystem and an empty live UUID.
+
+Prepare a separate root-owned file with mode `0600` containing only the new
+`PERSISTENCE_MODE`, `PERSISTENT_MOUNT`, `PERSISTENT_DIR`, `PERSISTENT_UUID`,
+`SEED_MOUNT`, `SEED_DIR`, `SEED_UUID` and optional `SEED_RETENTION` assignments.
+The backup medium and copied live tree must already exist.
+
+```sh
+sudo system-bootstrapper storage reconcile plan \
+  --persistence-env /etc/system-bootstrapper/persistence.env \
+  --selection /root/new-storage.env
+```
+
+The JSON plan shows the saved host selectors, portable configuration selectors,
+the inspected controller environment and configuration binding when present,
+and the mounted devices selected for the next activation. Review the paths and
+UUIDs. Stop owned platform and runner writers. If the live directory changed,
+detach the previous selected live tree and rerun the plan. Apply its current
+`confirmSha256` only after the plan reports no blockers.
+Retained Docker volume definitions pointing to another live path also block
+apply. Review and reconcile those bind definitions separately before proceeding.
+
+```sh
+sudo system-bootstrapper storage reconcile apply \
+  --persistence-env /etc/system-bootstrapper/persistence.env \
+  --selection /root/new-storage.env --confirm REVIEWED_PLAN_SHA256
+```
+
+Apply updates the private host selector under the shared live-state lease. Start
+the reviewed installation with that selector to activate it. Rerun the plan to
+confirm the controller binding and environment, then perform an authenticated
+Wizard Fetch. The configuration returned by Fetch remains the portable recovery
+copy. The selected host file supplies storage paths and UUIDs to the controller.
+If publication is unconfirmed, inspect the retained lease and selector before
+retrying or starting services.
+
 ## Replace a host from an external Seed
 
 Keep a completed Seed, its matching separate Wizard configuration backup and

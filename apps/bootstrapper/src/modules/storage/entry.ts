@@ -13,6 +13,12 @@ import { uncertainFailure } from '../../common/runtime/operationError';
 export async function main(args = process.argv.slice(2), environment = process.env): Promise<void> {
   const [action, operation, ...flags] = args;
 
+  if (action === 'reconcile' || action === 'checkpoints') {
+    const { storageAdministration } = await import('./administrationEntry.js');
+    storageAdministration(args);
+    return;
+  }
+
   if (action === 'sync-status') {
     environment = savedSyncEnvironment(environment);
   }
