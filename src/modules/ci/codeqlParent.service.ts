@@ -1,3 +1,5 @@
+import { DockerCleanupBackend } from '../cleanup/dockerCleanup';
+import { cleanupAuthorityLabelArgs } from '../cleanup/dockerOwnership';
 import { ProcessFailure } from '../../common/runtime/process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +21,7 @@ export class CodeqlParentService {
     }
 
     const owner = `${env.CI_PROJECT_ID}:${env.CI_JOB_ID}`;
+    const cleanupIdentity = cleanupAuthorityLabelArgs(env);
     const resource = `system-codeql-${env.CI_PROJECT_ID}-${env.CI_JOB_ID}`;
     const image = `system-codeql:ci-${env.CI_PROJECT_ID}-${env.CI_JOB_ID}`;
     const label = 'org.system-bootstrapper.codeql-job';
@@ -116,58 +119,13 @@ export class CodeqlParentService {
     };
     const cleanup = async (phase: string) => {
       let failure: unknown;
-      for (const [kind, name, filter, format] of [
-        ['container', resource, `name=^/${resource}$`, '{{.Names}}'],
-        ['image', image, `reference=${image}`, '{{.Repository}}:{{.Tag}}'],
-      ]) {
-        try {
-          const names = (
-            await run(
-              [
-                kind,
-                'ls',
-                ...(kind === 'container' ? ['--all'] : []),
-                '--filter',
-                filter,
-                '--format',
-                format,
-              ],
-              80000,
-              undefined,
-              true,
-            )
-          ).trim();
-
-          if (!names) {
-            continue;
-          }
-
-          if (names !== name) {
-            throw Error('codeql-cleanup-name-mismatch');
-          }
-
-          const rows: unknown = JSON.parse(
-            await run([kind, 'inspect', name], 80000, undefined, true),
-          );
-
-          if (
-            !Array.isArray(rows) ||
-            rows.length !== 1 ||
-            rows[0]?.Config?.Labels?.[label] !== owner ||
-            !/^sha256:[0-9a-f]{64}$|^[0-9a-f]{64}$/.test(rows[0]?.Id || '')
-          ) {
-            throw Error('codeql-cleanup-owner-mismatch');
-          }
-
-          await run(
-            [kind, 'rm', ...(kind === 'container' ? ['--force'] : []), rows[0].Id],
-            80000,
-            undefined,
-            true,
-          );
-        } catch (error) {
-          failure ??= error;
-        }
+      try {
+        await new DockerCleanupBackend(this.process).removeCurrentJobResources(root, env, [
+          { scope: 'containers', name: resource },
+          { scope: 'images', name: image },
+        ]);
+      } catch (error) {
+        failure = error;
       }
       fs.writeFileSync(
         path.join(report, `cleanup-${phase}.json`),
@@ -217,6 +175,7 @@ export class CodeqlParentService {
           'build',
           '--label',
           `${label}=${owner}`,
+          ...cleanupIdentity,
           '-f',
           'source/tests/codeql/Dockerfile',
           '-t',
@@ -234,6 +193,7 @@ export class CodeqlParentService {
         resource,
         '--label',
         `${label}=${owner}`,
+        ...cleanupIdentity,
         '--init',
         '--user',
         '1000:1000',

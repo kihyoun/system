@@ -1,3 +1,5 @@
+import { DockerCleanupBackend } from '../cleanup/dockerCleanup';
+import { cleanupAuthorityLabelArgs } from '../cleanup/dockerOwnership';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Injectable } from '@nestjs/common';
@@ -16,6 +18,7 @@ export class DocumentationCheckService {
     const resource = `system-documentation-${env.CI_PROJECT_ID}-${env.CI_JOB_ID}`;
     const label = 'org.system-bootstrapper.documentation-job';
     const owner = `${env.CI_PROJECT_ID}:${env.CI_JOB_ID}`;
+    const cleanupIdentity = cleanupAuthorityLabelArgs(env);
     const report = path.join(root, 'test-results/documentation');
     fs.mkdirSync(report, { recursive: true });
     const docker = (args: string[], timeout: number | null = null, independent = false) =>
@@ -25,37 +28,17 @@ export class DocumentationCheckService {
         timeout,
         signal: independent ? undefined : signal,
       });
-    const list = (independent = false) =>
+    const list = () =>
       docker(
         ['container', 'ls', '--all', '--filter', `name=^/${resource}$`, '--format', '{{.Names}}'],
         80000,
-        independent,
       );
     const cleanup = async (phase: string) => {
       let failure: unknown;
       try {
-        const names = (await list(true)).trim();
-
-        if (names) {
-          if (names !== resource) {
-            throw Error('documentation-cleanup-name-mismatch');
-          }
-
-          const rows: unknown = JSON.parse(
-            await docker(['container', 'inspect', resource], 80000, true),
-          );
-
-          if (
-            !Array.isArray(rows) ||
-            rows.length !== 1 ||
-            rows[0]?.Config?.Labels?.[label] !== owner ||
-            !/^[0-9a-f]{64}$/.test(rows[0]?.Id || '')
-          ) {
-            throw Error('documentation-cleanup-owner-mismatch');
-          }
-
-          await docker(['container', 'rm', '--force', rows[0].Id], 80000, true);
-        }
+        await new DockerCleanupBackend(this.process).removeCurrentJobResources(root, env, [
+          { scope: 'containers', name: resource },
+        ]);
       } catch (error) {
         failure = error;
       }
@@ -203,6 +186,7 @@ export class DocumentationCheckService {
           resource,
           '--label',
           `${label}=${owner}`,
+          ...cleanupIdentity,
           '--init',
           '--user',
           '1000:1000',

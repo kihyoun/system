@@ -140,6 +140,7 @@ class Candidate {
     });
     this.sleep=options.sleep || (ms=>new Promise(resolve=>setTimeout(resolve,ms)));
     this.now=options.now || Date.now;
+    this.cleanupKind=options.cleanupKind||'platform-daemon';
     this.id=crypto.randomBytes(12).toString('hex'); this.name='system-candidate-'+this.id;
     this.resources=[]; this.canceled=false; this.startedAt=this.now();
     const guidedBudget=spec.publicUpgrade?360*60000:4500000;
@@ -213,6 +214,19 @@ class Candidate {
     // occur after creation succeeds but before its ID reaches this process.
     const resource={kind,id:null,name:this.name};
     this.resources.push(resource); this.checkpoint(this);
+    const owner=ciIdentity(this.spec.ciIdentity);
+    const env=process.env;
+    const labelAt=args.indexOf('--label');
+    if(owner&&String(owner.projectId)===env.CI_PROJECT_ID&&String(owner.candidateJobId)===env.CI_JOB_ID&&
+      String(owner.pipelineId)===env.CI_PIPELINE_ID&&labelAt>=0){
+      const {cleanupAuthorityLabelArgs}=require('../../dist/modules/cleanup/dockerOwnership');
+      args=[...args.slice(0,labelAt),
+        ...cleanupAuthorityLabelArgs(env),
+        '--label','org.system-bootstrapper.test-project='+owner.projectId,
+        '--label','org.system-bootstrapper.test-job='+owner.candidateJobId,
+        '--label','org.system-bootstrapper.test-kind='+this.cleanupKind,
+        ...args.slice(labelAt)];
+    }
     const id=await this.call(args);
     if(kind==='volume' ? id!==this.name : !/^[a-f0-9]{64}$/.test(id)) throw new Error('invalid-created-resource-id');
     resource.id=id; this.checkpoint(this); return id;

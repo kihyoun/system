@@ -4,6 +4,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {createHash}=require('node:crypto');
+const {containerId,containerRow}=require('./docker-cleanup-contract-fixture');
 const {ContainerCheckService}=require('../../dist/modules/ci/containerCheck.service');
 const {ManagedChildProcess}=require('../../dist/common/runtime/managedChild');
 function fixture(t, browser=false){
@@ -13,7 +14,7 @@ function fixture(t, browser=false){
  fs.writeFileSync(path.join(context,'context.tar'),'archive');
  fs.writeFileSync(path.join(context,'sha256'),createHash('sha256').update('archive').digest('hex'));
  fs.writeFileSync(path.join(context,'revision'),'a'.repeat(40));
- return {root,env:{CI_PROJECT_ID:'1',CI_JOB_ID:'2',CI_COMMIT_SHA:'a'.repeat(40)}};
+ return {root,env:{CI_SERVER_URL:'https://gitlab.example.test',CI_PROJECT_ID:'1',CI_JOB_ID:'2',CI_COMMIT_SHA:'a'.repeat(40)}};
 }
 test('isolated checks pass only component selection into a socket-free child',async t=>{
  const {root,env}=fixture(t),calls=[];
@@ -76,10 +77,10 @@ test('successful browser process without report is a failure',async t=>{
 test('cleanup verifies all ownership labels before removal',async t=>{
  const {root,env}=fixture(t),calls=[];
  const adapter={async run(binary,args){calls.push(args);
-  if(args[1]==='ls')return args[0]==='container'?'system-tests-1-2':'';
-  if(args[1]==='inspect')return JSON.stringify([{Id:'b'.repeat(64),Config:{Labels:{'org.system-bootstrapper.test-job':'2'}}}]);return '';
+  if(args[1]==='ls')return args[0]==='container'?containerId:'';
+  if(args[1]==='inspect')return containerRow(env,'system-tests-1-2',{'org.system-bootstrapper.test-job':'2'});return '';
  }};
- await assert.rejects(new ContainerCheckService(adapter).execute('isolated',root,env,'cleanup'),/owner-mismatch/);
+ await assert.rejects(new ContainerCheckService(adapter).execute('isolated',root,env,'cleanup'),/current-job-unverified/);
  assert.equal(calls.some(args=>args[1]==='rm'),false);
 });
 test('invalid identities and stale, damaged or missing archives fail before Docker',async t=>{

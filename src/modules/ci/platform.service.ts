@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Injectable } from '@nestjs/common';
+import { DockerCleanupBackend } from '../cleanup/dockerCleanup';
 import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
 
 /** Coordinates the existing candidate checks and removes only this job's images. */
@@ -14,7 +15,11 @@ export class PlatformCheckService {
     cleanupOnly = false,
     signal?: AbortSignal,
   ) {
-    if (!/^\d+$/.test(environment.CI_JOB_ID || '')) {
+    if (
+      ![environment.CI_PROJECT_ID, environment.CI_JOB_ID].every((id) =>
+        /^[1-9][0-9]*$/.test(id || ''),
+      )
+    ) {
       throw new Error('numeric-ci-job-required');
     }
 
@@ -49,40 +54,17 @@ export class PlatformCheckService {
       } catch (error) {
         failure = error;
       }
-      // The established identifier helper derives the exact disposable job names.
-      const { identifiers } = require(path.join(root, 'tests/e2e/prepare-images.js')) as {
-        identifiers(): Record<string, string>;
-      };
-      for (const name of Object.values(identifiers())) {
-        try {
-          const listed = await run(
-            'docker',
-            ['image', 'ls', '--filter', `reference=${name}`, '--format', '{{.ID}}'],
-            false,
-            80000,
-            null,
-          );
-
-          if (!listed.trim()) {
-            continue;
-          }
-
-          const rows: unknown = JSON.parse(
-            await run('docker', ['image', 'inspect', name], false, 80000, null),
-          );
-
-          if (
-            !Array.isArray(rows) ||
-            rows.length !== 1 ||
-            rows[0]?.Config?.Labels?.['org.system-bootstrapper.test-job'] !== environment.CI_JOB_ID
-          ) {
-            throw new Error('candidate-image-owner-mismatch');
-          }
-
-          await run('docker', ['image', 'rm', name], false, 80000, null);
-        } catch (error) {
-          failure ??= error;
-        }
+      try {
+        const { identifiers } = require(path.join(root, 'tests/e2e/prepare-images.js')) as {
+          identifiers(environment: NodeJS.ProcessEnv): Record<string, string>;
+        };
+        const targets = Object.values(identifiers(env)).map((name) => ({
+          scope: 'images' as const,
+          name,
+        }));
+        await new DockerCleanupBackend(this.process).removeCurrentJobResources(root, env, targets);
+      } catch (error) {
+        failure ??= error;
       }
 
       if (failure) {

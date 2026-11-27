@@ -2,6 +2,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {execFileSync}=require('node:child_process');
 const {DocumentationCheckService}=require('../../dist/modules/ci/documentation.service');
+const {containerId,containerRow}=require('../shared/docker-cleanup-contract-fixture');
 const {ManagedChildProcess}=require('../../dist/common/runtime/managedChild');
 function fixture(t,directory=os.tmpdir()){
  const root=fs.mkdtempSync(path.join(directory,'documentation-native-'));
@@ -15,15 +16,15 @@ function fixture(t,directory=os.tmpdir()){
  fs.writeFileSync(path.join(root,'README.md'),'# Guide\n');const base=commit();
  fs.appendFileSync(path.join(root,'README.md'),'\nInstructions.\n');const head=commit();
  git('remote','add','origin','https://private-marker@example.invalid/repository');git('config','http.extraHeader','private-header');
- const env={...process.env,CI_PROJECT_ID:'21',CI_JOB_ID:'90001',CI_COMMIT_SHA:head,CI_PIPELINE_SOURCE:'merge_request_event',CI_MERGE_REQUEST_DIFF_BASE_SHA:base,CI_JOB_TOKEN:'sensitive-marker'};
+ const env={...process.env,CI_SERVER_URL:'https://gitlab.example.test',CI_API_V4_URL:'https://gitlab.example.test/api/v4',CI_PROJECT_ID:'21',CI_JOB_ID:'90001',CI_COMMIT_SHA:head,CI_PIPELINE_SOURCE:'merge_request_event',CI_MERGE_REQUEST_DIFF_BASE_SHA:base,CI_JOB_TOKEN:'sensitive-marker'};
  const calls=[],native=new ManagedChildProcess(),received=path.join(root,'received');let exists=false,status='0',create=[];
  const mode={};
  const adapter={async run(binary,args,options){
   if(binary!=='docker')return native.run(binary,args,options);
   calls.push([...args]);
   const a=args[0]==='--config'?args.slice(2):args;
-  if(a[0]==='container'&&a[1]==='ls'){if(mode.offline)throw Error('daemon-offline');return exists?'system-documentation-21-90001':'';}
-  if(a[0]==='container'&&a[1]==='inspect')return JSON.stringify([{Id:'a'.repeat(64),Config:{Labels:{'org.system-bootstrapper.documentation-job':mode.foreign?'foreign':'21:90001'}}}]);
+  if(a[0]==='container'&&a[1]==='ls'){if(mode.offline)throw Error('daemon-offline');return exists?(a.includes('--quiet')?containerId:'system-documentation-21-90001'):'';}
+  if(a[0]==='container'&&a[1]==='inspect')return containerRow(env,'system-documentation-21-90001',{'org.system-bootstrapper.documentation-job':mode.foreign?'foreign':'21:90001'});
   if(a[0]==='container'&&a[1]==='rm'){if(mode.removeFail)throw Error('remove-failed');exists=false;return '';}
   if(a[0]==='create'){assert.equal(fs.readdirSync(args[1]).length,0);create=a;exists=true;return '';}
   if(a[0]==='cp'){

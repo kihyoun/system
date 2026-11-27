@@ -5,6 +5,7 @@ const os=require('node:os');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const {CodeqlParentService}=require('../../dist/modules/ci/codeqlParent.service');
+const {containerId,imageId,containerRow,imageRow}=require('./docker-cleanup-contract-fixture');
 const {ProcessFailure}=require('../../dist/common/runtime/process');
 function fixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'codeql-parent-test-'));
@@ -15,15 +16,29 @@ function fixture(t){
  fs.writeFileSync(path.join(context,'sha256'),crypto.createHash('sha256').update(bytes).digest('hex'));
  fs.writeFileSync(path.join(context,'revision'),'a'.repeat(40));
  fs.writeFileSync(path.join(context,'manifest.json'),'{}');
- return {root,env:{CI_PROJECT_ID:'1',CI_JOB_ID:'2',CI_COMMIT_SHA:'a'.repeat(40)}};
+ return {root,env:{CI_SERVER_URL:'https://gitlab.example.test',CI_PROJECT_ID:'1',CI_JOB_ID:'2',CI_COMMIT_SHA:'a'.repeat(40)}};
+}
+function ownedDockerResources(env,foreign=false){
+ const container='system-codeql-1-2',image='system-codeql:ci-1-2';
+ const owner={'org.system-bootstrapper.codeql-job':foreign?'different':'1:2'};
+ let containerPresent=true;
+ return (args)=>{
+  if(args[1]==='ls'){
+   if(args[0]==='container')return containerPresent?containerId:'';
+   if(args[0]==='image')return foreign?'':imageId+'\t'+image;
+  }
+  if(args[1]==='inspect'){
+   return args[0]==='container'?containerRow(env,container,owner):imageRow(env,image,owner);
+  }
+  if(args[0]==='container'&&args[1]==='rm')containerPresent=false;
+  return '';
+ };
 }
 test('static scanner keeps isolated child, file stdin and owned cleanup',async t=>{
- const {root,env}=fixture(t),calls=[];
+ const {root,env}=fixture(t),calls=[],cleanup=ownedDockerResources(env);
  const adapter={async run(binary,args,options){calls.push({binary,args,options});
   if(args[0]==='wait')return '0\n';
-  if(args[1]==='ls')return args[0]==='container'?'system-codeql-1-2':'system-codeql:ci-1-2';
-  if(args[1]==='inspect')return JSON.stringify([{Id:'b'.repeat(64),Config:{Labels:{'org.system-bootstrapper.codeql-job':'1:2'}}}]);
-  return '';
+  return cleanup(args);
  }};
  await new CodeqlParentService(adapter).execute(root,env);
  const build=calls.find(c=>c.args.includes('build'));
@@ -52,6 +67,7 @@ test('create/start failures retain redacted private diagnostics and the original
       const failure = phase === 'create'
         ? new ProcessFailure('docker', 125, null, false)
         : new ProcessFailure('docker', null, 'SIGTERM', true);
+      const cleanup=ownedDockerResources(env);
       const adapter = {async run(binary, args, options) {
         calls.push({args, options});
 
@@ -61,15 +77,7 @@ test('create/start failures retain redacted private diagnostics and the original
           throw failure;
         }
 
-        if (args[1] === 'ls') {
-          return args[0] === 'container' ? 'system-codeql-1-2' : 'system-codeql:ci-1-2';
-        }
-
-        if (args[1] === 'inspect') {
-          return JSON.stringify([{Id:'b'.repeat(64),Config:{Labels:{'org.system-bootstrapper.codeql-job':'1:2'}}}]);
-        }
-
-        return '';
+        return cleanup(args);
       }};
       await assert.rejects(new CodeqlParentService(adapter).execute(root, env), error => error === failure);
       const report = path.join(root, 'test-results/codeql');
@@ -162,12 +170,9 @@ test('wait failure preserves original error and still collects evidence and clea
  assert.ok(calls.filter(c=>c.args[0]==='cp').every(c=>c.options.signal===undefined));
 });
 test('cleanup refuses resources with a foreign ownership label',async t=>{
- const {root,env}=fixture(t),calls=[];
- const adapter={async run(binary,args){calls.push(args);
-  if(args[1]==='ls')return args[0]==='container'?'system-codeql-1-2':'';
-  if(args[1]==='inspect')return JSON.stringify([{Id:'b'.repeat(64),Config:{Labels:{'org.system-bootstrapper.codeql-job':'different'}}}]);return '';
- }};
- await assert.rejects(new CodeqlParentService(adapter).execute(root,env,true),/owner-mismatch/);
+ const {root,env}=fixture(t),calls=[],cleanup=ownedDockerResources(env,true);
+ const adapter={async run(binary,args){calls.push(args);return cleanup(args);}};
+ await assert.rejects(new CodeqlParentService(adapter).execute(root,env,true),/current-job-unverified/);
  assert.equal(calls.some(args=>args[1]==='rm'),false);
 });
 test('successful scan cannot hide missing evidence or cleanup failure',async t=>{

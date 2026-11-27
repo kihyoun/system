@@ -1,3 +1,5 @@
+import { DockerCleanupBackend } from '../cleanup/dockerCleanup';
+import { cleanupAuthority } from '../cleanup/authority';
 import { ProcessFailure } from '../../common/runtime/process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -62,6 +64,7 @@ export class ContainerCheckService {
       'org.system-bootstrapper.test-project': env.CI_PROJECT_ID!,
       'org.system-bootstrapper.test-job': env.CI_JOB_ID!,
       'org.system-bootstrapper.test-kind': kind,
+      'org.system-bootstrapper.cleanup-authority': cleanupAuthority(env),
     };
     const labelArgs = Object.entries(labels).flatMap(([key, value]) => [
       '--label',
@@ -108,7 +111,7 @@ export class ContainerCheckService {
       }
     };
 
-    const list = (type: string, name: string, independent = false) =>
+    const list = (type: string, name: string) =>
       run(
         [
           type,
@@ -120,50 +123,16 @@ export class ContainerCheckService {
           type === 'container' ? '{{.Names}}' : '{{.Repository}}:{{.Tag}}',
         ],
         80000,
-        undefined,
-        independent,
       );
     const cleanup = async (phase: string) => {
       let failure: unknown;
-      for (const [type, name] of [
-        ['container', resource],
-        ['image', image],
-      ]) {
-        try {
-          const names = (await list(type, name, true)).trim();
-
-          if (!names) {
-            continue;
-          }
-
-          if (names !== name) {
-            throw Error('container-check-cleanup-name-mismatch');
-          }
-
-          const rows: unknown = JSON.parse(
-            await run([type, 'inspect', name], 80000, undefined, true),
-          );
-
-          if (
-            !Array.isArray(rows) ||
-            rows.length !== 1 ||
-            Object.entries(labels).some(
-              ([key, value]) => rows[0]?.Config?.Labels?.[key] !== value,
-            ) ||
-            !/^(?:sha256:)?[0-9a-f]{64}$/.test(rows[0]?.Id || '')
-          ) {
-            throw Error('container-check-cleanup-owner-mismatch');
-          }
-
-          await run(
-            [type, 'rm', ...(type === 'container' ? ['--force'] : []), rows[0].Id],
-            600000,
-            undefined,
-            true,
-          );
-        } catch (error) {
-          failure ??= error;
-        }
+      try {
+        await new DockerCleanupBackend(this.process).removeCurrentJobResources(root, env, [
+          { scope: 'containers', name: resource },
+          { scope: 'images', name: image },
+        ]);
+      } catch (error) {
+        failure = error;
       }
       fs.writeFileSync(
         path.join(report, `${browser || candidate ? 'cleanup-' : ''}${phase}.json`),

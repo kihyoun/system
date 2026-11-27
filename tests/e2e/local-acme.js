@@ -74,7 +74,7 @@ class LocalAcme {
     this.images=checked.images;this.trust=checked.trust;this.original=original;this.attachments=[];this.ready=false;
     const Owner=dependencies.Owner||Candidate;
     this.owners=['authority','dns','initializer'].map(role=>{
-      const owner=new Owner({...original.spec,fullAcceptance:false},{checkpoint:instance=>instance.report(reportDirectory(instance))});
+      const owner=new Owner({...original.spec,fullAcceptance:false},{checkpoint:instance=>instance.report(reportDirectory(instance)),cleanupKind:'platform-acme-'+role});
       owner.deadline=original.deadline;
       Object.defineProperty(owner,'canceled',{configurable:true,get:()=>original.canceled,set:()=>{}});
       owner.report(reportDirectory(owner));return owner;

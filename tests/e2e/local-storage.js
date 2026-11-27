@@ -8,7 +8,7 @@ const SEED=MOUNT+'/seed';
 async function prepareOwner(candidate,dependencies={}) {
   const Owner=dependencies.Owner||require('../shared/disposable-candidate').Candidate;
   const owner=new Owner({...candidate.spec,fullAcceptance:false,recoveryAcceptance:false},
-    {docker:candidate.exec,now:candidate.now,sleep:candidate.sleep,checkpoint:candidate.checkpoint});
+    {docker:candidate.exec,now:candidate.now,sleep:candidate.sleep,checkpoint:candidate.checkpoint,cleanupKind:'platform-seed-fixture'});
   owner.deadline=candidate.deadline;
   Object.defineProperty(owner,'canceled',{configurable:true,get:()=>candidate.canceled,set:()=>{}});
   candidate.backupOwner=owner;
