@@ -7,3 +7,4 @@
 **/.projects.env/*.environments-*
 **/bootstrapper.zip
 test-results
+.system-ci-scratch

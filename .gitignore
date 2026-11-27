@@ -25,3 +25,4 @@ __pycache__/
 # Source-built CI command installation.
 /.ci-cli/
 /.ci-cli-package/
+/.system-ci-scratch/
