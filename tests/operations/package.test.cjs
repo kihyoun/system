@@ -47,6 +47,24 @@ test('public tarball carries compiled CLI and offline validation assets without 
     assert.equal(version,metadata.version);
     const installedCli=path.join(installed,'node_modules/.bin/system-bootstrapper');
     assert.equal(execFileSync(process.execPath,[installedCli,'--version'],{encoding:'utf8'}).trim(),metadata.version);
+    const installedFirewall=path.join(packageRoot,'dist/modules/firewall');
+    for(const name of ['nftables.json','ufw.json']){
+      assert(files.includes('dist/modules/firewall/'+name),name);
+      assert(fs.readFileSync(path.join(installedFirewall,name)).equals(
+        fs.readFileSync(path.join(checkout,'infrastructure/firewall',name))),name);
+    }
+    const firewallProgram=`
+      const assert=require('node:assert/strict');
+      const base=process.argv[1];
+      const {defaultPolicy}=require(base+'/policy');
+      const {renderFirewall}=require(base+'/rules');
+      const {FirewallLayers}=require(base+'/layers');
+      assert.match(renderFirewall(defaultPolicy(),{interfaces:['uplink0'],self:[]}),/timeout 604800s/);
+      new FirewallLayers({run(){throw Error('unexpected-native-command');}});
+    `;
+    execFileSync(process.execPath,['-e',firewallProgram,installedFirewall],{
+      cwd:temporary,env:{PATH:'/missing',HOME:temporary},stdio:'pipe',
+    });
     const api=require(packageRoot);
     assert.equal(typeof api.StorageModule.register,'function');
     assert.equal(typeof api.StorageService,'function');

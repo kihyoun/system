@@ -8,6 +8,7 @@ import { sourceCheckoutRoot } from '../../common/runtime/installationPaths';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Injectable } from '@nestjs/common';
+import { stageFirewallDefinitions } from '../firewall/definitions';
 /** Packages shared runtime assets; evidence policies compile with the application. */
 @Injectable()
 export class PackageAssetsService {
@@ -18,6 +19,10 @@ export class PackageAssetsService {
 
     if (checkout !== root) {
       stagePublicPayload(checkout, root, sourceResourcePath, true);
+      stageFirewallDefinitions(
+        path.join(checkout, 'infrastructure/firewall'),
+        path.join(root, 'dist/modules/firewall'),
+      );
     }
 
     fs.rmSync(path.join(root, 'assets/project-bootstrap/preview-setup'), {

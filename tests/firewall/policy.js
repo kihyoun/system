@@ -1,5 +1,8 @@
 'use strict';
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { test } = require('node:test');
 const firewall = '../../apps/bootstrapper/dist/modules/firewall/';
 const { networkAddress, containsAddress } = require(firewall + 'address');
@@ -7,6 +10,8 @@ const {
   defaultPolicy, parsePolicy, firewallWhitelisted, whitelistEntry, authorizePolicyChange,
 } = require(firewall + 'policy');
 const { renderFirewall, banCommand } = require(firewall + 'rules');
+const { FirewallLayers } = require(firewall + 'layers');
+const { stageFirewallDefinitions } = require(firewall + 'definitions');
 
 const net = { interfaces: ['uplink0'], self: ['192.0.2.11', '2001:db8::11'] };
 
@@ -55,6 +60,9 @@ test('pre-DNAT policy returns replies before every ban layer and denies closed p
     const protocol = family===4?'ip':'ip6';
     const rules=text.split('\n').filter(line=>line.includes(' in'+family+' '));
     assert.match(rules[0],/ct state established,related return/);
+    assert.match(rules[2], family === 4
+      ? /udp sport 67 udp dport 68 fib daddr type \{ local, broadcast \} return$/
+      : /udp sport 547 udp dport 546 fib daddr type local return$/);
     const restricted=rules.find(line=>line.includes('dport @restricted'));
     assert(restricted.includes('@trusted'+family));
     assert(!restricted.includes('@self'+family));
@@ -79,4 +87,78 @@ test('configuration updates change only static managed sets and retain ban lifet
   ],now);
   assert.match(restored,/banned4 \{ 192\.0\.2\.25 timeout 86400s \}/);
   assert.match(banCommand('delete','2001:db8::9'),/banned6 \{ 2001:db8::9 \}/);
+});
+
+
+test('UFW policy materializes only owned allowances for enabled address families', () => {
+  function additions(overrides) {
+    const changes = [];
+    const layers = new FirewallLayers({
+      run(binary, args) {
+        if (binary === 'ufw' && args[0] === 'allow') changes.push(args);
+        return { status: 0, stderr: '', stdout: binary === 'ufw' && args[0] === 'status' ? 'Status: active' : '' };
+      },
+    });
+    layers.apply(parsePolicy({
+      ...defaultPolicy(), publicPorts: [443], restrictedPorts: [22],
+      whitelist: [
+        whitelistEntry({ network: '192.0.2.0/24' }),
+        whitelistEntry({ network: '2001:db8::/64' }),
+      ],
+      ...overrides,
+    }));
+    return changes.map(args => {
+      assert.deepEqual(args.slice(-2), ['comment', 'system-bootstrapper-firewall']);
+      return args.slice(0, -2).join(' ');
+    });
+  }
+  assert.deepEqual(additions({}), [
+    'allow 443/tcp', 'allow 443/udp',
+    'allow from 192.0.2.0/24 to any port 22 proto tcp',
+    'allow from 2001:db8::/64 to any port 22 proto tcp',
+  ]);
+  assert.deepEqual(additions({ ipv6: false }), [
+    'allow from 0.0.0.0/0 to any port 443 proto tcp',
+    'allow from 0.0.0.0/0 to any port 443 proto udp',
+    'allow from 192.0.2.0/24 to any port 22 proto tcp',
+  ]);
+  assert.deepEqual(additions({ ipv4: false }), [
+    'allow from ::/0 to any port 443 proto tcp',
+    'allow from ::/0 to any port 443 proto udp',
+    'allow from 2001:db8::/64 to any port 22 proto tcp',
+  ]);
+  assert.deepEqual(additions({ enabled: false }), []);
+});
+
+test('build stages only validated declarative definitions', t => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'firewall-definitions-'));
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const staged = path.join(workspace, 'staged');
+  const source = path.join(__dirname, '../../infrastructure/firewall');
+  const inputs = path.join(workspace, 'source');
+  fs.mkdirSync(staged);
+  fs.mkdirSync(inputs);
+  for (const name of ['nftables.json', 'ufw.json']) {
+    fs.copyFileSync(path.join(source, name), path.join(inputs, name));
+  }
+  const nftables = path.join(inputs, 'nftables.json');
+  const ufw = path.join(inputs, 'ufw.json');
+  const rules = JSON.parse(fs.readFileSync(nftables, 'utf8'));
+  for (const invalid of ['drop; flush ruleset', 'drop\n', '%UNBOUND_%']) {
+    const unsafe = { ...rules, reject: [invalid] };
+    fs.writeFileSync(nftables, JSON.stringify(unsafe));
+    assert.throws(() => stageFirewallDefinitions(inputs, staged), /invalid-firewall-rule-expression/);
+  }
+  fs.copyFileSync(path.join(source, 'nftables.json'), nftables);
+  fs.writeFileSync(ufw, JSON.stringify({
+    publicProtocols: ['outside-protocol'],
+    trustedProtocols: ['tcp'],
+    allSources: { 4: '0.0.0.0/0', 6: '::/0' },
+  }));
+  assert.throws(() => stageFirewallDefinitions(inputs, staged), /invalid-firewall-ufw-protocols/);
+  assert.deepEqual(fs.readdirSync(staged), [], 'parse both definitions before staging either');
+  fs.copyFileSync(path.join(source, 'ufw.json'), ufw);
+  fs.writeFileSync(path.join(inputs, 'unrelated.json'), '{}');
+  stageFirewallDefinitions(inputs, staged);
+  assert.deepEqual(fs.readdirSync(staged).sort(), ['nftables.json', 'ufw.json']);
 });

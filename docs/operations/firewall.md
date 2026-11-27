@@ -77,6 +77,14 @@ kernel ban sets as denied connections. GitLab SSH log monitoring activates when
 the supported local log appears. Missing GitLab logs do not disable packet
 protection or host SSH monitoring.
 
+The reviewed `infrastructure/firewall/` directory contains the ordered nftables
+rule expressions in `nftables.json` and the supported UFW allowances in
+`ufw.json`, alongside the Fail2Ban and systemd definitions. The build validates
+and embeds both policy files in the runtime distributed with the CLI and
+candidate images. Operators change settings through Firewall & Security or the
+CLI. The runtime combines those typed settings and discovered addresses with the
+reviewed rules.
+
 The systemd units maintain enforcement without NestJS, the Wizard or Docker.
 Save the selected live storage's private `configuration/.firewall` directory
 when moving the installation; retain its root ownership and restrictive modes.

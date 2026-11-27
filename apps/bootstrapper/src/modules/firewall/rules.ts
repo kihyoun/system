@@ -1,4 +1,5 @@
 import { firewallRequire, networkAddress } from './address';
+import { firewallNftables, renderFirewallExpression } from './definitions';
 import { parsePolicy, type FirewallPolicy } from './policy';
 
 export const firewallTable = 'system_bootstrapper_firewall';
@@ -44,66 +45,38 @@ export function networkIdentity(value: NetworkIdentity): NetworkIdentity {
   return { interfaces, self };
 }
 
-function chains(family: 4 | 6, threshold: number, banSeconds: number): string[] {
-  const ip = familyName[family];
-  const ingress = 'in' + family;
-  const rejected = 'reject' + family;
-  const source = ip + ' saddr';
-  const self = source + ' @self' + family;
-  const trusted = source + ' @trusted' + family;
-  const unknown = [
-    'tcp flags & (fin|syn|rst|ack) == syn ct state new',
-    'meta l4proto udp ct state new',
-  ];
-  const count = Math.max(0, threshold - 1);
-  const ban = ' add @banned' + family + ' { ' + source + ' timeout ' + banSeconds + 's }';
+function familyRules(family: 4 | 6, threshold: number, banSeconds: number): string[] {
+  const definitions = firewallNftables();
+  const common = { FAMILY: String(family), IP: familyName[family] };
+  const attempts = threshold - 1;
   const limiter =
-    count === 0
-      ? ''
-      : ' update @attempt' +
-        family +
-        ' { ' +
-        source +
-        ' timeout 60s limit rate over ' +
-        count +
-        '/minute burst ' +
-        count +
-        ' packets }';
-  return [
-    rule(ingress, 'ct state established,related return'),
-    rule(ingress, 'meta l4proto != { tcp, udp } return'),
-    rule(
-      ingress,
-      family === 4
-        ? 'udp sport 67 udp dport 68 fib daddr type { local, broadcast } return'
-        : 'udp sport 547 udp dport 546 fib daddr type local return',
-    ),
-    rule(ingress, trusted + ' tcp dport @restricted return'),
-    rule(ingress, self + ' tcp dport @public return'),
-    rule(ingress, self + ' udp dport @public return'),
-    rule(ingress, self + ' goto ' + rejected),
-    rule(ingress, trusted + ' tcp dport @public return'),
-    rule(ingress, trusted + ' udp dport @public return'),
-    rule(ingress, trusted + ' goto ' + rejected),
-    rule(ingress, source + ' @banned' + family + ' goto ' + rejected),
-    rule(ingress, 'tcp dport @public return'),
-    rule(ingress, 'udp dport @public return'),
-    ...unknown.map((request) =>
+    attempts > 0
+      ? renderFirewallExpression(definitions.attemptLimiter, {
+          ...common,
+          ATTEMPTS: String(attempts),
+        })
+      : '';
+  const ban = renderFirewallExpression(definitions.ban, {
+    ...common,
+    LIMITER: limiter,
+    BAN_SECONDS: String(banSeconds),
+  });
+  const render = (chain: string, expressions: readonly string[]) =>
+    expressions.map((expression) =>
       rule(
-        ingress,
-        request +
-          limiter +
-          ban +
-          ' limit rate 20/second burst 80 packets log prefix "sb-firewall ban "',
+        chain,
+        renderFirewallExpression(expression, {
+          ...common,
+          DHCP_REPLY: definitions.dhcpReply[family],
+          BAN: ban,
+        }),
       ),
-    ),
-    rule(ingress, 'goto ' + rejected),
-    rule(
-      rejected,
-      'counter name blocked update @seen' + family + ' { ' + source + ' timeout 86400s }',
-    ),
-    rule(rejected, 'limit rate 50/second burst 100 packets log prefix "sb-firewall block "'),
-    rule(rejected, 'drop'),
+    );
+  return [
+    ...render('ingress', definitions.hook),
+    ...render('in' + family, definitions.outside),
+    ...render('reject' + family, definitions.reject),
+    ...render('local' + family, definitions.local),
   ];
 }
 
@@ -198,19 +171,7 @@ export function renderFirewall(
     }
 
     if (policy.enabled && (family === 4 ? policy.ipv4 : policy.ipv6)) {
-      const local = 'local' + family,
-        ip = familyName[family];
-      lines.push(
-        rule('ingress', 'iifname @outside meta nfproto ipv' + family + ' goto in' + family),
-        rule('ingress', ip + ' daddr @self' + family + ' goto ' + local),
-        ...chains(family, policy.threshold, policy.banSeconds),
-        rule(local, 'ct state established,related return'),
-        rule(local, 'meta l4proto != { tcp, udp } return'),
-        rule(local, ip + ' saddr @trusted' + family + ' tcp dport @restricted return'),
-        rule(local, 'tcp dport @public return'),
-        rule(local, 'udp dport @public return'),
-        rule(local, 'goto reject' + family),
-      );
+      lines.push(...familyRules(family, policy.threshold, policy.banSeconds));
     }
   }
   return lines.join('\n') + '\n';

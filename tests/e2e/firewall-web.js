@@ -94,6 +94,11 @@ async function manage(input, modules = '/system/apps/bootstrapper/dist') {
   if (input.action === 'module-smoke') {
     assert([FirewallKernel, defaultPolicy, FirewallNetworkDiscovery, renderFirewall, nativeProcess.run]
       .every(helper => typeof helper === 'function') && typeof firewallTable === 'string');
+    const { FirewallLayers } = require(modules + '/modules/firewall/layers');
+    const rules = renderFirewall(defaultPolicy(), { interfaces: ['probe0'], self: [] });
+    assert.match(rules, /hook prerouting priority -150; policy accept/);
+    assert.match(rules, /timeout 604800s/);
+    new FirewallLayers({ run() { throw Error('unexpected-firewall-smoke-native-command'); } });
     for (const [program, flags] of [['unshare', ['--map-root-user', '--net', '--mount', '--user', '--fork']],
       ['nsenter', ['--target', '--net']]]) {
       const help = nativeProcess.run(program, ['--help'], { timeout: 5000, maxBuffer: 65536 }).stdout;

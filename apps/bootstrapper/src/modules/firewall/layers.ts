@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { nativeProcess, ProcessFailure, type ProcessRunner } from '../../common/runtime/process';
 import { firewallRequire, networkAddress } from './address';
+import { firewallUfw } from './definitions';
 import type { FirewallPolicy } from './policy';
 import { validBan, type FirewallBan } from './state';
 
@@ -14,21 +15,21 @@ interface Rule {
   key: string;
 }
 
-function ufwRules(policy: FirewallPolicy): Rule[] {
+function ufwRules(policy: FirewallPolicy, definitions: ReturnType<typeof firewallUfw>): Rule[] {
   if (!policy.enabled) {
     return [];
   }
 
   const rules: string[][] = [];
   for (const port of policy.publicPorts) {
-    for (const protocol of ['tcp', 'udp']) {
+    for (const protocol of definitions.publicProtocols) {
       if (policy.ipv4 && policy.ipv6) {
         rules.push(['allow', String(port) + '/' + protocol]);
       } else {
         rules.push([
           'allow',
           'from',
-          policy.ipv4 ? '0.0.0.0/0' : '::/0',
+          definitions.allSources[policy.ipv4 ? 4 : 6],
           'to',
           'any',
           'port',
@@ -47,17 +48,19 @@ function ufwRules(policy: FirewallPolicy): Rule[] {
     }
 
     for (const port of policy.restrictedPorts) {
-      rules.push([
-        'allow',
-        'from',
-        trusted.network,
-        'to',
-        'any',
-        'port',
-        String(port),
-        'proto',
-        'tcp',
-      ]);
+      for (const protocol of definitions.trustedProtocols) {
+        rules.push([
+          'allow',
+          'from',
+          trusted.network,
+          'to',
+          'any',
+          'port',
+          String(port),
+          'proto',
+          protocol,
+        ]);
+      }
     }
   }
   return rules.map((args) => ({ args, key: args.join(' ') }));
@@ -80,6 +83,8 @@ export interface SupportingStatus {
 }
 
 export class FirewallLayers {
+  private readonly ufw = firewallUfw();
+
   constructor(
     readonly process: ProcessRunner = nativeProcess,
     readonly socket = '/run/system-bootstrapper-firewall/fail2ban.sock',
@@ -150,7 +155,7 @@ export class FirewallLayers {
       return;
     }
 
-    this.reconcile(ufwRules(policy));
+    this.reconcile(ufwRules(policy, this.ufw));
 
     if (!this.checkpoint().enabled) {
       this.command('ufw', ['--force', 'enable'], 30000);
