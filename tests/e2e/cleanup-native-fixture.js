@@ -155,90 +155,124 @@ async function run(context,processRunner,docker,runId,daemonId){
   };
 
   phase='lease';await verifyLease(processRunner,context,jobState,runId,daemonId,docker);
-  phase='protected';
+  phase='create-active-container';
   retainedContainers.push(await container('system-tests-'+project+'-'+active,labels(active,'isolated'),true));
+  phase='create-lookalike';
   retainedContainers.push(await container('system-tests-'+project+'-'+failed,labels(failed,'isolated',{[authorityLabel]:'0'.repeat(64)})));
+  phase='create-foreign-container';
   retainedContainers.push(await container('system-tests-'+otherProject+'-'+failed,labels(failed,'isolated',{[projectLabel]:otherProject})));
+  phase='create-compose-container';
   retainedContainers.push(await container('system-tests-'+project+'-919183',labels('919183','isolated',{'com.docker.compose.project':'system'})));
+  phase='create-recovery-volume';
   retainedVolumes.push(await volume('system-candidate-'+runId,labels(failed,'platform-daemon',{
     [runLabel]:runId,'org.system-bootstrapper.recovery':'retain'})));
+  phase='create-active-runner-cache';
   const activeCache=runner(active,'active');retainedVolumes.push(await volume(activeCache.name,activeCache.labels));
+  phase='create-legacy-runner-cache';
   const legacyCache='runner-fixture-project-'+project+'-concurrent-0-cache-'+'d'.repeat(32);
   retainedVolumes.push(await volume(legacyCache,encodeLabels({[owns]:runId})));
   const activeImage=await build(active);
   // Establish the daemon's shared capacity probe before taking the baseline.
-  phase='capacity';
+  phase='capacity-baseline';
   const observedStorage=await measureDockerStorage(context,processRunner);
   assert(Number.isSafeInteger(observedStorage.volumeAvailableBytes)&&Number.isSafeInteger(observedStorage.snapshotAvailableBytes));
+  phase='inventory-baseline';
   const rollingBaseline=await names();
-  phase='protected';
+  phase='protected-inventory';
   const initialDry=await execute();
   const retainedReasons=new Map(initialDry.items.map(item=>[item.name,item.reason]));
+  phase='retain-active-container';
   assert.equal(retainedReasons.get('system-tests-'+project+'-'+active),'active-job');
+  phase='retain-lookalike';
   assert.equal(retainedReasons.get('system-tests-'+project+'-'+failed),'docker-ownership-unverified');
+  phase='retain-compose-container';
   assert.equal(retainedReasons.get('system-tests-'+project+'-919183'),'docker-protected-labels');
+  phase='retain-recovery-volume';
   assert.equal(retainedReasons.get('system-candidate-'+runId),'docker-protected-labels');
+  phase='retain-active-runner-cache';
   assert.equal(retainedReasons.get(activeCache.name),'active-job');
+  phase='retain-legacy-runner-cache';
   assert.equal(retainedReasons.get('legacy-runner-cache'),'docker-runner-cache-legacy');
+  phase='retain-active-build-cache';
   assert.equal(retainedReasons.get(builderName(authority,project,active)),'active-job');
+  phase='exclude-foreign-container';
   assert(!retainedReasons.has('system-tests-'+otherProject+'-'+failed));
 
   phase='cli';
   const cli=await processRunner.run(process.execPath,['/system/dist/cli/main.js','cleanup','--scope','containers,volumes',
     '--project-id',project,'--retention-hours','0','--json','--dry-run'],{cwd:context.root,env:context.env,
     signal:context.signal,timeout:30000});
+  phase='cli-result';
   const cliReport=JSON.parse(cli);
   assert(cliReport.dryRun&&cliReport.complete&&cliReport.projectId===project&&
     cliReport.items.some(item=>item.reason==='job-state-unverified')&&cliReport.items.every(item=>item.action==='retained'));
+  phase='cli-side-effects';
   assert.deepEqual(await names(),rollingBaseline);
 
   const volumeAvailableBytesChange=[];
   for(const [index,job] of [failed,canceled,'919184'].entries()){
     terminal.add(job);
     const tag=await build(job);
-    phase='inventory';
+    phase='create-abandoned-network';
     const shortRun=createHash('sha256').update(runId+job).digest('hex').slice(0,24);
     const candidate='system-candidate-'+shortRun;
     const ownerLabels=labels(job,'platform-daemon',{[runLabel]:shortRun});
     assert(/^[a-f0-9]{64}$/.test(await docker(['network','create','--internal',...ownerLabels,candidate])));
-    await volume(candidate,ownerLabels);await volumeUsage(candidate);
+    phase='create-abandoned-volume';
+    await volume(candidate,ownerLabels);
+    phase='populate-abandoned-volume';
+    await volumeUsage(candidate);
+    phase='create-abandoned-container';
     assert(/^[a-f0-9]{64}$/.test(await docker(['container','create','--pull','never','--name',candidate,
       '--privileged','--network',candidate,'--mount','type=volume,src='+candidate+',dst=/var/lib/docker,volume-nocopy',
       ...ownerLabels,'--entrypoint','/bin/busybox',nodeImage,'true'])));
+    phase='create-abandoned-runner-cache';
     const abandoned=runner(job,'old-'+index);await volume(abandoned.name,abandoned.labels);
     const expected=new Set(['containers','build-cache','runner-cache','networks','volumes','images']);
+    phase='inventory-dry-run';
     const before=await execute();
     // A dry run observes dependencies before container removal. The apply report
     // has a second inventory after releasing candidate mounts and endpoints.
-    assert(before.dryRun&&before.complete&&before.items.some(item=>item.name===tag&&item.action==='would-remove')&&
-      before.items.some(item=>item.name===candidate&&item.scope==='containers'&&item.action==='would-remove'));
-    assert(before.items.every(item=>item.action==='retained'||item.action==='would-remove'));
+    assert(before.dryRun&&before.complete&&before.items.every(item=>item.action==='retained'||item.action==='would-remove'));
+    phase='inventory-image';
+    assert(before.items.some(item=>item.name===tag&&item.action==='would-remove'));
+    phase='inventory-abandoned-container';
+    assert(before.items.some(item=>item.name===candidate&&item.scope==='containers'&&item.action==='would-remove'));
     if(index===0){
+      phase='inventory-retention';
       const recent=await service.execute({...context,now:Date.now(),retentionHours:1},scopes);
       assert(recent.items.some(item=>item.name===tag&&item.reason==='within-retention'));
     }
-    phase='sweep';
+    phase='sweep-removal';
     const applied=await service.execute({...context,now:Date.now(),phase:'pre'},scopes,true);
     assert(applied.complete&&!applied.dryRun&&applied.items.filter(item=>item.action==='removed').length===expected.size);
+    phase='sweep-scope';
     for(const item of applied.items.filter(item=>item.action==='removed'))assert(expected.delete(item.scope));
     assert.equal(expected.size,0);
+    phase='sweep-space';
     const actual=applied.observedFreeBytesChange?.volumeAvailableBytes;
     assert(Number.isSafeInteger(actual));
     assert.equal(actual,applied.availableAfter.volumeAvailableBytes-applied.availableBefore.volumeAvailableBytes);
     volumeAvailableBytesChange.push(actual);
+    phase='sweep-baseline';
     assert.deepEqual(await names(),rollingBaseline,'cleanup left unexpected Docker objects across repeated jobs');
+    phase='sweep-running-container';
     assert.equal(await docker(['container','inspect','--format','{{.State.Running}}',retainedContainers[0]]),'true');
+    phase='sweep-running-builder';
     assert.equal(await docker(['container','inspect','--format','{{.State.Running}}',builderName(authority,project,active)]),'true');
+    phase='sweep-followup';
     const followup=await execute();
     assert(followup.items.every(item=>item.action==='retained'));
   }
 
-  phase='sweep';
+  phase='post-create';
   const currentContainer='system-tests-'+project+'-'+current;
   await container(currentContainer,labels(current,'isolated'));
+  phase='post-removal';
   const post=await service.execute({...context,now:Date.now(),phase:'post',jobId:current},['containers'],true);
   assert(post.complete&&post.items.filter(item=>item.action==='removed').length===1&&
     post.items.some(item=>item.name===currentContainer&&item.action==='removed'));
+  phase='post-baseline';
   assert.deepEqual(await names(),rollingBaseline);
 
   phase='capacity';
@@ -249,6 +283,7 @@ async function run(context,processRunner,docker,runId,daemonId){
     .every(item=>item.status==='ready'&&Number.isSafeInteger(item.availableBytes)&&item.availableBytes>0));
   const aboveAvailable=Math.ceil(capacity.dockerVolumes.availableBytes/(1024**3))+2;
   if(aboveAvailable<=1024){
+    phase='capacity-refusal';
     const refusal=await checkCapacity({...context,env:{...context.env,SYSTEM_CI_MIN_MEMORY_GIB:'0',
       SYSTEM_CI_MIN_WORKSPACE_GIB:'0',SYSTEM_CI_MIN_DOCKER_GIB:String(aboveAvailable)}},'build',processRunner);
     assert.equal(refusal.ready,false);assert.equal(refusal.dockerVolumes.status,'insufficient');
@@ -256,17 +291,19 @@ async function run(context,processRunner,docker,runId,daemonId){
 
   // The fixtures protected during every sweep are ours. Retire the fake job
   // and remove only our identified sentinels before platform bootstrap.
-  phase='retire';terminal.add(active);
+  phase='retire-build-cache';terminal.add(active);
   const retiredJob=async(_context,id)=>terminal.has(id)?'terminal':'unknown';
   const retiredService=new CleanupService({backends:{'build-cache':buildBackend,images:dockerBackend},
     acquire:input=>lease.acquire(input),currentJob:async()=>false,jobState:retiredJob,usage:async()=>({})});
   const retired=await retiredService.execute({...context,now:Date.now()},['build-cache','images'],true);
   assert(retired.complete&&retired.items.some(item=>item.name===activeImage&&item.action==='removed'));
   assert.equal(await docker(['volume','ls','-q','--filter','name=^'+volumeName(builderName(authority,project,active))+'$']),'');
+  phase='retire-containers';
   for(const id of retainedContainers){
     assert.equal(await docker(['container','inspect','--format','{{index .Config.Labels "'+owns+'"}}',id]),runId);
     await docker(['container','rm','--force',id]);
   }
+  phase='retire-volumes';
   for(const name of retainedVolumes){
     assert.equal(await docker(['volume','inspect','--format','{{index .Labels "'+owns+'"}}',name]),runId);
     await docker(['volume','rm',name]);

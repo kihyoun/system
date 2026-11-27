@@ -43,14 +43,14 @@ test('native cleanup preparation exports exact descriptors directly from the sou
   const execute=(args)=>{
     const [,operation]=args;calls.push(args);
     if(operation==='pull')return '';
-    if(operation==='inspect')return id+'|'+args[4].split('@')[1];
+    if(operation==='inspect')return JSON.stringify([{Id:id,Descriptor:{digest:args.at(-1).split('@')[1]}}]);
     if(operation==='save'){fs.writeFileSync(args[3],'fixture');return '';}
     assert.fail('unexpected source-daemon operation '+operation);
   };
   native.validate(native.prepare(directory,execute));
   assert.deepEqual(calls.map(args=>args[1]),['pull','inspect','save','pull','inspect','save']);
   assert.deepEqual(calls.filter(args=>args[1]==='save').map(args=>args.at(-1)),Object.values(native.references()));
-  assert.throws(()=>native.prepare(directory,args=>args[1]==='inspect'&&args[3].includes('.Descriptor')?'':execute(args)),
+  assert.throws(()=>native.prepare(directory,args=>args[1]==='inspect'?JSON.stringify([{Id:id}]):execute(args)),
     /cleanup-native-oci-image-handoff-required/);
 });
 
@@ -91,7 +91,7 @@ test('native cleanup verifies the exact owned daemon and socket before loading o
         const target=args.at(-1),reference=references.find(reference=>reference===target||reference.endsWith('@'+target));
         assert(reference);
         const digest=reference.split('@')[1];
-        return image+'|'+(wrongDescriptor?'sha256:'+'0'.repeat(64):digest);
+        return JSON.stringify([{Id:image,Descriptor:{digest:wrongDescriptor?'sha256:'+'0'.repeat(64):digest}}]);
       }
       if(args[0]==='info')return daemon;
       assert.equal(args[0],'run');assert(args.includes('--pull')&&args.includes('never')&&args.includes('none'));
@@ -120,4 +120,18 @@ test('native cleanup verifies the exact owned daemon and socket before loading o
   assert.deepEqual(calls.map(args=>args[0]==='image'?args.slice(0,2).join(':'):args[0]),[...handoff,...handoff,'info','run']);
   assert.deepEqual(candidate.evidence.cleanupNative,evidence);
   assert.equal(native.sanitize({...evidence,repeatedSweeps:2}),undefined);
+});
+
+test('native fixture failure phases publish only fixed diagnostic codes',()=>{
+  const {failureCodes}=require('../e2e/cleanup-native');
+  const {failureReason}=require('./stage-diagnostics');
+  const fixture=fs.readFileSync(path.join(__dirname,'../e2e/cleanup-native-fixture.js'),'utf8');
+  const phases=[...fixture.matchAll(/\bphase='([a-z-]+)'/g)].map(([,phase])=>phase);
+  assert(phases.includes('create-active-container')&&phases.includes('protected-inventory')&&phases.includes('retain-active-container'));
+  for(const phase of phases){
+    const code='cleanup-native-proof-'+phase;
+    assert.equal(failureCodes[code],code);
+    assert.equal(failureReason(code),code);
+  }
+  assert.notEqual(failureReason('cleanup-native-proof-private-fixture-token'),'cleanup-native-proof-private-fixture-token');
 });
