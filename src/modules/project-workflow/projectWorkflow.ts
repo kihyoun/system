@@ -19,6 +19,7 @@ export { validProjectKey } from './projectInputs';
 
 const directory = projectsDirectory();
 const jobs = new Map<string, ProjectJobEnvelope & { created: number }>();
+const completions = new WeakMap<ProjectJobEnvelope, Promise<void>>();
 const active = new Set<string>();
 export const projectBusy = () => active.size > 0;
 const digest = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
@@ -490,8 +491,9 @@ export function startJob<Result extends object>(
     created: Date.now(),
   };
   jobs.set(id, job);
-  operation()
-    .then((result) => {
+  async function execute() {
+    try {
+      const result = await operation();
       const values = inputRecord(result);
 
       if (
@@ -512,8 +514,7 @@ export function startJob<Result extends object>(
         });
       }
       job.state = typeof values.state === 'string' && values.state ? values.state : 'complete';
-    })
-    .catch((error) =>
+    } catch (error) {
       Object.assign(job, {
         state: 'failed',
         message: failureMessage(error),
@@ -524,12 +525,28 @@ export function startJob<Result extends object>(
                 error && typeof error === 'object' && 'action' in error ? error.action : undefined,
             }
           : {}),
-      }),
-    )
-    .finally(() => active.delete(id));
+      });
+    } finally {
+      active.delete(id);
+    }
+  }
+  completions.set(job, execute());
   // Results are absent while pending and added only after the envelope check above.
   return job as ProjectJob<Result>;
 }
+/** Await the original in-process operation without exposing a Promise in its HTTP envelope. */
+export async function projectJobResult<Result extends object>(
+  job: ProjectJob<Result>,
+): Promise<ProjectJob<Result>> {
+  await completions.get(job);
+
+  if (job.state === 'running') {
+    throw new Error('Project operation completion is unconfirmed.');
+  }
+
+  return job;
+}
+
 export function lookupJob(id: string) {
   return jobs.get(id);
 }

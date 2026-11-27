@@ -3,6 +3,7 @@ import fs from 'fs';
 import type { ProjectJob } from '../../modules/project-workflow/projectContracts';
 import {
   createProject,
+  projectJobResult,
   queryGitlab,
   readReceipt,
   writeReceipt,
@@ -22,9 +23,7 @@ export {
 async function waitForJob<Result extends object>(
   job: ProjectJob<Result>,
 ): Promise<ProjectJob<Result>> {
-  while (job.state === 'running') {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
+  await projectJobResult(job);
 
   if (job.state === 'failed') {
     throw new Error(job.message || 'System Wizard registration failed.');
