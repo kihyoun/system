@@ -47,6 +47,15 @@ export interface CleanupReport {
   observedFreeBytesChange?: CleanupUsage;
 }
 
+export class CleanupExecutionFailure extends Error {
+  constructor(
+    readonly report: CleanupReport,
+    cause: unknown,
+  ) {
+    super('cleanup-removal-unconfirmed', { cause });
+  }
+}
+
 function protectedReason(resource: CleanupResource, context: CleanupContext, ownPost: boolean) {
   if (resource.protectedReason || resource.projectId !== context.projectId) {
     return resource.protectedReason || 'other-project';
@@ -149,6 +158,7 @@ export class CleanupService {
       unknownEstimates: 0,
     };
     const terminal = new Set<string>();
+    let removalFailure: unknown;
     // A container removed in the first pass can release volumes, images and networks.
     // Group later scopes by backend so a daemon-wide inventory is read once per pass.
     const batches: { backend: CleanupBackend; scopes: CleanupScope[] }[] = [];
@@ -218,10 +228,11 @@ export class CleanupService {
           try {
             await batch.backend.remove(resource, context);
             item.action = 'removed';
-          } catch {
+          } catch (error) {
             item.action = 'unconfirmed';
             item.reason = 'removal-failed-or-identity-changed';
             report.complete = false;
+            removalFailure = error;
             break;
           }
         }
@@ -233,8 +244,23 @@ export class CleanupService {
     }
 
     if (report.availableBefore) {
-      report.availableAfter = await this.ports.usage(context, scopes);
-      report.observedFreeBytesChange = usageDelta(report.availableBefore, report.availableAfter);
+      try {
+        report.availableAfter = await this.ports.usage(context, scopes);
+        report.observedFreeBytesChange = usageDelta(report.availableBefore, report.availableAfter);
+      } catch (error) {
+        if (report.complete) {
+          throw error;
+        }
+
+        removalFailure = new AggregateError(
+          [removalFailure, error],
+          'cleanup-removal-and-measurement-failed',
+        );
+      }
+    }
+
+    if (!report.complete) {
+      throw new CleanupExecutionFailure(report, removalFailure);
     }
 
     return report;

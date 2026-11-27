@@ -114,11 +114,13 @@ cases.push(
   ['protected release tag', ['README.md'], [...runtime, 'deploy:dockerhub'], {...hub, CI_COMMIT_BRANCH: null, CI_COMMIT_TAG: 'v1.2.3'}],
   ['tag without publishing selector', ['README.md'], runtime, {...push, CI_COMMIT_BRANCH: null, CI_COMMIT_TAG: 'v1.2.3'}],
   ['unprotected release tag', ['src/modules/lifecycle/lifecycle.service.ts'], [], {...hub, CI_COMMIT_BRANCH: null, CI_COMMIT_TAG: 'v1.2.3', CI_COMMIT_REF_PROTECTED: 'false'}],
+  ['protected cleanup schedule', ['README.md'], ['cleanup:retention'], {...push, CI_PIPELINE_SOURCE:'schedule', SYSTEM_CLEANUP_MAINTENANCE:'true'}, false],
+  ['unprotected cleanup schedule', ['README.md'], [], {...push, CI_PIPELINE_SOURCE:'schedule', SYSTEM_CLEANUP_MAINTENANCE:'true',CI_COMMIT_REF_PROTECTED:'false'}, false],
   ['Renovate discovery alone', ['src/modules/lifecycle/lifecycle.service.ts'], ['renovate:discover'], renovate, false],
   ['unprotected schedule', ['src/modules/lifecycle/lifecycle.service.ts'], [], {...renovate, CI_COMMIT_REF_PROTECTED: 'false'}, false],
   ['MR cannot start bot', ['src/modules/lifecycle/lifecycle.service.ts'], runtime, {...baseline, RENOVATE_ENABLED: 'true'}],
-  ['accepted public metadata', ['src/modules/lifecycle/lifecycle.service.ts'], [...runtime, ...beta, 'deploy:github', 'deploy:dockerhub', 'deploy:github-release'], publication],
-  ['npm accepted release', ['src/cli/main.ts'], [...runtime, ...beta, 'deploy:github', 'deploy:dockerhub', 'deploy:github-release', 'deploy:npm'], {...publication, NPM_PUBLISH_ENABLED: 'true'}],
+  ['accepted public metadata', ['src/modules/lifecycle/lifecycle.service.ts'], [...runtime, ...beta, 'deploy:github', 'deploy:dockerhub', 'deploy:github-release', 'cleanup:retention'], publication],
+  ['npm accepted release', ['src/cli/main.ts'], [...runtime, ...beta, 'deploy:github', 'deploy:dockerhub', 'deploy:github-release', 'deploy:npm', 'cleanup:retention'], {...publication, NPM_PUBLISH_ENABLED: 'true'}],
   ['MR cannot publish npm', ['src/cli/main.ts'], runtime, {...baseline, NPM_PUBLISH_ENABLED: 'true', GITHUB_RELEASE_PUBLISH_ENABLED: 'true'}],
 );
 for (const source of ['web', 'api', 'trigger', 'pipeline', 'schedule']) cases.push([source + ' retains runtime gates', ['README.md'], runtime, {...push, CI_PIPELINE_SOURCE: source}, false]);
@@ -143,8 +145,11 @@ const cliBootstrap = [
   'system-bootstrapper host-bootstrap ca-check --checkout "$CI_PROJECT_DIR"'
 ];
 const native = [cliBootstrap, 'system-bootstrapper host-bootstrap install-runtime --checkout "$CI_PROJECT_DIR"'];
+const managed = [native, 'system-bootstrapper cleanup --phase pre --apply --json --report --capacity-profile "$SYSTEM_CI_CAPACITY_PROFILE"', 'TMPDIR="$(system-bootstrapper cleanup --scratch-path)"', 'export TMPDIR'];
+const post = 'system-bootstrapper cleanup --phase post --apply --json --report';
+const after = kind => ['export PATH="$CI_PROJECT_DIR/.ci-cli/node_modules/.bin:$PATH"', 'system-bootstrapper ci finish-job "$CI_PROJECT_DIR" '+kind];
 const isolated = {services: [], tags: ['docker']};
-equal('check:documentation', {...isolated, script: ['system-bootstrapper ci documentation "$CI_PROJECT_DIR"'], after_script: ['export PATH="$CI_PROJECT_DIR/.ci-cli/node_modules/.bin:$PATH"', 'system-bootstrapper ci documentation "$CI_PROJECT_DIR" cleanup'], timeout: '30m', allow_failure: false, needs: undefined, dependencies: undefined});
+equal('check:documentation', {...isolated, script: ['system-bootstrapper ci documentation "$CI_PROJECT_DIR"', post], after_script: after('documentation'), timeout: '30m', allow_failure: false, needs: undefined, dependencies: undefined});
 assert.equal(jobs['check:documentation'].variables.RUNNER_SCRIPT_TIMEOUT, '20m');
 assert.equal(jobs['check:documentation'].variables.RUNNER_AFTER_SCRIPT_TIMEOUT, '300s');
 assert(!Object.keys(jobs).some(name => name.includes('wizard-review')), 'System Review jobs must not return');
@@ -170,15 +175,31 @@ equal('deploy:github', {dependencies: [], script: ['system-bootstrapper github-b
 assert.deepEqual(jobs['deploy:github'].artifacts.paths, ['test-results/github/']);
 assert.equal(jobs['deploy:github'].artifacts.when, 'always');
 assert.equal(jobs['deploy:github'].rules[0].if, '$GITHUB_BACKUP_ENABLED == "true" && $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG == null');
-equal('test:wizard-browser', {...isolated, script: ['system-bootstrapper ci wizard-browser "$CI_PROJECT_DIR"'], after_script: ['export PATH="$CI_PROJECT_DIR/.ci-cli/node_modules/.bin:$PATH"', 'system-bootstrapper ci wizard-browser "$CI_PROJECT_DIR" cleanup']});
+equal('test:wizard-browser', {...isolated, script: ['system-bootstrapper ci wizard-browser "$CI_PROJECT_DIR"', post], after_script: after('wizard-browser')});
 assert.equal(jobs['test:wizard-browser'].artifacts.reports.junit, 'test-results/wizard-browser/junit.xml');
 equal('deploy:dockerhub', {...isolated, script: ['system-bootstrapper release dockerhub'], dependencies: ['test:platform-candidate'], needs: undefined, stage: 'deploy', allow_failure: false, interruptible: false, resource_group: 'dockerhub-release-$CI_PROJECT_ID'});
 assert.equal(jobs['deploy:dockerhub'].variables.GIT_DEPTH, '0');
 assert.deepEqual(jobs['deploy:dockerhub'].artifacts.paths, ['test-results/dockerhub/']);
-equal('build', {script: ['system-bootstrapper ci build-bootstrapper "$CI_PROJECT_DIR"'], before_script: native});
+equal('build', {script: ['system-bootstrapper ci build-bootstrapper "$CI_PROJECT_DIR"', post], before_script: managed});
 assert.equal(config.variables.IMAGE_TAG, '$CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG');
 assert.match(config.image, /^node:24\.22\.0-alpine3\.24@sha256:[a-f0-9]{64}$/);
 assert.match(config.services[0], /^docker:29\.9\.2-dind@sha256:[a-f0-9]{64}$/);
 assert.deepEqual(config.default.before_script, cliBootstrap);
 assert.equal(config.variables.NODE_OPTIONS, '--use-openssl-ca');
 console.log(`PASS: ${cases.length} native YAML path/event cases, Ruby absolute/line anchors, required gates, artifact closure, protected releases and mirror`);
+
+for (const [name,profile,kind] of [
+  ['check:documentation','documentation','documentation'],['test:isolated','isolated','isolated'],
+  ['test:codeql','codeql','codeql-parent'],['test:candidate-image','candidate-image','candidate-image'],
+  ['test:wizard-browser','wizard-browser','wizard-browser'],['test:platform-candidate','platform','platform'],['build','build','build'],
+]) {
+  assert.deepEqual(jobs[name].before_script,managed,name+' installs the CLI before cleanup and capacity');
+  assert.equal(jobs[name].variables.SYSTEM_CI_CAPACITY_PROFILE,profile);
+  assert.equal(jobs[name].script.at(-1),post,name+' requires cleanup on success');
+  assert.deepEqual(jobs[name].after_script,after(kind),name+' independently cleans on failure or cancellation');
+}
+for (const name of ['test:npm-package','test:platform-candidate','deploy:dockerhub','deploy:github','deploy:github-release']) {
+  assert.equal(jobs[name].artifacts.name,'system-operational-$CI_JOB_ID');
+  assert.equal(jobs[name].artifacts.expire_in,'never');
+}
+equal('cleanup:retention',{stage:'maintenance',environment:{name:'operational-retention',action:'verify'},dependencies:[],allow_failure:false});

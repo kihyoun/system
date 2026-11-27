@@ -187,6 +187,7 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
         '  cli-install         Register this verified CLI and an optional installed checkout\n' +
         '  harvest             Save persistent data to the configured Seed destination\n' +
         '  restore             Restore the configured completed Seed into fresh storage\n' +
+        '  cleanup             Inventory or remove verified disposable CI resources\n' +
         '  --version           Print the installed CLI version\n' +
         '  --help              Show this help\n\n' +
         '  start / stop        Start or stop the host platform\n' +

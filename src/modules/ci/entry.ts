@@ -16,6 +16,52 @@ import { NestFactory } from '@nestjs/core';
 import { CiModule } from './ci.module';
 import { PlatformCheckService } from './platform.service';
 export async function ciMain(args = process.argv.slice(2)) {
+  if (args[0] === 'finish-job') {
+    const [, root, kind] = args;
+
+    if (
+      args.length !== 3 ||
+      !path.isAbsolute(root) ||
+      ![
+        'isolated',
+        'wizard-browser',
+        'candidate-image',
+        'codeql-parent',
+        'documentation',
+        'platform',
+        'build',
+      ].includes(kind)
+    ) {
+      throw Error('invalid-ci-cleanup-job');
+    }
+
+    let failure: unknown;
+    try {
+      if (kind !== 'build') {
+        await ciMain([kind, root, 'cleanup']);
+      }
+    } catch (error) {
+      failure = error;
+    }
+
+    if (process.env.CI_JOB_STATUS !== 'success' || failure !== undefined) {
+      const { cleanupMain } = await import('../cleanup/entry.js');
+      try {
+        await cleanupMain(['--phase', 'post', '--apply', '--json', '--report', '--checkout', root]);
+      } catch (error) {
+        throw failure === undefined
+          ? error
+          : new AggregateError([failure, error], 'job-and-project-cleanup-failed');
+      }
+    }
+
+    if (failure !== undefined) {
+      throw failure;
+    }
+
+    return;
+  }
+
   if (args[0] === 'candidate-capacity') {
     if (args.length !== 2 || !path.isAbsolute(args[1])) {
       throw Error('absolute-candidate-capacity-path-required');

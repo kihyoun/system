@@ -4,6 +4,11 @@ import path from 'node:path';
 /** Thin command adapters. Every operation belongs to its shared feature module. */
 export async function applicationCommand(command: string, args: string[]): Promise<boolean> {
   switch (command) {
+    case 'cleanup': {
+      const { cleanupMain } = await import('../modules/cleanup/entry.js');
+      await cleanupMain(args);
+      return true;
+    }
     case 'project-ci': {
       const { main } = await import('../modules/project-ci/entry.js');
       const abort = new AbortController();

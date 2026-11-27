@@ -84,7 +84,7 @@ test('platform job retains preparation, independent cleanup and artifact reserve
   assert.equal((ci.match(/timeout: 405m/g)||[]).length,1,'other CI jobs keep their own deadlines');
   assert(script>=candidate.deadline+30*60000,'preparation/publication must fit outside the shared lifecycle');
   assert(total>=script+cleanup+3*60000,'independent cleanup and artifact collection need job time');
-  assert.match(job,/before_script: \*runtime-tools/);
-  assert.match(job,/after_script:\n\s+- export PATH="\$CI_PROJECT_DIR\/\.ci-cli\/node_modules\/\.bin:\$PATH"\n\s+- system-bootstrapper ci platform "\$CI_PROJECT_DIR" cleanup/);
+  assert.match(job,/before_script: \*managed-runtime/);
+  assert.match(job,/after_script:\n\s+- export PATH="\$CI_PROJECT_DIR\/\.ci-cli\/node_modules\/\.bin:\$PATH"\n\s+- system-bootstrapper ci finish-job "\$CI_PROJECT_DIR" platform/);
   assert.match(job,/allow_failure: false/);
 });
