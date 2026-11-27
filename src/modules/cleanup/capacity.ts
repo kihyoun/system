@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
 import { availableMemory, availableFilesystem } from '../ci/candidateCapacity';
+import { cleanupAuthority } from './authority';
 import { buildDocker, wholeNumber } from './buildCache';
 import type { CleanupContext } from './types';
 
@@ -36,6 +37,7 @@ export interface CapacityReport {
   ready: boolean;
   profile: CapacityProfile;
   memory: CapacityVerdict;
+  daemonMemory: CapacityVerdict;
   workspace: CapacityVerdict;
   dockerVolumes: CapacityVerdict;
   dockerSnapshots: CapacityVerdict;
@@ -45,23 +47,49 @@ export function isCapacityProfile(value: string): value is CapacityProfile {
   return Object.hasOwn(profiles, value);
 }
 
-export async function measureDockerStorage(
-  context: CleanupContext,
-  process: LifecycleProcess = new ManagedChildProcess(),
-): Promise<DockerStorage> {
+/** Sent as source to the pinned Node probe so measurements run on the selected daemon. */
+function daemonCapacityProbe() {
+  const fs: typeof import('node:fs') = require('node:fs');
+  const free = (directory: string) => {
+    const stat = fs.statfsSync(directory, { bigint: true });
+    return String(stat.bavail * stat.bsize);
+  };
+  process.stdout.write(
+    JSON.stringify({
+      volume: free('/ci-storage'),
+      snapshot: free('/'),
+      memory: fs.readFileSync('/proc/meminfo', 'utf8'),
+    }),
+  );
+}
+
+async function measureDaemon(context: CleanupContext, process: LifecycleProcess) {
   const docker = buildDocker(process, {
     cwd: context.root,
     env: context.env,
     signal: context.signal,
   });
-
   try {
-    // The daemon creates the empty local volume and mounts it read-only. The second
-    // path measures the filesystem hosting container snapshots on the same daemon.
+    const authority = cleanupAuthority(context.env);
+    const volume = 'system-ci-capacity-' + authority.slice(0, 24) + '-' + context.projectId;
+    const label = 'org.system-bootstrapper.capacity-owner';
+    const owner = authority + '/' + context.projectId;
+    // One empty project-owned volume measures the daemon's volume filesystem across jobs.
+    // Docker's idempotent create does not establish ownership if the name already exists.
+    await docker(['volume', 'create', '--driver', 'local', '--label', label + '=' + owner, volume]);
+    const format =
+      '{{.Name}}|{{.Driver}}|{{.Scope}}|{{len .Options}}|{{index .Labels "' + label + '"}}';
+    const identity = (await docker(['volume', 'inspect', '--format', format, volume])).trim();
+
+    if (identity !== [volume, 'local', 'local', '0', owner].join('|')) {
+      throw Error('cleanup-capacity-volume-unverified');
+    }
+
     const output = await docker(
       [
         'run',
         '--rm',
+        '--interactive',
         '--network',
         'none',
         '--read-only',
@@ -76,36 +104,46 @@ export async function measureDockerStorage(
         '--security-opt',
         'no-new-privileges',
         '--mount',
-        `type=volume,target=${volumeTarget},readonly,volume-nocopy`,
+        'type=volume,source=' + volume + ',target=' + volumeTarget + ',readonly,volume-nocopy',
         '--entrypoint',
-        '/bin/busybox',
+        'node',
         probeImage,
-        'stat',
-        '-f',
-        '-c',
-        '%a %S',
-        volumeTarget,
-        '/',
+        '-',
       ],
-      { timeout: 120000 },
+      { timeout: 120000, input: '(' + daemonCapacityProbe.toString() + ')()' },
     );
-    const lines = output.trim().split('\n');
-
-    if (lines.length !== 2) {
-      return {};
-    }
-
-    const [volumeAvailableBytes, snapshotAvailableBytes] = lines.map((line) => {
-      const match = /^(\d+) (\d+)$/.exec(line.trim());
-      return match
-        ? observe(() => availableFilesystem({ bavail: BigInt(match[1]), bsize: BigInt(match[2]) }))
+    const result = JSON.parse(output);
+    const bytes = (input: unknown) =>
+      typeof input === 'string' && /^\d+$/.test(input) && Number.isSafeInteger(Number(input))
+        ? Number(input)
         : undefined;
-    });
-    return { volumeAvailableBytes, snapshotAvailableBytes };
+    return {
+      volumeAvailableBytes: bytes(result.volume),
+      snapshotAvailableBytes: bytes(result.snapshot),
+      memoryAvailableBytes:
+        typeof result.memory === 'string'
+          ? observe(() => availableMemory(result.memory))
+          : undefined,
+    };
   } catch {
     context.signal?.throwIfAborted();
     return {};
   }
+}
+
+export async function measureDockerStorage(
+  context: CleanupContext,
+  process: LifecycleProcess = new ManagedChildProcess(),
+): Promise<DockerStorage> {
+  const result = await measureDaemon(context, process);
+  return {
+    ...(result.volumeAvailableBytes === undefined
+      ? {}
+      : { volumeAvailableBytes: result.volumeAvailableBytes }),
+    ...(result.snapshotAvailableBytes === undefined
+      ? {}
+      : { snapshotAvailableBytes: result.snapshotAvailableBytes }),
+  };
 }
 
 function verdict(requiredBytes: number, availableBytes?: number): CapacityVerdict {
@@ -149,16 +187,18 @@ export async function checkCapacity(
   );
   const dockerRequired =
     wholeNumber(context.env.SYSTEM_CI_MIN_DOCKER_GIB, defaults.docker, 1024) * gib;
-  const storage = await measureDockerStorage(context, process);
+  const storage = await measureDaemon(context, process ?? new ManagedChildProcess());
+  const daemonMemory = verdict(memory.requiredBytes, storage.memoryAvailableBytes);
   const dockerVolumes = verdict(dockerRequired, storage.volumeAvailableBytes);
   const dockerSnapshots = verdict(dockerRequired, storage.snapshotAvailableBytes);
 
   return {
-    ready: [memory, workspace, dockerVolumes, dockerSnapshots].every(
+    ready: [memory, daemonMemory, workspace, dockerVolumes, dockerSnapshots].every(
       (item) => item.status === 'ready',
     ),
     profile,
     memory,
+    daemonMemory,
     workspace,
     dockerVolumes,
     dockerSnapshots,
