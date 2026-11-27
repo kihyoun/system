@@ -24,6 +24,22 @@ An OS process group covers local descendants that remain in that group. A Docker
 | Bounded utility commands and diagnostics | Bound output and individual probes, downloads and metadata tools. A synchronous command occupies the Node event loop. Use it only when its caller and operation can tolerate that wait. | Diagnostic failure must preserve the triggering failure. Read-only probes can have different retry rules from mutation commands. Offline recovery requires prepared tools. |
 | Test harness, GitLab job, script and after-script | The runner or disposable harness imposes an independent wall-clock ceiling. The committed CI configuration sets distinct execution and cleanup budgets per job. A runner crash can skip both signal handling and after-script. | Run cleanup with independent cancellation and ownership evidence. Reconcile abandoned resources from receipts on the next run. A job timeout establishes a job outcome, not a remote resource outcome. Preserve diagnostic artifacts and release gates. |
 
+## Storage and upgrade settlement
+
+Harvest and restore use local filesystem paths in an owned storage helper. Local rsync can spend time scanning directories or waiting for a filesystem flush without writing to stdout. The copy and its Docker attachment have no elapsed deadline. An operator can inspect the exact labelled helper while it runs. A disconnected client cannot establish its exit status. Completion requires a matching immutable container ID, terminal Docker state, released ownership, removal of the exact helper and, for coordinated backup, the native completion stamp. See the [recovery contract](../RECOVERY_CONTRACT.md) for inspection after interruption.
+
+Cold Controller checkpoints record the helper name before creation and the full ID before start. Each Docker control observation has a 30-second limit. The copy remains active while the exact helper runs. A clean exit, verified mounts and matching source and destination inventories establish completion. GitLab database readiness uses a separate monotonic window across its nested probes. The upgrade guardian owns local checkpoint I/O and its process group independently of that window.
+
+Linux managed children give their group five seconds after a termination request before escalation. Group and pipe confirmation have separate bounded waits. If the kernel cannot confirm identity or termination, the result carries an uncertain outcome. The caller's durable recovery policy decides whether its lease can be released. Windows resource sampling uses its platform-specific tree termination adapter.
+
 ## Verifying the boundary
 
-Run the locked package build and the native process, lifecycle, Seed copy, storage lease and GitLab upgrade regression suites. Use a temporary process group with a deliberately slow child, a child ignoring termination, concurrent subscribers, an explicitly cancelled operation and a disconnected observer. Verify live descendant disappearance before freeing ownership. Inject a secondary cleanup failure and assert that the original failure remains available. Domain tests must separately witness the exact helper, checksum, restart state and receipt. Real Docker and GitLab transitions use the isolated candidate acceptance described in the [test guide](../../tests/README.md).
+From the repository root, build the locked backend and run the focused fixtures. The fixtures create synthetic files and child process groups.
+
+```sh
+npm ci
+npm run build
+node --test --test-concurrency=2 tests/operations/managed-child.test.cjs tests/operations/process-input.test.cjs tests/bootstrapper/lifecycle.js tests/gitlab/upgrade-child.js tests/gitlab/upgrade-recovery.js
+```
+
+The storage and upgrade fixtures also run under the isolated component harness. Use a temporary process group with a deliberately slow child, a child ignoring termination, concurrent subscribers, an explicitly cancelled operation and a disconnected observer. Verify live descendant disappearance before freeing ownership. Inject a secondary cleanup failure and assert that the original failure remains available. Domain tests must separately witness the exact helper, checksum, restart state and receipt. Real Docker and GitLab transitions use the isolated candidate acceptance described in the [test guide](../../tests/README.md).
