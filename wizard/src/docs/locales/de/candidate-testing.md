@@ -213,13 +213,16 @@ SYSTEM_DISPOSABLE_CANDIDATE=I_ACCEPT_PRIVILEGED_DISPOSABLE_EXECUTION \
 ```
 
 Dieser Modus erstellt und entfernt seinen eigenen im Journal erfassten
-Daemon und sein internes Netzwerk. Er prüft die festgelegten Referenzen
-in diesem Daemon, bevor die Testumgebung läuft, und lädt ausschließlich den
-Controller und die beiden Fixture-Images. Die Testumgebung erhält nur den
-privaten Socket. Bei älteren Docker-Archiven, die die festgelegten
-OCI-Deskriptoren nicht erhalten können, schlägt die Übergabe fehl. Ergebnisse
-erscheinen in denselben JSON- und JUnit-Nachweisen wie die übrigen
-Kandidatentests.
+Daemon und sein internes Netzwerk. Er lädt ausschließlich den Controller
+und die beiden Fixture-Images. Bei der Vorbereitung werden die
+Fixture-Archive direkt anhand ihrer Digests exportiert. Der private
+Daemon prüft die geladenen Deskriptoren und Image-IDs, bindet jedes
+Repository an seinen verifizierten Digest und prüft die exakten
+festgelegten Referenzen, bevor die Testumgebung läuft. Die Testumgebung
+erhält nur den privaten Socket. Bei älteren Docker-Archiven, die die
+festgelegten OCI-Deskriptoren nicht erhalten können, schlägt die Übergabe
+fehl. Ergebnisse erscheinen in denselben JSON- und JUnit-Nachweisen wie
+die übrigen Kandidatentests.
 
 ## Nachweise und Bereinigung
 
