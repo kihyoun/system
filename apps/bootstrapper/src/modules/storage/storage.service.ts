@@ -14,7 +14,7 @@ import * as helper from './helper';
 import * as coordinated from './coordinatedBackup';
 import { harvest, restore, nativeCopyRuntime } from './copy';
 import { eligiblePairedSeeds, pairedSeedForRestore, readBackupPair } from './backupPair';
-import { readBackupStatus, type BackupStatus } from './backupRecord';
+import { backupInterrupted, readBackupStatus, type BackupStatus } from './backupRecord';
 import { applySeedRetention, seedRetention } from './retention';
 export const storageProcessRunner = Symbol('STORAGE_PROCESS_RUNNER');
 export const storagePreviewNormalizer = Symbol('STORAGE_PREVIEW_NORMALIZER');
@@ -61,12 +61,21 @@ export function storageSpec(input: unknown): StorageSpec {
   return record as StorageSpec;
 }
 
-function recordRetention(state: string, id: string, phase: BackupStatus['retentionPhase']): void {
-  coordinated.writeStatus(coordinated.directory(state, id), {
+function recordRetention(
+  state: string,
+  id: string,
+  phase: BackupStatus['retentionPhase'],
+  uncertain = false,
+): void {
+  const status: BackupStatus = {
     ...readBackupStatus(state, id),
     retentionPhase: phase,
     ...(phase === 'incomplete' ? { retentionError: 'seed-retention-incomplete' } : {}),
-  });
+  };
+  coordinated.writeStatus(
+    coordinated.directory(state, id),
+    uncertain ? backupInterrupted(status, 'seed-retention-incomplete') : status,
+  );
 }
 
 @Injectable()
@@ -215,7 +224,7 @@ export class StorageService {
         runHelper({ ...spec, retentionOnly: true });
         recordRetention(state, id, 'finished');
       } catch (error) {
-        recordRetention(state, id, 'incomplete');
+        recordRetention(state, id, 'incomplete', uncertainFailure(error));
 
         if (error instanceof helper.StorageHelperFailure) {
           console.error(

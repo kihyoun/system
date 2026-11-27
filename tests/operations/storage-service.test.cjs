@@ -300,7 +300,7 @@ test('storage refuses generic, uncertain or unbound process errors without accep
 test('paired retirement dispatches a separate owned helper only after primary settlement', async t => {
   const helper = require('../../apps/bootstrapper/dist/modules/storage/helper');
   const { directory, readBackupStatus, writeStatus } = require('../../apps/bootstrapper/dist/modules/storage/backupRecord');
-  for (const scenario of ['primary-uncertain', 'retirement-uncertain', 'success', 'all']) {
+  for (const scenario of ['primary-uncertain', 'retirement-uncertain', 'retirement-refused', 'success', 'all']) {
     await t.test(scenario, t => {
       const state = fixture(t);
       const id = 'b'.repeat(32);
@@ -351,7 +351,10 @@ test('paired retirement dispatches a separate owned helper only after primary se
         assert.equal(current.retentionPhase, 'pending');
         assert.notEqual(options.name, starts[0].name);
         if (scenario === 'retirement-uncertain') {
-          throw Error('fixture-retirement-unsettled');
+          throw Object.assign(Error('fixture-retirement-unsettled'), { uncertain: true });
+        }
+        if (scenario === 'retirement-refused') {
+          throw Error('fixture-retirement-refused');
         }
         options.assertSettled();
         options.completed();
@@ -373,10 +376,11 @@ test('paired retirement dispatches a separate owned helper only after primary se
         launch();
         assert.equal(starts.length, scenario === 'all' ? 1 : 2);
         const status = readBackupStatus(state, id);
-        assert.equal(status.state, 'ready');
+        assert.equal(status.state, scenario === 'retirement-uncertain' ? 'interrupted' : 'ready');
+        assert.equal(status.configuration.status, 'ready');
         assert.equal(status.retentionPhase,
           scenario === 'all' ? undefined : scenario === 'success' ? 'finished' : 'incomplete');
-        if (scenario === 'retirement-uncertain') {
+        if (scenario.startsWith('retirement-')) {
           assert.equal(status.retentionError, 'seed-retention-incomplete');
         }
       }
