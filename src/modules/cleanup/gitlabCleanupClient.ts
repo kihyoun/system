@@ -242,6 +242,19 @@ export class GitlabCleanupClient {
     return url;
   }
 
+  reconciliation(): ReadbackClient {
+    // The caller may cancel after a DELETE reached GitLab. Readback has a
+    // separate deadline under the original project selector and credential.
+    return new GitlabCleanupClient(
+      { ...this.context, signal: AbortSignal.timeout(10000) },
+      this.namespace,
+      this.api,
+      this.token,
+      this.writable,
+      this.request,
+    );
+  }
+
   async currentJob(): Promise<Row> {
     requireValue(!this.writable, 'cleanup-ci-job-token-required');
     const { bytes } = await this.read(await this.send(new URL(this.api + '/job'), 'GET'));
@@ -264,6 +277,7 @@ export class GitlabCleanupClient {
     try {
       return await this.request(url, {
         method,
+        ...(method === 'GET' ? { cache: 'no-store' } : {}),
         redirect: 'manual',
         signal: this.context.signal ? AbortSignal.any([this.context.signal, signal]) : signal,
         headers: {
@@ -293,3 +307,8 @@ export class GitlabCleanupClient {
     return { bytes: await boundedResponse(response), headers: response.headers };
   }
 }
+
+export type ReadbackClient = Pick<
+  GitlabCleanupClient,
+  'get' | 'namespace' | 'pages' | 'project' | 'writable'
+>;

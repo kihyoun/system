@@ -2,7 +2,12 @@ import { Injectable } from '@nestjs/common';
 import { parseProof } from '../release/evidence';
 import { publicationHash, requirePublication as requireValue } from '../release/githubTransport';
 import { imageId, positive, readSourceIdentity, record, revision } from '../release/sourceIdentity';
-import { GitlabCleanupClient, GitlabCleanupReadError, gitlabId } from './gitlabCleanupClient';
+import {
+  GitlabCleanupClient,
+  GitlabCleanupReadError,
+  gitlabId,
+  type ReadbackClient,
+} from './gitlabCleanupClient';
 import { ReleaseRetentionAuthority, type ReleaseRetention } from './releaseRetention';
 import type { CleanupContext, CleanupResource } from './types';
 
@@ -102,6 +107,7 @@ interface ResourceAction {
   resource: CleanupResource;
   route: string;
   status: number;
+  repository?: Repository;
 }
 
 @Injectable()
@@ -306,7 +312,68 @@ export class GitlabCleanupBackend {
     }
 
     context.signal?.throwIfAborted();
-    await client.remove(action.route, action.status);
+    try {
+      await client.remove(action.route, action.status);
+    } catch {
+      // A lost or erroneous response may follow an applied deletion. The exact
+      // same readback below decides the outcome, and we never resend DELETE here.
+    }
+
+    await this.verifyRemoved(action, client.reconciliation(), context, job);
+  }
+
+  private async verifyRemoved(
+    action: ResourceAction,
+    client: ReadbackClient,
+    context: CleanupContext,
+    originalJob: Row,
+  ): Promise<void> {
+    try {
+      if (action.repository) {
+        try {
+          await client.get(action.route);
+          throw Error('cleanup-gitlab-registry-tag-still-present');
+        } catch (error) {
+          if (!(error instanceof GitlabCleanupReadError) || error.status !== 404) {
+            throw error;
+          }
+        }
+
+        // A missing, moved or no-longer-visible repository can also produce a 404.
+        const project = await client.project();
+        const repositories = await this.readRepositories(client, project, context);
+        const expected = action.repository;
+        requireValue(
+          repositories.some(
+            (row) =>
+              row.id === expected.id &&
+              row.name === expected.name &&
+              row.path === expected.path &&
+              row.location === expected.location,
+          ),
+          'cleanup-gitlab-registry-owner-unverified',
+        );
+        return;
+      }
+
+      const current = await this.readJob(client, context, String(originalJob.id));
+      const before = exactJob(originalJob, context);
+      const after = exactJob(current, context);
+      requireValue(
+        current.name === originalJob.name &&
+          state(current.status) === 'terminal' &&
+          current.erased_at === originalJob.erased_at &&
+          after.id === before.id &&
+          after.sha === before.sha &&
+          after.ref === before.ref &&
+          Object.keys(record(current.artifacts_file ?? {})).length === 0 &&
+          Array.isArray(current.artifacts) &&
+          current.artifacts.every((artifact) => record(artifact).file_type === 'trace'),
+        'cleanup-gitlab-artifacts-still-present-or-owner-unverified',
+      );
+    } catch {
+      throw Error('cleanup-gitlab-delete-outcome-unverified');
+    }
   }
 
   private connect(context: CleanupContext): GitlabCleanupClient {
@@ -316,7 +383,7 @@ export class GitlabCleanupBackend {
   }
 
   private async readJob(
-    client: GitlabCleanupClient,
+    client: Pick<ReadbackClient, 'get' | 'pages' | 'writable'>,
     context: CleanupContext,
     id: string,
   ): Promise<Row> {
@@ -635,15 +702,15 @@ export class GitlabCleanupBackend {
   }
 
   private repositories(snapshot: Snapshot, context: CleanupContext): Promise<Repository[]> {
-    snapshot.repositories ??= this.readRepositories(snapshot, context);
+    snapshot.repositories ??= this.readRepositories(snapshot.client, snapshot.project, context);
     return snapshot.repositories;
   }
 
   private async readRepositories(
-    snapshot: Snapshot,
+    client: Pick<ReadbackClient, 'namespace' | 'pages'>,
+    project: Row,
     context: CleanupContext,
   ): Promise<Repository[]> {
-    const { client, project } = snapshot;
     const prefix = project.container_registry_image_prefix;
     requireValue(
       typeof prefix === 'string' && prefix.endsWith('/' + client.namespace),
@@ -757,6 +824,7 @@ export class GitlabCleanupBackend {
       },
       route,
       status: 200,
+      repository,
     };
   }
 

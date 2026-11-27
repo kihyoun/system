@@ -92,7 +92,13 @@ function backend(t, settings = {}) {
     }
     if (init.method === 'DELETE') {
       status.removals.push(target.pathname);
-      return new Response(null, { status: target.pathname.endsWith('/artifacts') ? 204 : 200 });
+      const artifact = /^\/jobs\/(\d+)\/artifacts$/.exec(target.pathname.slice(prefix.length));
+      if (artifact) {
+        const found = jobRows.find((row) => row.id === Number(artifact[1]));
+        found.artifacts = found.artifacts.filter((row) => row.file_type === 'trace');
+        delete found.artifacts_file;
+      }
+      return new Response(null, { status: artifact ? 204 : 200 });
     }
     if (target.pathname === prefix) return json(project);
     if (target.pathname === prefix + '/jobs') return json(jobRows);
@@ -197,11 +203,14 @@ test('preserves an owning candidate receipt until its exact internal tag is reti
   });
   let present = true;
   let image = digest('a');
+  let deleteOutcome = 'acknowledged';
+  let repositoryVisible = true;
+  let deleteRequests = 0;
   const f = backend(t, { jobs, request: (target, { method }) => {
     if (target.pathname === prefix + '/registry/repositories') {
       return json([
         { id: 1, project_id: 17, name: '', path: 'demo/system', location: base },
-        { id: 2, project_id: 17, name: 'successor', path: imagePath, location: imageLocation },
+        ...(repositoryVisible ? [{ id: 2, project_id: 17, name: 'successor', path: imagePath, location: imageLocation }] : []),
       ]);
     }
     if (target.pathname === prefix + '/registry/repositories/2/tags') {
@@ -214,7 +223,17 @@ test('preserves an owning candidate receipt until its exact internal tag is reti
       }) : absent();
     }
     if (target.pathname === targetTag && method === 'DELETE') {
+      deleteRequests++;
+      if (deleteOutcome === 'still-visible') {
+        return new Response(null, { status: 200 });
+      }
       present = false;
+      if (deleteOutcome === 'repository-disappeared') {
+        repositoryVisible = false;
+      }
+      if (deleteOutcome === 'lost') {
+        throw Error('response lost');
+      }
     }
     if (target.pathname === targetTag.replace(tag, 'pipeline-111-job-888')) {
       return json({
@@ -247,7 +266,17 @@ test('preserves an owning candidate receipt until its exact internal tag is reti
   image = digest('d');
   await assert.rejects(f.backend.remove(tagResource, f.selected), /changed-or-retained/);
   image = digest('a');
+  deleteOutcome = 'still-visible';
+  await assert.rejects(f.backend.remove(tagResource, f.selected), /delete-outcome-unverified/);
+  assert.equal(deleteRequests, 1);
+  deleteOutcome = 'repository-disappeared';
+  await assert.rejects(f.backend.remove(tagResource, f.selected), /delete-outcome-unverified/);
+  assert.equal(deleteRequests, 2);
+  repositoryVisible = true;
+  present = true;
+  deleteOutcome = 'lost';
   await f.backend.remove(tagResource, f.selected);
+  assert.equal(deleteRequests, 3);
   const updated = (await f.backend.inventory(f.selected, ['artifacts']))[0];
   assert.equal(updated.protectedReason, undefined);
   await f.backend.remove(updated, f.selected);
@@ -406,4 +435,59 @@ test('accepts the mutation credential in protected maintenance and checks the re
   maintenance.name = 'cleanup:retention';
   await f.backend.remove(artifact, f.selected);
   assert.deepEqual(f.removals, [prefix + '/jobs/19/artifacts']);
+});
+
+test('confirms removal of an exact archive after lost responses and rejects an acknowledged deletion with reports remaining', async (t) => {
+  const original = job(19);
+  let attempts = 0;
+  const abort = new AbortController();
+  const archivedTrace = { file_type: 'trace', filename: 'job.log', size: 128 };
+  const f = backend(t, {
+    jobs: [original],
+    request: (target, init) => {
+      if (target.pathname === prefix + '/jobs/19/artifacts' && init.method === 'DELETE') {
+        attempts++;
+        if (attempts === 1) {
+          original.artifacts = [archivedTrace, { file_type: 'junit', filename: 'reports.xml.gz', size: 28 }];
+          delete original.artifacts_file;
+          return new Response(null, { status: 204 });
+        }
+        original.artifacts = [archivedTrace];
+        delete original.artifacts_file;
+        abort.abort();
+        throw Error('connection interrupted after deletion');
+      }
+      if (target.pathname === prefix + '/jobs/19' && attempts === 2) {
+        assert.equal(init.signal.aborted, false, 'verify against the API after in-flight cancellation');
+      }
+    },
+  });
+  const [artifact] = await f.backend.inventory(f.selected, ['artifacts']);
+  await assert.rejects(f.backend.remove(artifact, f.selected), /delete-outcome-unverified/);
+  assert.equal(attempts, 1);
+  const archiveAgain = job(19);
+  Object.assign(original, archiveAgain);
+  const [fresh] = await f.backend.inventory(f.selected, ['artifacts']);
+  await f.backend.remove(fresh, { ...f.selected, signal: abort.signal });
+  assert.equal(attempts, 2);
+});
+
+test('reports unavailable remote scopes in an ordinary protected release job without using the maintenance token', async (t) => {
+  const f = backend(t, {
+    env: {
+      GITLAB_CI: 'true', CI_API_V4_URL: gitlab + '/api/v4', CI_PROJECT_PATH: 'demo/system',
+      CI_PROJECT_ID: '17', CI_PIPELINE_SOURCE: 'push', CI_DEFAULT_BRANCH: 'main',
+      CI_COMMIT_BRANCH: 'main', CI_COMMIT_REF_PROTECTED: 'true',
+      CI_JOB_NAME: 'deploy:github-release', CI_ENVIRONMENT_NAME: 'operational-retention',
+      CI_JOB_TOKEN: 'job-only-key', SYSTEM_CLEANUP_GITLAB_TOKEN_FILE: '/missing-token-file',
+    },
+    request: (target, init) => {
+      assert.deepEqual(init.headers, { 'JOB-TOKEN': 'job-only-key', Accept: 'application/json' });
+      assert.equal(init.method, 'GET');
+      return new Response(null, { status: 403 });
+    },
+  });
+  assert.deepEqual(await f.backend.inventory(f.selected), []);
+  assert.ok(f.backend.scopeStatus(f.selected).every((row) => row.state === 'unknown'));
+  assert.equal(f.requests.length, 1);
 });

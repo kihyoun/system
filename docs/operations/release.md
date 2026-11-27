@@ -117,7 +117,11 @@ candidate's archive stays until its internal aliases are gone so a partial
 cleanup can resume with the same evidence. Reevaluate the archive scope on a
 subsequent sweep after retiring registry tags. GitLab reports deleted tags
 separately from storage reclamation. Registry blob reclamation follows the
-instance's own garbage-collection configuration.
+instance's own garbage-collection configuration. Cleanup confirms the job
+identity and the absence of non-log artifacts, or confirms that the exact
+registry tag is absent in the same repository. A missing or inconclusive
+confirmation leaves the deletion outcome unknown. If the DELETE response is
+lost, cleanup uses the same readback and issues no second DELETE.
 
 ### Protected maintenance setup
 
