@@ -25,8 +25,8 @@ export function firewallOperator(
       const next = Number(stat.slice(end + 2).split(' ')[1]);
 
       if (!Number.isSafeInteger(next) || next === pid) {
-break;
-}
+        break;
+      }
 
       pid = next;
     } catch {

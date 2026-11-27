@@ -95,6 +95,15 @@ und das Ablaufen nach erneuter Prüfung ab. Die Prüfpunkt-Fixtures erwerben die
 in Produktion verwendete Dateisystemsperre auf temporären Live-Wurzeln.
 Die Host-Migrationsfixtures liefern kontrollierte Mount- und Docker-Beobachtungen.
 
+Der SSH-Abnahmetest für externe Sicherungen benötigt ein entbehrliches Linux-System mit Root-Rechten, OpenSSH-Client und -Server, rsync, util-linux und der geprüften CLI unter `/usr/local/bin/system-bootstrapper`. Verwenden Sie ein eigenes Netzwerk mit ausschließlich Loopback, ein leeres SSH-Heimatverzeichnis für root, ein isoliertes `/etc` und keinen Docker-Socket. Setzen Sie `SYSTEM_TEST_BACKUP_MOUNT` auf einen leeren, nur für diesen Test bestimmten Mount, dessen Dateisystem-UUID das native `findmnt` anzeigt. Ein separat eingebundenes leeres Verzeichnis auf einem identifizierbaren ext4- oder XFS-Dateisystem genügt. Ein Container-Overlay ohne gemeldete Dateisystem-UUID kann die Mount-Prüfung des Empfängers nicht belegen. Führen Sie den Test nach dem Bau der CLI aus dem Checkout aus.
+
+```sh
+SYSTEM_TEST_ISOLATED=1 SYSTEM_TEST_BACKUP_MOUNT=/backup-medium \
+  node --test tests/bootstrapper/backup-receiver-ssh.js
+```
+
+Der Test erzeugt temporäre SSH-Schlüssel, startet einen eigenen Server auf Loopback und hängt das Testziel aus, um die Verweigerung bei fehlendem Medium zu prüfen. Er verwendet den installierten erzwungenen Befehl und echte rsync-Gegenstellen. Verwenden Sie dafür ausschließlich ein entbehrliches Ziel ohne echte Sicherungen.
+
 `guided-upgrade.test.cjs` prüft das kompilierte Hostmodul, genehmigte direkte Übergänge, die geschützte Sicherung vor der Migration, getrennte Rollback-Grenzen, die Wiederholung der abschließenden Sicherung und den Abgleich temporärer Zugangsdaten. Kontrollierte Testadapter stellen Release-, GitLab- und Sicherungszugriffe bereit.
 
 Das Manifest ist maßgeblich für exakte Prüfnamen, Voraussetzungen und Budgets.

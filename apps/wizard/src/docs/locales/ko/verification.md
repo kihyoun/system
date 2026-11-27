@@ -89,6 +89,15 @@ Bootstrapper 검사에서 실행됩니다. 검토된 선택자 변경, 호스트
 잠금을 획득합니다. 호스트 이전 픽스처는 제어된 마운트 및 Docker 관측값을
 제공합니다.
 
+외부 백업 SSH 인수 테스트에는 root 권한을 쓸 수 있는 일회용 Linux 환경, OpenSSH 클라이언트와 서버, rsync, util-linux 및 `/usr/local/bin/system-bootstrapper`에 설치한 검토된 CLI가 필요합니다. 루프백만 있는 사설 네트워크, 빈 root SSH 홈과 격리된 `/etc`를 사용하고 Docker 소켓을 연결하지 마세요. `SYSTEM_TEST_BACKUP_MOUNT`에는 기본 `findmnt`에서 파일시스템 UUID를 확인할 수 있는 비어 있는 일회용 마운트 경로를 지정하세요. UUID를 확인할 수 있는 ext4 또는 XFS 파일시스템의 빈 디렉터리를 별도로 바인드 마운트해도 됩니다. 파일시스템 UUID가 표시되지 않는 컨테이너 오버레이는 수신기의 마운트 검사를 검증할 수 없습니다. CLI를 빌드한 후 체크아웃에서 실행하세요.
+
+```sh
+SYSTEM_TEST_ISOLATED=1 SYSTEM_TEST_BACKUP_MOUNT=/backup-medium \
+  node --test tests/bootstrapper/backup-receiver-ssh.js
+```
+
+테스트는 임시 SSH 키를 만들고 자체 루프백 서버를 시작한 다음 일회용 대상을 마운트 해제하여 저장소가 없을 때 전송을 거부하는지 검사합니다. 설치된 강제 명령과 실제 rsync 송수신 프로세스를 사용합니다. 운영 중인 수신기나 실제 백업 데이터가 담긴 매체에서는 실행하지 마세요.
+
 `guided-upgrade.test.cjs`는 컴파일된 호스트 모듈, 승인된 직접 전환, 마이그레이션 전 보호 백업, 개별 롤백 범위, 업그레이드 후 백업 재시도 및 임시 자격 증명 상태 조정을 검사합니다. 릴리스, GitLab 및 백업 접근에는 제어된 테스트 어댑터를 사용합니다.
 
 정확한 검사 이름, 사전 요구사항 및 예산은 매니페스트가 기준입니다. 테스트는 임시 파일,

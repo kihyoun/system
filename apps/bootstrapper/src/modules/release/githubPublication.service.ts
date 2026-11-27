@@ -187,6 +187,7 @@ export class GithubPublicationService {
           'config/releases/upgrade-paths.json',
           'src/modules/release/publicUpgradeAssets.ts',
           'src/modules/release/publicUpgradeEvidence.ts',
+          'src/modules/release/storageMigrationEvidence.ts',
         ].map(sourcePath),
       ],
       { cwd: root },
