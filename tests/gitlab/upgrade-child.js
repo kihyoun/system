@@ -60,13 +60,91 @@ test('guardian publishes a completed command only after orphaned live descendant
     const child=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>{});setTimeout(()=>process.exit(),15000);require('fs').writeFileSync(process.argv[1],String(process.pid))",ready],{stdio:'ignore'});
     child.unref();setInterval(()=>{if(fs.existsSync(ready))process.exit(0);},10);
   };
-  f.engine.ownedRun(process.execPath,['-e','('+program.toString()+')(process.argv[1])',ready],{timeout:3000});
+  assert.throws(()=>f.engine.ownedRun(process.execPath,['-e','('+program.toString()+')(process.argv[1])',ready],{timeout:3000}),error=>
+    error.failureKind==='native-error'&&error.exitCode===1);
   const record=JSON.parse(fs.readFileSync(path.join(f.lease,'child.json'),'utf8'));
   assert.equal(record.phase,'completed');
-  assert.equal(record.exitCode,0);
+  assert.equal(record.exitCode,1);
   assert.equal(activeGroup(record.group),false);
   const child=stat(Number(fs.readFileSync(ready,'utf8')));
   assert(!child||child.state==='Z');
+});
+test('a native watchdog never reports success after cancellation or input transport failure', {timeout:10000}, async t=>{
+  const {once}=require('node:events');
+  const {workerFailureFacts}=require('../../dist/modules/gitlab-upgrade/commandFailurePolicy');
+  for(const mode of ['signal','input','cleanup']){
+    const f=fixture(t),ready=path.join(f.state,'command-ready'),stopping=path.join(f.state,'stop-requested'),release=path.join(f.state,'release-command');
+    const watch=(modulePath,lease,mode,stopping)=>{
+      const fs=require('node:fs'),cp=require('node:child_process'),start=cp.spawn,kill=process.kill;
+      process.kill=(pid,signal)=>{
+        if(pid<0&&signal==='SIGTERM'){
+          if(mode==='cleanup')throw Object.assign(Error('injected signal failure'),{code:'EPERM'});
+          fs.writeFileSync(stopping,'');
+          return true; // Native command intentionally exits zero under the raced stop.
+        }
+        return kill(pid,signal);
+      };
+      if(mode==='input'){
+        cp.spawn=(...args)=>{
+          const child=start(...args),end=child.stdin.end.bind(child.stdin);
+          child.stdin.end=(...payload)=>{
+            const result=end(...payload);
+            queueMicrotask(()=>child.stdin.emit('error',Object.assign(Error('injected input failure'),{code:'EPIPE'})));
+            return result;
+          };
+          return child;
+        };
+      }
+      require(modulePath).watchdog(lease).catch(error=>{console.error(error.message);process.exitCode=1;});
+    };
+    const command=(mode,ready,release)=>{
+      const fs=require('node:fs'),{spawn}=require('node:child_process');
+      if(mode==='cleanup'){
+        const child=spawn(process.execPath,['-e',"require('fs').writeFileSync(process.argv[1],'');setInterval(()=>{},1000)",ready],{stdio:'ignore'});
+        child.unref();
+        const wait=setInterval(()=>{if(fs.existsSync(ready)){clearInterval(wait);process.exit(23);}},10);
+      }else{
+        fs.writeFileSync(ready,'');
+        const wait=setInterval(()=>{if(fs.existsSync(release)){clearInterval(wait);console.log('raced command output');}},10);
+      }
+    };
+    const watcher=spawn(process.execPath,['-e','('+watch.toString()+')(...process.argv.slice(1))',require.resolve('../../dist/modules/gitlab-upgrade/childProcess'),f.lease,mode,stopping],{stdio:['pipe','pipe','pipe']});
+    const exit=once(watcher,'close'),file=path.join(f.lease,'child.json');
+    let stdout='',stderr='';
+    watcher.stdout.on('data',bytes=>{stdout+=bytes;});watcher.stderr.on('data',bytes=>{stderr+=bytes;});
+    watcher.stdin.end(JSON.stringify({binary:process.execPath,args:['-e','('+command.toString()+')(...process.argv.slice(1))',mode,ready,release],timeout:5000}));
+    const waitFor=async(filename)=>{
+      const until=performance.now()+3000;
+      while(!fs.existsSync(filename)){
+        assert.equal(watcher.exitCode,null,stderr);
+        assert(performance.now()<until,'native process did not reach its fault injection point');
+        await pause(10);
+      }
+    };
+    try{
+      await waitFor(ready);
+      if(mode==='signal')assert(watcher.kill('SIGTERM'));
+      if(mode!=='cleanup'){
+        await waitFor(stopping);
+        fs.writeFileSync(release,'');
+      }
+      assert.deepEqual(await exit,[mode==='cleanup'?23:1,null]);
+      const record=JSON.parse(fs.readFileSync(file,'utf8'));
+      assert.equal(record.phase,mode==='cleanup'?'running':'completed');
+      assert.equal(record.exitCode,mode==='cleanup'?undefined:1);
+      assert.equal(activeGroup(record.group),mode==='cleanup');
+      const failure=workerFailureFacts(stdout,stderr);
+      assert.equal(failure.kind,{signal:'signal',input:'native-error',cleanup:'nonzero-exit'}[mode]);
+      assert.equal(failure.signal,mode==='signal'?'SIGTERM':null);
+      assert(!stdout.includes('raced command output'));
+    }finally{
+      if(fs.existsSync(file)){
+        const {group}=JSON.parse(fs.readFileSync(file,'utf8'));
+        if(activeGroup(group))process.kill(-group,'SIGKILL');
+      }
+      if(watcher.exitCode===null&&watcher.signalCode===null)watcher.kill('SIGKILL');
+    }
+  }
 });
 test('only cold GitLab native I/O can explicitly run without a wall-clock deadline',t=>{
   const f=fixture(t),{parseJob}=require('../../dist/modules/gitlab-upgrade/childProcess');

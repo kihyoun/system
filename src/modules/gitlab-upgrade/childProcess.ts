@@ -5,9 +5,15 @@ import {
   type SpawnSyncReturns,
 } from 'node:child_process';
 import fs from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import path from 'node:path';
-import { uptime, stat, activeGroup, record } from './childJournal';
-import { nativeFailureFacts, failureMarker } from './commandFailurePolicy';
+import { OwnedProcessGroup } from '../../common/runtime/processGroup';
+import { uptime, stat, record } from './childJournal';
+import {
+  nativeFailureFacts,
+  failureMarker,
+  type UpgradeNativeFailureFacts,
+} from './commandFailurePolicy';
 export { uptime, stat, activeGroup } from './childJournal';
 export interface WorkerJob {
   binary: string;
@@ -168,7 +174,7 @@ export async function watchdog(directory: string): Promise<void> {
     throw Error('operation-child-identity-unavailable');
   }
 
-  let expired = false;
+  const owned = new OwnedProcessGroup(group, workerIdentity.start);
   const witness = {
     format: 'system-gitlab-upgrade-child-v1',
     operation: owner.operation,
@@ -182,106 +188,149 @@ export async function watchdog(directory: string): Promise<void> {
   };
   const filename = path.join(directory, 'child.json');
   record(filename, witness);
-  const kill = (signal: NodeJS.Signals) => {
-    if (!activeGroup(group)) {
-      return;
-    }
-
-    const leader = stat(group);
-
-    if (leader && leader.start !== witness.workerStart) {
-      throw Error('operation-group-identity-changed');
-    }
-
-    try {
-      process.kill(-group, signal);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
-        throw error;
-      }
-    }
-  };
-  let hardKillTimer: NodeJS.Timeout | undefined;
-  let drainTimer: NodeJS.Timeout | undefined;
-  let stopFailure: unknown;
-  let stopUnconfirmed: (error: Error) => void;
-  const settlement = new Promise<never>((_, reject) => {
-    stopUnconfirmed = reject;
-  });
-  const requestStop = () => {
-    drainTimer ??= setTimeout(() => {
-      stopUnconfirmed(Error('operation-group-still-running', { cause: stopFailure }));
-    }, 4000);
-    try {
-      kill('SIGTERM');
-      hardKillTimer ??= setTimeout(() => {
-        try {
-          kill('SIGKILL');
-        } catch (error) {
-          stopFailure = error;
-        }
-      }, 2000);
-    } catch (error) {
-      stopFailure = error;
-    }
-  };
-  const timeout =
-    job.timeout === null
-      ? undefined
-      : setTimeout(() => {
-          expired = true;
-          requestStop();
-        }, job.timeout);
-  process.on('SIGTERM', requestStop);
-  const detached = (error: NodeJS.ErrnoException) => {
+  const detachOutput = (error: NodeJS.ErrnoException) => {
     if (error.code !== 'EPIPE' && error.code !== 'ECONNRESET') {
       throw error;
     }
   };
-  process.stdout.on('error', detached);
-  process.stderr.on('error', detached);
-  child.stdout.pipe(process.stdout);
-  child.stderr.pipe(process.stderr);
-  const completion = new Promise<number | null>((resolve, reject) => {
-    child.on('error', reject);
-    child.on('exit', resolve);
+  process.stdout.on('error', detachOutput);
+  process.stderr.on('error', detachOutput);
+  const stdout: Buffer[] = [];
+  const stderr: Buffer[] = [];
+  child.stdout.on('data', (bytes: Buffer) => stdout.push(bytes));
+  child.stderr.on('data', (bytes: Buffer) => stderr.push(bytes));
+
+  let outcome: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+  let primary: UpgradeNativeFailureFacts | undefined;
+  let hardKillTimer: NodeJS.Timeout | undefined;
+  let drainTimer: NodeJS.Timeout | undefined;
+  let stopUnconfirmed: () => void;
+  const settlement = new Promise<false>((resolve) => {
+    stopUnconfirmed = () => resolve(false);
   });
-  child.stdin.on('error', () => requestStop());
+  const exited = new Promise<true>((resolve) => {
+    child.once('exit', (code, signal) => {
+      outcome = { code, signal };
+      resolve(true);
+    });
+    child.once('error', (error) => {
+      primary ??= nativeFailureFacts(error, null, null);
+      resolve(true);
+    });
+  });
+  const closed = new Promise<true>((resolve) => child.once('close', () => resolve(true)));
+  const cleanupFailure: UpgradeNativeFailureFacts = {
+    kind: 'native-error',
+    exitCode: 1,
+    signal: null,
+  };
+  const requestStop = (reason: UpgradeNativeFailureFacts) => {
+    if (!outcome || outcome.code === 0) {
+      primary ??= reason;
+    }
+
+    if (drainTimer) {
+      return;
+    }
+
+    drainTimer = setTimeout(() => stopUnconfirmed(), 4000);
+    try {
+      owned.signal('SIGTERM');
+      hardKillTimer = setTimeout(() => {
+        try {
+          owned.signal('SIGKILL');
+        } catch {
+          stopUnconfirmed();
+        }
+      }, 2000);
+    } catch {
+      stopUnconfirmed();
+    }
+  };
+  const terminate = (signal: NodeJS.Signals) =>
+    requestStop(nativeFailureFacts(undefined, null, signal));
+  const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
+  for (const signal of signals) {
+    process.on(signal, terminate);
+  }
+  const timer =
+    job.timeout === null
+      ? undefined
+      : setTimeout(() => {
+          requestStop({ kind: 'timeout', exitCode: 124, signal: null, systemCode: 'ETIMEDOUT' });
+        }, job.timeout);
+  child.stdin.on('error', (error) => requestStop(nativeFailureFacts(error, null, null)));
   child.stdin.end(JSON.stringify(job));
-  let code: number | null;
+  let settled = false;
   try {
-    code = await Promise.race([completion, settlement]);
+    if (await Promise.race([exited, settlement])) {
+      clearTimeout(timer);
+
+      if (owned.active()) {
+        if (outcome?.code === 0) {
+          // A clean leader exit cannot account for descendants that outlive it.
+          primary ??= cleanupFailure;
+        }
+
+        owned.signal('SIGTERM');
+        await sleep(100);
+        const until = performance.now() + 2000;
+        while (owned.active() && performance.now() < until) {
+          owned.signal('SIGKILL');
+          await sleep(20);
+        }
+      }
+
+      if (!owned.active()) {
+        settled = await Promise.race([closed, settlement]);
+      }
+    }
+  } catch {
+    // The result below keeps any earlier stop reason or the native exit status.
   } finally {
-    clearTimeout(timeout);
+    clearTimeout(timer);
     clearTimeout(hardKillTimer);
     clearTimeout(drainTimer);
-    process.off('SIGTERM', requestStop);
-  }
-
-  if (activeGroup(group)) {
-    kill('SIGTERM');
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const until = performance.now() + 2000;
-    while (activeGroup(group) && performance.now() < until) {
-      kill('SIGKILL');
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-
-    if (activeGroup(group)) {
-      throw Error('operation-group-still-running', { cause: stopFailure });
+    for (const signal of signals) {
+      process.off(signal, terminate);
     }
   }
 
-  witness.phase = 'completed';
-  witness.exitCode = expired ? 124 : Number.isInteger(code) ? code! : 1;
-  record(filename, witness);
+  if (!settled) {
+    child.unref();
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
 
-  if (expired) {
-    process.stderr.write(
-      failureMarker({ kind: 'timeout', exitCode: 124, signal: null, systemCode: 'ETIMEDOUT' }) +
-        '\n',
-    );
+    if (!outcome || outcome.code === 0) {
+      primary ??= cleanupFailure;
+    }
   }
 
-  process.exitCode = witness.exitCode;
+  if (outcome?.signal) {
+    primary ??= nativeFailureFacts(undefined, null, outcome.signal);
+  }
+
+  const failed = () => (primary ? (primary.exitCode ?? 1) : (outcome?.code ?? 1));
+
+  if (settled) {
+    try {
+      record(filename, { ...witness, phase: 'completed', exitCode: failed() });
+    } catch {
+      if (failed() === 0) {
+        primary = cleanupFailure;
+      }
+    }
+  }
+
+  // Cancellation and transport failures discard any raced command output. A
+  // command which failed first retains its own validated worker failure record.
+  if (primary) {
+    process.stderr.write(failureMarker(primary) + '\n');
+  } else {
+    process.stdout.write(Buffer.concat(stdout));
+    process.stderr.write(Buffer.concat(stderr));
+  }
+
+  process.exitCode = failed();
 }

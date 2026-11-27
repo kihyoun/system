@@ -142,6 +142,30 @@ test('a completed worker group does not permit adoption while its journal-writin
   assert.equal(JSON.parse(fs.readFileSync(path.join(f.state,'.gitlab-upgrade-lock/upgrade-owner.json'),'utf8')).pid,99999999);
 });
 
+test('GitLab and the paired controller share the same host guard and exclude each other',t=>{
+  const {ControllerLeaseService}=require('../../dist/modules/host/controllerLease.service');
+  const f=fixture(t),root=path.dirname(f.state);
+  f.engine.state=path.join(root,'configuration');
+  f.engine.certbot=path.join(root,'host/letsencrypt');
+  for(const directory of ['configuration/.projects.env','host/letsencrypt','gitlab/data'])fs.mkdirSync(path.join(root,directory),{recursive:true});
+  const host=new ControllerLeaseService(),guard=path.join(f.engine.state,'.controller-host-guard.lock');
+  host.acquire({root});
+  const inode=fs.statSync(guard).ino;
+  try{
+    assert.throws(()=>f.engine.lock('a'.repeat(64)),/operation-still-running/);
+    assert.doesNotThrow(()=>host.assertOperation(host.operation));
+  }finally{
+    host.release();
+  }
+  f.engine.lock('a'.repeat(64));
+  try{
+    assert.equal(fs.statSync(guard).ino,inode);
+    assert.throws(()=>host.acquire({root}),/unfinished-GitLab-operation/);
+  }finally{
+    f.engine.unlock();
+  }
+  assert.equal(fs.statSync(guard).ino,inode);
+});
 test('concurrent recovery contenders cannot both adopt the same stale GitLab owner', {timeout:15000}, async t=>{
   const {spawn}=require('node:child_process');
   const {once}=require('node:events');
