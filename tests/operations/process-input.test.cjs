@@ -5,6 +5,23 @@ const os=require('node:os');
 const path=require('node:path');
 const {ManagedChildProcess}=require('../../apps/bootstrapper/dist/common/runtime/managedChild');
 const {NativeProcessRunner,ProcessFailure}=require('../../apps/bootstrapper/dist/common/runtime/process');
+test('diagnostics include only a recognized native verb and bounded outcome fields',async()=>{
+ const {processOperation}=require('../../apps/bootstrapper/dist/common/runtime/process');
+ assert.equal(processOperation('/opt/secret/docker',['image','inspect','private-object']),'docker image inspect');
+ assert.equal(processOperation('docker',['private-plugin','private-object']),'docker');
+ assert.equal(processOperation('/opt/private-binary',[]),'native-process');
+ const args=['rev-parse','--verify','not-a-private-ref'],cwd=fs.mkdtempSync(path.join(os.tmpdir(),'process-diagnostic-'));
+ try {
+  const options={cwd,timeout:5000,env:{PATH:process.env.PATH,GIT_CEILING_DIRECTORIES:cwd}};
+  const check=error=>{
+   const diagnostic=error.diagnostic();assert.equal(diagnostic.operation,'git rev-parse');
+   assert.equal(diagnostic.reason,'nonzero-exit');assert.equal(diagnostic.uncertain,false);
+   assert(!JSON.stringify(diagnostic).includes('private-ref'));return true;
+  };
+  assert.throws(()=>new NativeProcessRunner().run('git',args,options),check);
+  await assert.rejects(new ManagedChildProcess().run('git',args,options),check);
+ } finally {fs.rmSync(cwd,{recursive:true,force:true});}
+});
 test('managed process passes exact binary file through stdin and refuses links',async t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'process-input-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

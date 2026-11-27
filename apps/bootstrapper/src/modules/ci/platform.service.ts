@@ -3,6 +3,7 @@ import path from 'node:path';
 import { Injectable } from '@nestjs/common';
 import { DockerCleanupBackend } from '../cleanup/dockerCleanup';
 import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
+import { ProcessFailure } from '../../common/runtime/process';
 
 /** Coordinates the existing candidate checks and removes only this job's images. */
 @Injectable()
@@ -27,25 +28,74 @@ export class PlatformCheckService {
       ...environment,
       SYSTEM_DISPOSABLE_CANDIDATE: 'I_ACCEPT_PRIVILEGED_DISPOSABLE_EXECUTION',
     };
+    const report = path.join(root, 'test-results/successor');
+    let reportFailure: Error | undefined;
+    const event = (phase: string, outcome: string, started: number, error?: unknown) => {
+      const message = JSON.stringify({
+        stage: 'platform-candidate',
+        phase,
+        outcome,
+        elapsedMs: Math.round(performance.now() - started),
+        failure:
+          outcome === 'failed'
+            ? error instanceof ProcessFailure
+              ? error.diagnostic()
+              : { reason: 'operation-failed' }
+            : undefined,
+      });
+      console.error(message);
+      try {
+        fs.mkdirSync(report, { recursive: true });
+        const output = fs.openSync(
+          path.join(report, `stages-${environment.CI_JOB_ID}.jsonl`),
+          fs.constants.O_WRONLY |
+            fs.constants.O_APPEND |
+            fs.constants.O_CREAT |
+            fs.constants.O_NOFOLLOW,
+          0o600,
+        );
+        try {
+          fs.writeFileSync(output, message + '\n');
+        } finally {
+          fs.closeSync(output);
+        }
+      } catch {
+        reportFailure ??= Error('candidate-stage-report-unavailable');
+      }
+    };
+    const observe = async <T>(phase: string, work: () => Promise<T>) => {
+      const started = performance.now();
+      event(phase, 'started', started);
+      try {
+        const result = await work();
+        event(phase, 'passed', started);
+        return result;
+      } catch (error) {
+        event(phase, 'failed', started, error);
+        throw error;
+      }
+    };
     const run = (
-      binary: string,
+      phase: string,
       args: string[],
       inherit = false,
       timeout: number | null = 80000,
       activeSignal: AbortSignal | null | undefined = signal,
     ) =>
-      this.process.run(binary, args, {
-        cwd: root,
-        env,
-        inherit,
-        timeout,
-        signal: activeSignal ?? undefined,
-      });
+      observe(phase, () =>
+        this.process.run(process.execPath, args, {
+          cwd: root,
+          env,
+          inherit,
+          timeout,
+          signal: activeSignal ?? undefined,
+        }),
+      );
     const cleanup = async () => {
       let failure: unknown;
       try {
         await run(
-          process.execPath,
+          'cleanup-candidate-resources',
           ['tests/e2e/candidate.js', 'cleanup-all', 'test-results/e2e'],
           true,
           null,
@@ -62,7 +112,9 @@ export class PlatformCheckService {
           scope: 'images' as const,
           name,
         }));
-        await new DockerCleanupBackend(this.process).removeCurrentJobResources(root, env, targets);
+        await observe('cleanup-candidate-images', () =>
+          new DockerCleanupBackend(this.process).removeCurrentJobResources(root, env, targets),
+        );
       } catch (error) {
         failure ??= error;
       }
@@ -73,14 +125,20 @@ export class PlatformCheckService {
     };
 
     if (cleanupOnly) {
-      return cleanup();
+      await cleanup();
+
+      if (reportFailure) {
+        throw reportFailure;
+      }
+
+      return;
     }
 
     let primary: unknown;
     try {
       fs.mkdirSync(path.join(root, 'test-results/successor'), { recursive: true });
       const report = await run(
-        process.execPath,
+        'verify-controller-stop',
         ['tests/bootstrapper/paused-controller-docker.js', '--allow-local-daemon'],
         false,
         null,
@@ -90,15 +148,15 @@ export class PlatformCheckService {
         report,
       );
       process.stdout.write(report);
-      await run(process.execPath, ['tests/e2e/prepare-images.js'], true, null);
+      await run('prepare-candidate-images', ['tests/e2e/prepare-images.js'], true, null);
       await run(
-        process.execPath,
+        'verify-platform',
         ['tests/e2e/candidate.js', '.candidate-images/spec.json'],
         true,
         null,
       );
       await run(
-        process.execPath,
+        'verify-successor-release',
         [path.join(__dirname, '../release/releaseEntry.js'), 'successor'],
         true,
         null,
@@ -114,6 +172,10 @@ export class PlatformCheckService {
 
     if (primary) {
       throw primary;
+    }
+
+    if (reportFailure) {
+      throw reportFailure;
     }
   }
 }

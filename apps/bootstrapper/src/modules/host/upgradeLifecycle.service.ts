@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { ProcessFailure } from '../../common/runtime/process';
 import { record, revision } from '../release/sourceIdentity';
 import { privateFile, writePrivate, requireValue as ensure } from './install';
 const format = 'system-public-upgrade-operation-v1';
@@ -116,6 +117,14 @@ export class UpgradeLifecycleService {
       phase,
       ...(!previous ? { startedAt: now } : {}),
     };
+
+    if (phase === 'needs-inspection' && previous && phases.includes(String(previous.phase))) {
+      value.lastActivePhase = previous.phase;
+
+      if (extra.failure instanceof ProcessFailure) {
+        value.failure = extra.failure.diagnostic();
+      }
+    }
 
     if (phase === 'completed') {
       ensure(

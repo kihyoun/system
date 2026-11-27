@@ -119,7 +119,14 @@ export class PublicUpgradeApplyService {
         runnerRegistryOperationalChecks: true,
       });
     } catch (error) {
-      await journal('needs-inspection');
+      try {
+        await journal('needs-inspection', { failure: error });
+      } catch (journalError) {
+        throw new AggregateError([error, journalError], 'upgrade-and-journal-failed', {
+          cause: error,
+        });
+      }
+
       throw error;
     }
     return state;

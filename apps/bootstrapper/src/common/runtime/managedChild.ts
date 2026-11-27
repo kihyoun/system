@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { addAbortListener } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { merge, queueScheduler, ReplaySubject, Subject, type Observable } from 'rxjs';
-import { ProcessFailure, selectControlledFailureCode } from './process';
+import { ProcessFailure, processOperation, selectControlledFailureCode } from './process';
 import { OwnedProcessGroup, processIdentity, ProcessGroupIdentityChanged } from './processGroup';
 
 export interface ChildOptions {
@@ -85,15 +85,24 @@ export class ManagedChildFailure extends ProcessFailure {
     controlledCode: string | undefined,
     readonly failureKind: ManagedChildFailureCause,
     readonly cleanupFailures: readonly ManagedChildCleanupFailure[],
+    operation?: string,
   ) {
-    super(binary, status, signal, uncertain, controlledCode);
+    super(binary, status, signal, uncertain, controlledCode, operation);
+  }
+
+  override diagnostic() {
+    return {
+      ...super.diagnostic(),
+      reason: this.failureKind,
+      cleanupFailures: this.cleanupFailures,
+    };
   }
 }
 
 /** Own a process group unless a verified external supervisor already journals it. */
 export class ManagedChildProcess implements LifecycleProcess {
   start(binary: string, args: readonly string[], options: ChildOptions): ManagedChildOperation {
-    return new ChildExecution(binary, { ...options }).start(args);
+    return new ChildExecution(binary, { ...options }, processOperation(binary, args)).start(args);
   }
 
   run(binary: string, args: readonly string[], options: ChildOptions): Promise<string> {
@@ -156,6 +165,7 @@ class ChildExecution {
   constructor(
     private readonly binary: string,
     private readonly options: ChildOptions,
+    private readonly operationName: string,
   ) {}
 
   start(args: readonly string[]): ManagedChildOperation {
@@ -524,6 +534,7 @@ class ChildExecution {
       controlledCode,
       this.cause ?? 'process-error',
       Object.freeze([...this.cleanupFailures]),
+      this.operationName,
     );
   }
 

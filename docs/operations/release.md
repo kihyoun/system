@@ -55,6 +55,21 @@ the rejection of an earlier job or substituted report with
 `node --test tests/gitlab/publish-github-release.js tests/operations/release.test.cjs`
 after building the Bootstrapper package.
 
+### Diagnosing a candidate failure
+
+The platform job streams one JSON event at the start and end of each phase and
+retains the same events in `test-results/successor/stages-<job-id>.jsonl`.
+Read the first failed phase and any later cleanup failures. Each event identifies
+the check and its elapsed time. A native failure adds the recognized operation,
+exit status, signal and whether its outcome is uncertain. Phase-specific
+evidence and JUnit reports remain under `test-results/e2e/`.
+
+For a public upgrade, inspect `system-bootstrapper upgrade --operation status`
+with the saved plan directory. An interrupted or failed apply records
+`lastActivePhase` and, when available, a structured native failure. The CLI
+also prints native failure details to standard error. Diagnostics omit
+command operands, credentials and raw child output.
+
 From the repository root, run `npm --prefix apps/bootstrapper run build` and
 `node --test tests/operations/release.test.cjs tests/operations/source-layout.test.cjs`.
 The repository's existing `tests/gitlab/publish-successor.js` also tests the thin

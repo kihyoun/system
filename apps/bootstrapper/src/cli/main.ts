@@ -341,12 +341,37 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
 }
 
 if (require.main === module) {
-  main().catch((error: unknown) => {
+  main().catch(async (error: unknown) => {
     const message =
       error instanceof Error && /^[a-z][a-z0-9-]+$/.test(error.message)
         ? error.message
         : 'operation-failed';
     process.stderr.write(`System Bootstrapper: ${message}\n`);
     process.exitCode ||= 1;
+    const failure = error instanceof AggregateError ? error.cause : error;
+
+    if (failure instanceof Error && failure.name === 'ProcessFailure') {
+      const processRuntime = await import('../common/runtime/process.js');
+
+      if (failure instanceof processRuntime.ProcessFailure) {
+        const stage = [
+          'install',
+          'upgrade',
+          'restore',
+          'harvest',
+          'backup',
+          'ci',
+          'release',
+          'promote',
+          'gitlab-upgrade',
+          'controller-update',
+          'recovery',
+          'cleanup',
+        ].find((name) => name === process.argv[2]);
+        process.stderr.write(
+          JSON.stringify({ stage: stage ?? 'host-command', ...failure.diagnostic() }) + '\n',
+        );
+      }
+    }
   });
 }
