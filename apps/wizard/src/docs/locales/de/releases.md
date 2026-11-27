@@ -151,6 +151,8 @@ Wiederholungen von Veröffentlichungen und erfasste Wiederherstellungsabhängigk
 jeder Löschung sind Nachweise aus dem ausgewählten Projekt erforderlich. GitLab bestimmt,
 wann gelöschte Registry-Blobs tatsächlich Speicher freigeben.
 
+Prüfen Sie vor einem geplanten Harvest mit `system-bootstrapper cleanup --scope artifacts,registry --dry-run` die Aufbewahrung im Quellprojekt. Kontrollieren Sie die zur Löschung freigegebenen Artefakte und Tags sowie die geschützten Wiederherstellungsabhängigkeiten. Führen Sie denselben Befehl im gewählten Wartungsfenster mit `--apply` aus. GitLab gibt den Speicherplatz nach seinem eigenen Zeitplan frei. Der nächste Seed erfasst den neuen Zustand. Frühere Seed-Generationen behalten ihren ursprünglichen Inhalt und bleiben unabhängig prüfbar.
+
 ### GitLab-Zugriff für die Bereinigung
 
 Normale CI-Jobs lesen den Job-Status mit ihrem GitLab-Job-Token. Gewähren Sie, sofern
@@ -167,6 +169,39 @@ Anleitung im Repository unter `docs/operations/release.md` nennt die genauen Var
 Format der Abhängigkeitsdatei und die Konfiguration des geschützten Jobs.
 
 ## Upgrade und Rollback
+
+### Geführtes natives Upgrade
+
+Der direkte Vorgänger von 2.1.0 ist das veröffentlichte Release 2.0.1. Verwenden Sie die verifizierte CLI und den Checkout von 2.1.0, während der Controller von 2.0.1 weiterläuft. Der Übergang ersetzt Controller und Wizard und behält die ausgewählten GitLab- und Runner-Images bei. Von 1.2.0 aus muss zuerst der veröffentlichte Übergang auf 2.0.1 abgeschlossen werden. Für 2.0.0 ist kein Pfad nach 2.1.0 deklariert. Die Planung erfordert den Abnahmenachweis des Ziel-Releases für diesen Vorgänger.
+
+Verwenden Sie den geprüften Ziel-Checkout und seine vorbereitete Host-Laufzeit. Wählen Sie vom installierten offiziellen Release aus den nächsten unterstützten Übergang. Der Assistent prüft die veröffentlichten Release- und Wiederherstellungsnachweise, plant die gegebenenfalls erforderliche GitLab-Migration und erfasst die genauen Eingaben in einem privaten Verzeichnis unter `PERSISTENT_DIR/recovery/guided-upgrades`. Wählen Sie neue ZIP-Dateinamen auf dem konfigurierten Seed-Dateisystem und reservieren Sie ein Wartungsfenster.
+
+```sh
+sudo system-bootstrapper upgrade guided \
+  --checkout "$PWD" --persistence-env /etc/system-bootstrapper/persistence.env \
+  --plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/next-release \
+  --target TARGET_VERSION --backup-file /mnt/backup/configuration-before.zip \
+  --post-backup-file /mnt/backup/configuration-after.zip
+```
+
+Prüfen Sie den ausgegebenen Plan und seinen Wert `confirmPlanSha256`. Bestätigen Sie nur diesen Übergang. Bei einer GitLab-Migration erstellt und verifiziert der Assistent zuerst eine geschützte Kombination aus Konfiguration und Seed. Er bewahrt den separaten GitLab-Prüfpunkt für die Kaltwiederherstellung auf und verifiziert ihn. Nach der Prüfung der neuen GitLab-Laufzeit plant er die Aktualisierung von Controller und Wizard. Deren Updater sichert die bisherigen Images und ein eigenes, passendes Sicherungspaar. Planen Sie Platz für das zweite ZIP und den zugehörigen Seed ein.
+
+```sh
+sudo system-bootstrapper upgrade guided --operation apply \
+  --checkout "$PWD" --persistence-env /etc/system-bootstrapper/persistence.env \
+  --plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/next-release \
+  --confirm-plan REVIEWED_PLAN_SHA256
+```
+
+Der Assistent verwendet die von `gitlab-credentials` eingerichtete GitLab-Automatisierungsidentität. Für Bereitschafts- und Datenprüfungen fordert er eine kurzlebige Berechtigung mit `read_api` an. Das Automatisierungskonto benötigt instanzweiten Lesezugriff auf die Runner-Manager und die geprüften Datensätze. Auf dem Datenträger verbleiben Ausstellungs- und Widerrufsnachweise. Nach den Leseoperationen prüft der Assistent den Widerruf. [GitLab-Berechtigungsbereiche](https://docs.gitlab.com/security/tokens/access_token_scopes/)
+
+Verwenden Sie nach einer Unterbrechung denselben Checkout, Persistenzselektor und dasselbe Planverzeichnis mit `--operation status`. Die Angaben zur GitLab-Wiederherstellung enthalten die SHA-256-Prüfsumme des aufbewahrten Prüfpunktes, sobald sie vorliegt. Steht ein Berechtigungsnachweis noch auf angefordert oder ausgestellt, verwenden Sie `--operation recover-credential` und nach abgeschlossener Planung den genehmigten Plan-Hash. Bei einer verlorenen Antwort müssen Eigentum und Widerruf in GitLab eindeutig bestätigt sein, bevor eine weitere temporäre Berechtigung ausgestellt wird. Endet die Ausführung vor Erstellung des Plans, prüfen Sie das erhaltene Verzeichnis und wählen Sie für einen neuen Plan ein neues Verzeichnis.
+
+Stellen Sie mit `--operation recover-paired` und dem genehmigten Plan-Hash Controller und Wizard wieder her. Die bereits migrierte GitLab-Datenbank bleibt erhalten. Sobald die paarweise Wiederherstellung abgeschlossen ist, lässt sich die unabhängig verifizierte Kaltwiederherstellung mit `--operation recover-gitlab`, dem genehmigten Plan-Hash und `--confirm-checkpoint CHECKPOINT_SHA256` starten. GitLab stellt die kalten Daten vor dem Start des vorherigen Images wieder her. Halten Sie beide Prüfpunkte verfügbar.
+
+Nach der Laufzeitprüfung meldet der Assistent das Upgrade und die anschließende Sicherung getrennt. Lassen Sie beim Planen `--post-backup-file` weg, um die Sicherung aufzuschieben. Mit `--operation backup`, dem genehmigten Plan-Hash und einem neuen `--post-backup-file` können Sie die Sicherung später erstellen oder wiederholen. Ein Sicherungsfehler ändert das verifizierte Release-Ergebnis nicht. Klären Sie vor einem erneuten Versuch den Zustand einer unbestätigten Sicherung.
+
+### Frühere Release-Verfahren
 
 Eine Veröffentlichung aktualisiert keine bestehende Installation. Quickstart
 bleibt für Neuinstallationen; erneutes Ausführen oder ein Git-Pull ist kein

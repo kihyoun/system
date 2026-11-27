@@ -134,6 +134,8 @@ GitHub 전용 표시 태그는 GitLab 태그 파이프라인을 만들지 않습
 릴리스, 현재 개발 중인 릴리스, 활성 작업, 게시 재시도 및 기록된 복구 종속 항목을 보호합니다. 삭제하기 전에 선택한 프로젝트에서 근거를 확인합니다. 삭제된
 레지스트리 블롭이 실제로 디스크 공간을 반환하는 시점은 GitLab이 관리합니다.
 
+Harvest를 예약하기 전에 `system-bootstrapper cleanup --scope artifacts,registry --dry-run`으로 소스 프로젝트의 보존 계획을 확인하세요. 정리 대상 아티팩트와 태그, 보호되는 복구 의존성을 검토하세요. 선택한 유지보수 시간에 같은 명령을 `--apply`로 실행하세요. GitLab은 자체 저장소 일정에 따라 공간을 회수합니다. 이후 생성하는 Seed에는 변경된 상태가 반영됩니다. 이전 Seed 세대는 원본 내용을 그대로 보존하며 독립적으로 검증할 수 있습니다.
+
 ### 정리를 위한 GitLab 접근 권한
 
 일반 CI 작업은 GitLab 작업 토큰으로 작업 상태를 읽습니다. 지원되는 경우 프로젝트의 세분화된 작업 토큰 권한에서 `READ_JOBS` 를 부여하세요.
@@ -145,6 +147,39 @@ GitLab이 이전 작업의 상태를 확인하지 못하면 해당 작업의 리
 `docs/operations/release.md` 에 나와 있습니다.
 
 ## 업그레이드와 롤백
+
+### 네이티브 업그레이드 도우미
+
+2.1.0으로 직접 업그레이드할 수 있는 이전 릴리스는 공개된 2.0.1입니다. 2.0.1 컨트롤러를 실행한 상태에서 검증된 2.1.0 CLI와 해당 버전의 체크아웃을 사용하세요. 이 전환은 컨트롤러와 Wizard를 교체하며 선택된 GitLab 및 Runner 이미지를 유지합니다. 1.2.0에서는 먼저 공개된 2.0.1로 전환해야 합니다. 2.0.0에서 2.1.0으로 가는 경로는 선언되어 있지 않습니다. 계획을 만들려면 대상 릴리스가 이전 버전에 대한 승인 증거를 제공해야 합니다.
+
+검토한 대상 체크아웃과 준비된 호스트 런타임을 사용하세요. 설치된 공식 릴리스에서 지원되는 다음 전환을 선택하세요. 도우미는 공개된 릴리스 및 복구 증거를 확인하고, 필요한 경우 선언된 GitLab 선행 작업을 계획하며, 정확한 입력값을 `PERSISTENT_DIR/recovery/guided-upgrades` 아래의 비공개 디렉터리에 기록합니다. 구성된 Seed 파일시스템에서 새 ZIP 파일명을 선택하고 유지보수 시간을 확보하세요.
+
+```sh
+sudo system-bootstrapper upgrade guided \
+  --checkout "$PWD" --persistence-env /etc/system-bootstrapper/persistence.env \
+  --plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/next-release \
+  --target TARGET_VERSION --backup-file /mnt/backup/configuration-before.zip \
+  --post-backup-file /mnt/backup/configuration-after.zip
+```
+
+반환된 계획과 `confirmPlanSha256` 값을 검토한 뒤 승인한 전환만 적용하세요. GitLab을 마이그레이션할 때는 먼저 보호된 구성과 Seed 쌍을 만들고 검증합니다. 독립적인 GitLab 콜드 롤백 체크포인트도 보관하고 검증합니다. 새 GitLab 런타임을 확인한 후에는 해당 런타임을 기준으로 컨트롤러와 Wizard의 전환을 계획합니다. 이 업데이트는 자체 백업 쌍과 이전 이미지를 보관합니다. 두 번째 ZIP과 그에 대응하는 Seed를 위한 공간을 확보하세요.
+
+```sh
+sudo system-bootstrapper upgrade guided --operation apply \
+  --checkout "$PWD" --persistence-env /etc/system-bootstrapper/persistence.env \
+  --plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/next-release \
+  --confirm-plan REVIEWED_PLAN_SHA256
+```
+
+도우미는 `gitlab-credentials`가 초기화한 GitLab 자동화 계정을 사용합니다. 인스턴스 준비 상태와 데이터를 검사하기 위해 단기 `read_api` 자격 증명을 발급합니다. 자동화 계정은 인스턴스의 Runner 관리자와 검사 대상 레코드를 읽을 수 있어야 합니다. 디스크에는 발급 및 폐기 증거만 보관하고 읽기 작업이 끝나면 실제 폐기 여부를 확인합니다. [GitLab 액세스 토큰 범위](https://docs.gitlab.com/security/tokens/access_token_scopes/)
+
+중단 후에는 같은 체크아웃, 영속성 선택자 및 계획 디렉터리와 함께 `--operation status`를 사용해 진행 상태를 확인하세요. GitLab 복구 정보에는 보관된 체크포인트의 SHA-256이 있으면 표시됩니다. 자격 증명 영수증이 요청 또는 발급 상태라면 `--operation recover-credential`을 사용하고, 계획이 완료된 경우 승인한 계획 해시를 제공하세요. 응답이 유실되면 GitLab 소유권과 폐기를 정확히 확인해야 다음 임시 자격 증명을 발급할 수 있습니다. 계획을 만들기 전에 도우미가 중단됐다면 보관된 디렉터리를 검사하고 새 계획에는 새 디렉터리를 선택하세요.
+
+승인한 계획 해시와 `--operation recover-paired`를 사용하면 컨트롤러와 Wizard를 복구하고 이미 마이그레이션된 GitLab 데이터베이스를 유지합니다. 쌍 복구가 끝난 뒤에는 `--operation recover-gitlab`, 승인한 계획 해시 및 `--confirm-checkpoint CHECKPOINT_SHA256`으로 독립적으로 검증된 콜드 롤백을 적용할 수 있습니다. GitLab 복구는 이전 이미지를 시작하기 전에 콜드 데이터를 복원합니다. 두 체크포인트를 모두 보관하세요.
+
+런타임 검증 후에는 업그레이드 결과와 후속 백업 결과가 각각 보고됩니다. 계획에서 `--post-backup-file`을 생략하면 백업을 연기할 수 있습니다. 나중에 `--operation backup`, 승인한 계획 해시 및 새 `--post-backup-file`로 백업을 만들거나 재시도하세요. 백업이 실패해도 검증된 릴리스 결과는 유지됩니다. 재시도하기 전에 결과가 확인되지 않은 백업 작업을 점검하세요.
+
+### 이전 릴리스 절차
 
 릴리스 게시가 기존 설치를 자동으로 업그레이드하지 않습니다. Quickstart는
 새 설치용이며 다시 실행하거나 Git을 가져오는 것만으로 업그레이드되지 않습니다.

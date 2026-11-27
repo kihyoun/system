@@ -95,6 +95,8 @@ und das Ablaufen nach erneuter Prüfung ab. Die Prüfpunkt-Fixtures erwerben die
 in Produktion verwendete Dateisystemsperre auf temporären Live-Wurzeln.
 Die Host-Migrationsfixtures liefern kontrollierte Mount- und Docker-Beobachtungen.
 
+`guided-upgrade.test.cjs` prüft das kompilierte Hostmodul, genehmigte direkte Übergänge, die geschützte Sicherung vor der Migration, getrennte Rollback-Grenzen, die Wiederholung der abschließenden Sicherung und den Abgleich temporärer Zugangsdaten. Kontrollierte Testadapter stellen Release-, GitLab- und Sicherungszugriffe bereit.
+
 Das Manifest ist maßgeblich für exakte Prüfnamen, Voraussetzungen und Budgets.
 Tests verwenden temporäre Dateien, synthetische Git-Repositorys, nachgebildete Rails-/Docker-/API-
 Transporte und isolierte HTTP-Prozesse. Ein erfolgreicher Test belegt nicht,

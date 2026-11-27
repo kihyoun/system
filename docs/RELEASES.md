@@ -144,6 +144,14 @@ publication retries and recorded recovery dependencies. It requires evidence
 from the selected project before removing anything. GitLab manages when deleted
 registry blobs actually release disk space.
 
+Before a scheduled Harvest, preview source-project retention with
+`system-bootstrapper cleanup --scope artifacts,registry --dry-run`. Review
+the eligible artifacts and tags and the reported protected recovery dependencies.
+Run the same command with `--apply` during the chosen maintenance window.
+GitLab reclaims eligible data on its own storage schedule. A subsequent Seed
+captures the resulting state. Historical Seed generations retain their original
+contents and remain independently verifiable.
+
 ### GitLab cleanup access
 
 Ordinary CI jobs use their GitLab job token to read job state. Grant
@@ -162,6 +170,14 @@ and protected job configuration.
 ## Upgrade and rollback
 
 ### Guided native upgrade
+
+The direct predecessor for 2.1.0 is the published 2.0.1 release. Use the
+verified 2.1.0 CLI with the 2.1.0 checkout while the 2.0.1 controller
+continues to run. This transition replaces the controller and Wizard and
+preserves the selected GitLab and Runner images. Installations on 1.2.0
+must complete the published 2.0.1 transition first. An installation on 2.0.0
+has no declared path to 2.1.0. The target must supply its accepted predecessor
+evidence before a plan can proceed.
 
 Use the reviewed target checkout and its prepared host runtime. Choose the next
 supported transition from the installed official release. The guide resolves the
