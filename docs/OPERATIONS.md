@@ -56,6 +56,55 @@ omit raw messages, credentials, network addresses and request parameters.
 If more detail is needed, use the handbook's independent Docker fallback on
 the daemon host and keep raw output private.
 
+## Update the installed CLI
+
+Choose the exact stable public tag that you reviewed, then run on the installed
+host with sudo:
+
+```sh
+sudo system-bootstrapper self-update status
+sudo system-bootstrapper self-update install vMAJOR.MINOR.PATCH
+system-bootstrapper --version
+```
+
+Replace the tag placeholder with the reviewed version. The installer uses the
+official public release and verifies the metadata checksum, tag, commit, source
+tree and bundled CLI checksums. It uses the installed Node environment and
+installs offline from the verified archive with lifecycle scripts disabled.
+It checks the staged command before selecting it and verifies the installed
+launcher afterward. The installed platform's Controller, Wizard, configuration
+and data are untouched. Use the version-specific upgrade procedure to change
+the platform.
+
+The previous executable remains on disk. If a new CLI causes problems, use:
+
+```sh
+sudo system-bootstrapper self-update rollback
+system-bootstrapper --version
+```
+
+Rollback verifies and selects the retained previous CLI locally. Repeating
+rollback after a completed rollback leaves the same version selected. If
+the update is interrupted, check `self-update status` and use
+`self-update recover` to reconcile its recorded switch. Recovery checks which
+runtime the launcher actually selects, then verifies it or restores the
+verified predecessor. Keep the versioned runtimes and their private selection
+record intact.
+
+If the installed command predates self-update or cannot start, invoke an
+update-capable CLI from a trusted, separately prepared runtime or reviewed
+checkout. Supply the exact absolute path to its prepared entry point:
+
+```sh
+sudo /opt/system-bootstrapper-runtime/bin/node /absolute/reviewed/runtime/dist/cli/main.js self-update install vMAJOR.MINOR.PATCH
+```
+
+The same entry point can run `self-update recover` or `self-update rollback`.
+Use the independently verified executable with the installation's supported
+Node version. The [host-runtime preparation](../Prepare-Host.md#prepare-the-host-operations-runtime)
+guide explains how to verify and prepare those files. Retain the original
+Quickstart runtime because it contains the Node executable used by the CLI.
+
 Storage operations require the installation's explicit persistence and Seed
 selectors, native Docker tools and the accepted controller image. Prepare these
 inputs using the host instructions before maintenance. A missing backup medium or

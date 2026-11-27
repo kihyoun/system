@@ -200,6 +200,7 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
       'System Bootstrapper\n\nUsage: system-bootstrapper <command>\n\n' +
         '  install             Install an accepted image pair on a fresh host\n' +
         '  cli-install         Register this verified CLI and an optional installed checkout\n' +
+        '  self-update        Verify/select an exact public CLI release or recover the previous runtime\n' +
         '  backup              Start a coordinated Seed and configuration backup [--wait] [--json]\n' +
         '  backup status [ID]  Show the progress or outcome of a coordinated backup [--json]\n' +
         '  backup export ID    Export the verified ZIP and pair descriptor with --output /absolute/file.zip [--json]\n' +

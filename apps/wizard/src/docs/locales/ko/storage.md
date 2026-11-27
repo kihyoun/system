@@ -157,6 +157,49 @@ sudo system-certbot renew --dry-run
 수동 갱신에도 이 래퍼를 사용하세요. Harvest 또는 복원이 진행 중일 때 관리되지 않는
 Certbot 프로세스로 인증서 상태를 변경하지 마세요.
 
+## 교체 호스트의 저장소 선택자 조정
+
+서비스 데이터를 이미 사용할 위치에 복사했고 파일시스템 식별 정보나 경로가
+저장된 호스트 구성과 다를 때 조정을 사용하세요. 먼저 두 파일시스템을
+마운트하세요. 볼륨 기반 라이브 저장소와 Seed 대상에는 각각 해당 파일시스템의
+UUID가 필요합니다. 로컬 라이브 모드는 루트 파일시스템을 사용하며 라이브
+UUID는 비워 둡니다.
+
+모드가 `0600`인 별도의 root 소유 파일을 준비하세요. 새
+`PERSISTENCE_MODE`, `PERSISTENT_MOUNT`, `PERSISTENT_DIR`,
+`PERSISTENT_UUID`, `SEED_MOUNT`, `SEED_DIR`, `SEED_UUID`와 선택적인
+`SEED_RETENTION` 할당만 적습니다. 백업 매체와 복사한 라이브 데이터 트리는
+이미 준비되어 있어야 합니다.
+
+```sh
+sudo system-bootstrapper storage reconcile plan \
+  --persistence-env /etc/system-bootstrapper/persistence.env \
+  --selection /root/new-storage.env
+```
+
+JSON 계획에는 저장된 호스트 선택자, 이식 가능한 구성 선택자, 존재할 경우
+검사한 Controller 환경과 구성 바인딩, 다음 활성화에 선택한 마운트 장치가
+표시됩니다. 경로와 UUID를 검토하세요. 쓰기 작업을 하는 소유 플랫폼 서비스와
+Runner를 중지하세요. 라이브 디렉터리가 바뀌었다면 이전에 선택한 라이브
+데이터 트리를 분리한 뒤 계획을 다시 실행하세요. 계획에 차단 항목이 없을
+때만 현재 `confirmSha256`를 적용하세요. 보관된 Docker 볼륨 정의가 다른
+라이브 경로를 가리켜도 적용할 수 없습니다. 진행 전에 해당 바인드 정의를
+별도로 검토하고 조정하세요.
+
+```sh
+sudo system-bootstrapper storage reconcile apply \
+  --persistence-env /etc/system-bootstrapper/persistence.env \
+  --selection /root/new-storage.env --confirm REVIEWED_PLAN_SHA256
+```
+
+적용 단계는 공유 라이브 상태 잠금 아래에서 비공개 호스트 선택자를
+갱신합니다. 검토한 설치를 해당 선택자로 시작해 활성화하세요. 계획을 다시
+실행해 Controller의 바인딩과 환경을 확인하고 인증된 Wizard의 가져오기를
+실행하세요. 가져오기로 받은 구성은 이식 가능한 복구 사본으로 유지됩니다.
+선택한 호스트 파일은 Controller에 저장소 경로와 UUID를 제공합니다.
+게시 여부가 확인되지 않으면 재시도하거나 서비스를 시작하기 전에 보존된
+잠금과 선택자를 검사하세요.
+
 ## 외부 Seed로 호스트 교체하기
 
 로컬 라이브 데이터가 있는 머신을 삭제하기 전에 완료된 Seed, 이에 맞는 별도의 Wizard

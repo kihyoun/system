@@ -16,6 +16,8 @@ import { HostCertificateService } from './certificate.service';
 import { LocalHostService } from './local.service';
 import { BuildToolsModule } from './buildTools.module';
 import { CaVerificationService } from './caVerification.service';
+import { CliPublicRelease } from './cliPublicRelease';
+import { CliSelfUpdateService } from './cliSelfUpdate.service';
 @Module({
   imports: [BuildToolsModule],
   providers: [
@@ -43,6 +45,13 @@ import { CaVerificationService } from './caVerification.service';
     { provide: HostInstallService, useFactory: () => new HostInstallService() },
     { provide: cliInstallationPaths, useFactory: nativeCliInstallationPaths },
     CliInstallationService,
+    { provide: CliPublicRelease, useFactory: () => new CliPublicRelease() },
+    {
+      provide: CliSelfUpdateService,
+      inject: [CliInstallationService, CliPublicRelease],
+      useFactory: (installation: CliInstallationService, release: CliPublicRelease) =>
+        new CliSelfUpdateService(installation, release),
+    },
     { provide: QuickstartPreflightService, useFactory: () => new QuickstartPreflightService() },
     {
       provide: QuickstartService,

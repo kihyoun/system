@@ -4,6 +4,11 @@ import path from 'node:path';
 /** Thin command adapters. Every operation belongs to its shared feature module. */
 export async function applicationCommand(command: string, args: string[]): Promise<boolean> {
   switch (command) {
+    case 'self-update': {
+      const { selfUpdateMain } = await import('../modules/host-bootstrap/cliSelfUpdateEntry.js');
+      await selfUpdateMain(args);
+      return true;
+    }
     case 'status':
     case 'logs': {
       const { main } = await import('../modules/service-observation/entry.js');

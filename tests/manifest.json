@@ -7,6 +7,7 @@
   {"component":"shared","file":"shared/codeql-parent.js","timeoutSeconds":200},
   {"component":"bootstrapper","file":"bootstrapper/host-operations.js","timeoutSeconds":150},
   {"component":"bootstrapper","file":"bootstrapper/service-observation.js","timeoutSeconds":100},
+  {"component":"bootstrapper","file":"bootstrapper/cli-self-update.js","timeoutSeconds":150},
   {"component":"gitlab","file":"gitlab/root-password.js","timeoutSeconds":150},
   {"component":"gitlab","file":"gitlab/startup.js","timeoutSeconds":200},
   {"component":"gitlab","file":"gitlab/application-templates.js","timeoutSeconds":200},

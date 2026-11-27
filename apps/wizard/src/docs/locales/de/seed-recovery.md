@@ -236,6 +236,40 @@ Sie erst danach das Sicherungsmedium. Speichern Sie die entsprechende
 **Wizard-Konfigurationssicherung** unabhängig davon; Harvest fügt diese
 Konfiguration dem Seed nicht hinzu.
 
+## Einen veralteten Upgrade-Prüfpunkt prüfen und ausmustern
+
+Kalte GitLab-Upgrade-Prüfpunkte und Prüfpunkte eines gepaarten Controller-Updates
+können nach Wiederaufnahme der Dienste noch für die Rückkehr benötigt werden.
+Prüfen Sie die ausgewählte Installation, bevor Sie einen Prüfpunkt ausmustern.
+
+```sh
+sudo system-bootstrapper storage checkpoints plan --checkout "$PWD" \
+  --persistence-env /etc/system-bootstrapper/persistence.env
+```
+
+Der Plan schützt alle Prüfpunkte, auf die ein erhaltener öffentlicher Upgrade-Plan
+oder ein GitLab-Voraussetzungsnachweis verweist. Er schützt auch den neuesten
+geprüften Wiederherstellungsprüfpunkt jedes Typs und erhält unvollständige,
+uneindeutige und aktive Zustände. Schützen Sie weitere Abhängigkeiten, indem Sie
+IDs wie `gitlab:monthly-copy` oder `paired:previous-release` zeilenweise in
+`PERSISTENT_DIR/recovery/checkpoint-pins` speichern. Die Datei muss root
+gehören und den Modus `0600` haben.
+
+Wählen Sie einen einzelnen veralteten Prüfpunkt und prüfen Sie die resultierende
+`confirmSha256`.
+
+```sh
+sudo system-bootstrapper storage checkpoints plan --checkout "$PWD" \
+  --checkpoint gitlab:old-operation
+sudo system-bootstrapper storage checkpoints apply --checkout "$PWD" \
+  --checkpoint gitlab:old-operation --confirm REVIEWED_PLAN_SHA256
+```
+
+Das Anwenden nimmt die Live-Zustandssperre erneut und prüft Eigentümerschaft,
+Integrität und Abhängigkeiten, bevor genau dieses Verzeichnis ausgemustert
+wird. Prüfen Sie nach einer Unterbrechung vor einem weiteren Speichervorgang
+die erhaltene Live-Zustandssperre und das private Verzeichnis `.retired-*`.
+
 ## Einen externen Seed in einer frischen lokalen Installation wiederherstellen
 
 Bereiten Sie vor nativer Hostinstallation, Start/Stopp, Persistenzprüfung oder

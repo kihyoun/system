@@ -187,6 +187,38 @@ sudo env PERSISTENCE_ENV_FILE=/etc/system-bootstrapper/persistence.env \
 이에 대응하는 **Wizard 구성 백업**을 독립적으로 저장하세요. Harvest는 해당 구성을
 Seed에 추가하지 않습니다.
 
+## 오래된 업그레이드 체크포인트 검토 및 폐기
+
+서비스가 복구된 후에도 롤백에 GitLab 콜드 업그레이드 체크포인트와
+Controller 쌍 업데이트 체크포인트가 필요할 수 있습니다. 폐기 전에
+선택한 설치를 확인하세요.
+
+```sh
+sudo system-bootstrapper storage checkpoints plan --checkout "$PWD" \
+  --persistence-env /etc/system-bootstrapper/persistence.env
+```
+
+계획은 보존된 공개 업그레이드 계획 또는 GitLab 사전 조건 기록이 참조하는
+모든 체크포인트를 보호합니다. 종류별로 최신 검증 복구 체크포인트도
+보호하고 미완료, 불명확 및 활성 상태를 보존합니다. 추가 종속 항목을
+유지하려면 `gitlab:monthly-copy` 또는 `paired:previous-release`와
+같은 ID를 `PERSISTENT_DIR/recovery/checkpoint-pins`에 한 줄에 하나씩
+기록하세요. 파일은 root가 소유하고 모드는 `0600`이어야 합니다.
+
+오래된 체크포인트 하나를 선택한 뒤 결과의 `confirmSha256`를 검토하세요.
+
+```sh
+sudo system-bootstrapper storage checkpoints plan --checkout "$PWD" \
+  --checkpoint gitlab:old-operation
+sudo system-bootstrapper storage checkpoints apply --checkout "$PWD" \
+  --checkpoint gitlab:old-operation --confirm REVIEWED_PLAN_SHA256
+```
+
+적용은 라이브 상태 잠금을 다시 획득하고 소유권, 무결성 및 종속 항목을
+재검증한 뒤 해당 디렉터리만 폐기합니다. 폐기가 중단되었다면 다른 저장소
+작업을 실행하기 전에 보존된 라이브 상태 잠금과 비공개 `.retired-*`
+디렉터리를 확인하세요.
+
 ## 외부 Seed를 새 로컬 설치에 복원하기
 
 네이티브 호스트 설치, 시작/중지, 영구 저장소 검사 또는 복구 전에

@@ -127,3 +127,18 @@ MongoDB 이미지를 선택하거나 커널 유지보수를 계획하기 전, �
 구성하거나 확인할 때 [컨테이너 호환성과 크기가 제한된 로그](HOST_OPERATIONS.md)를
 참고하세요. Ubuntu 업스트림 커널 근거, CPU 및 이미지 오류 진단, 크기와 파일 수에
 따른 순환, 구성 보존 및 명시적인 재생성을 설명합니다.
+
+### 설치된 명령 업데이트하기
+
+정확히 검토한 공개 CLI 릴리스로 버전 자리 표시자를 바꾼 뒤
+설치된 호스트에서 실행하세요.
+
+```sh
+sudo system-bootstrapper self-update install vMAJOR.MINOR.PATCH
+sudo system-bootstrapper self-update status
+```
+
+이 작업은 공개 CLI 패키지를 검증하고 원자적으로 선택합니다.
+이전 버전은 `self-update rollback`으로 다시 선택할 수 있습니다.
+중단 후에는 `self-update recover`를 사용하세요. 플랫폼 업그레이드는
+별도로 검토한 절차를 따릅니다.

@@ -1248,6 +1248,21 @@ MongoDB images or planning kernel maintenance, and when configuring or verifying
 Docker log retention. It covers Ubuntu upstream-kernel evidence, CPU/image failure
 diagnoses, size/count rotation, preserved configuration and deliberate recreation.
 
+### Update the installed command
+
+To install an exact reviewed public CLI release, replace the version placeholder
+and run on the installed host:
+
+```sh
+sudo system-bootstrapper self-update install vMAJOR.MINOR.PATCH
+sudo system-bootstrapper self-update status
+```
+
+The operation verifies the public CLI package and selects it atomically. The
+previous version remains available through `self-update rollback`. Use
+`self-update recover` after an interruption. Platform upgrades follow their
+own reviewed procedure.
+
 ## Replace a host while retaining its data volume
 
 Before native host installation, start/stop, persistence checks or recovery,

@@ -155,3 +155,18 @@ bevor Sie MongoDB-Images auswählen oder Kernel-Wartung planen und wenn Sie die
 Docker-Protokollaufbewahrung konfigurieren oder prüfen. Der Leitfaden behandelt
 Ubuntus Upstream-Kernel-Nachweise, CPU-/Image-Fehlerdiagnosen, Rotation nach Größe
 und Dateianzahl, erhaltene Einstellungen und bewusste Neuerstellung.
+
+### Installierten Befehl aktualisieren
+
+Ersetzen Sie den Versionsplatzhalter durch ein genaues, geprüftes öffentliches
+CLI-Release und führen Sie auf dem installierten Host diese Befehle aus:
+
+```sh
+sudo system-bootstrapper self-update install vMAJOR.MINOR.PATCH
+sudo system-bootstrapper self-update status
+```
+
+Der Vorgang prüft das öffentliche CLI-Paket und wählt es atomar aus.
+Die vorherige Version bleibt über `self-update rollback` verfügbar.
+Verwenden Sie nach einer Unterbrechung `self-update recover`.
+Plattform-Upgrades folgen einem eigenen geprüften Verfahren.

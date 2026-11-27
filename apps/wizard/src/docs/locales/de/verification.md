@@ -88,6 +88,13 @@ aus, jeweils mit unabhängigen temporären Verzeichnissen. Testumfang und Zeitbu
 Manifest bleiben unverändert; der übergeordnete Ablauf führt die Manifesteinträge
 weiterhin nacheinander aus.
 
+`storage-reconciliation.test.cjs` und `storage-checkpoints.test.cjs` laufen in
+derselben Bootstrapper-Prüfung. Sie decken überprüfte Selektoränderungen,
+abweichende Host- und Controller-Bindungen, aktive Sperren, Prüfpunktsintegrität
+und das Ablaufen nach erneuter Prüfung ab. Die Prüfpunkt-Fixtures erwerben die
+in Produktion verwendete Dateisystemsperre auf temporären Live-Wurzeln.
+Die Host-Migrationsfixtures liefern kontrollierte Mount- und Docker-Beobachtungen.
+
 Das Manifest ist maßgeblich für exakte Prüfnamen, Voraussetzungen und Budgets.
 Tests verwenden temporäre Dateien, synthetische Git-Repositorys, nachgebildete Rails-/Docker-/API-
 Transporte und isolierte HTTP-Prozesse. Ein erfolgreicher Test belegt nicht,

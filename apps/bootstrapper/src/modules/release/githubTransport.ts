@@ -52,7 +52,7 @@ export interface PublicationRequest {
   raw?: boolean;
 }
 export type PublicationApi = (route: string, options?: PublicationRequest) => Promise<unknown>;
-export async function boundedResponse(response: Response): Promise<Buffer> {
+export async function boundedResponse(response: Response, limit = 8 * 1024 ** 2): Promise<Buffer> {
   if (!response.body) {
     return Buffer.alloc(0);
   }
@@ -70,7 +70,7 @@ export async function boundedResponse(response: Response): Promise<Buffer> {
 
       size += next.value.byteLength;
 
-      if (size > 8 * 1024 ** 2) {
+      if (size > limit) {
         await reader.cancel();
         throw Error('Release API response too large.');
       }

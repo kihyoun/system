@@ -188,6 +188,53 @@ Verwenden Sie diesen Wrapper auch für manuelle Erneuerungen. Verändern Sie den
 Zertifikatszustand nicht durch unverwaltete Certbot-Prozesse, während Harvest
 oder eine Wiederherstellung läuft.
 
+## Speicherauswahl auf einem Ersatzhost abgleichen
+
+Verwenden Sie den Abgleich, wenn die kopierten Dienstdaten bereits am vorgesehenen
+Ziel liegen und sich die Dateisystemidentität oder der Pfad von der gespeicherten
+Host-Konfiguration unterscheidet. Hängen Sie zuerst beide Dateisysteme ein.
+Ein Live-Volume und das Seed-Ziel benötigen jeweils die vorgesehene
+Dateisystem-UUID. Der lokale Live-Modus verwendet das Wurzeldateisystem und eine
+leere Live-UUID.
+
+Erstellen Sie eine separate root-eigene Datei im Modus `0600`. Sie enthält
+ausschließlich die neuen Zuweisungen für `PERSISTENCE_MODE`, `PERSISTENT_MOUNT`,
+`PERSISTENT_DIR`, `PERSISTENT_UUID`, `SEED_MOUNT`, `SEED_DIR`, `SEED_UUID` und
+optional `SEED_RETENTION`. Das Sicherungsmedium und der kopierte Live-Datenbaum
+müssen bereits vorliegen.
+
+```sh
+sudo system-bootstrapper storage reconcile plan \
+  --persistence-env /etc/system-bootstrapper/persistence.env \
+  --selection /root/new-storage.env
+```
+
+Der JSON-Plan zeigt die gespeicherten Host-Selektoren, die portablen
+Konfigurationsselektoren, soweit vorhanden die geprüfte Controller-Umgebung und
+Konfigurationsbindung sowie die eingehängten Geräte für die nächste Aktivierung.
+Prüfen Sie Pfade und UUIDs. Stoppen Sie die schreibenden Plattformdienste und
+Runner. Wenn sich das Live-Verzeichnis geändert hat, trennen Sie den zuvor
+ausgewählten Live-Datenbaum und erstellen Sie den Plan erneut. Verwenden Sie
+die aktuelle `confirmSha256` erst, wenn der Plan keine Hindernisse meldet.
+Vorhandene Docker-Volume-Definitionen mit einem anderen Live-Pfad blockieren
+das Anwenden ebenfalls. Prüfen und korrigieren Sie diese Bind-Definitionen
+vorher separat.
+
+```sh
+sudo system-bootstrapper storage reconcile apply \
+  --persistence-env /etc/system-bootstrapper/persistence.env \
+  --selection /root/new-storage.env --confirm REVIEWED_PLAN_SHA256
+```
+
+Das Anwenden aktualisiert die private Host-Auswahl unter der gemeinsamen
+Live-Zustandssperre. Starten Sie die geprüfte Installation mit dieser Auswahl,
+um sie zu aktivieren. Führen Sie den Plan erneut aus, um die Controller-Bindung
+und Umgebung zu bestätigen, und rufen Sie anschließend die Konfiguration im
+authentifizierten Wizard ab. Diese Konfiguration bleibt die portable
+Wiederherstellungskopie. Die Host-Datei liefert dem Controller Speicherpfade
+und UUIDs. Wenn die Veröffentlichung nicht bestätigt ist, prüfen Sie die
+erhaltene Sperre und den Selektor vor einem weiteren Versuch oder Dienststart.
+
 ## Einen Host aus einem externen Seed ersetzen
 
 Bewahren Sie einen abgeschlossenen Seed, seine passende gesonderte

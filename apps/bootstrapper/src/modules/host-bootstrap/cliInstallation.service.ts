@@ -23,12 +23,16 @@ export interface CliInstallationPaths {
   command: string;
   packageRoot: string;
   nodeExecutable: string;
+  releases?: string;
+  legacyRuntime?: string;
 }
 export const nativeCliInstallationPaths = (): CliInstallationPaths => ({
   binding: '/etc/system-bootstrapper/cli-installation.json',
   command: '/usr/local/bin/system-bootstrapper',
   packageRoot: checkoutRoot(),
   nodeExecutable: process.execPath,
+  releases: '/opt/system-bootstrapper-cli-releases',
+  legacyRuntime: '/opt/system-bootstrapper-runtime',
 });
 export interface CliInstallationInput {
   checkout?: string;
@@ -42,7 +46,7 @@ export interface CliHostSelection {
   persistenceEnv: string;
   image?: string;
 }
-interface CliBinding {
+export interface CliBinding {
   format: 'system-cli-installation-v1';
   checkout: string;
   persistenceEnv: string;
@@ -50,6 +54,19 @@ interface CliBinding {
   nodeExecutable: string;
   source: InstalledSource;
   cli?: NpmReceipt;
+}
+
+export const runtimePackage = (root: string) =>
+  path.join(root, 'cli/node_modules/@systembootstrapper/cli');
+
+export function cliGeneration(packageRoot: string, releases?: string): string | undefined {
+  const parent = path.resolve(packageRoot, '../../../..');
+  return releases &&
+    path.dirname(parent) === releases &&
+    /^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/.test(path.basename(parent)) &&
+    runtimePackage(parent) === packageRoot
+    ? parent
+    : undefined;
 }
 const absolute = (value: unknown): value is string =>
   typeof value === 'string' &&
@@ -69,7 +86,7 @@ export class CliInstallationService {
     private readonly process: ProcessRunner = nativeProcess,
   ) {}
 
-  private trusted(filename: string, directory = false): void {
+  trusted(filename: string, directory = false): void {
     requireValue(absolute(filename), 'cli-absolute-path-required');
     for (let current = filename; ; current = path.dirname(current)) {
       const stat = fs.lstatSync(current);
@@ -87,7 +104,7 @@ export class CliInstallationService {
     }
   }
 
-  private privateJson(filename: string): Record<string, unknown> {
+  privateJson(filename: string): Record<string, unknown> {
     this.trusted(path.dirname(filename), true);
     return record(
       JSON.parse(
@@ -96,7 +113,7 @@ export class CliInstallationService {
     );
   }
 
-  private ownedCommand(entry: string): boolean {
+  ownedCommand(entry: string): boolean {
     const stat = fs.lstatSync(this.paths.command, { throwIfNoEntry: false });
 
     if (!stat) {
@@ -105,6 +122,14 @@ export class CliInstallationService {
 
     requireValue(stat.isSymbolicLink() && stat.uid === 0, 'cli-command-already-exists');
     const target = fs.readlinkSync(this.paths.command);
+    requireValue(
+      this.commandTarget(target) === entry && fs.realpathSync(this.paths.command) === entry,
+      'cli-command-already-exists',
+    );
+    return true;
+  }
+
+  commandTarget(target: string): string {
     requireValue(!/[\0\r\n]/.test(target), 'cli-command-already-exists');
     let current = '/',
       pending = (
@@ -154,11 +179,7 @@ export class CliInstallationService {
         current = filename;
       }
     }
-    requireValue(
-      current === entry && fs.realpathSync(this.paths.command) === entry,
-      'cli-command-already-exists',
-    );
-    return true;
+    return current;
   }
 
   private configuration(persistenceEnv: string): string {
@@ -174,6 +195,58 @@ export class CliInstallationService {
     const selected = storageEnvironment(saved);
     requireValue(absolute(selected.PERSISTENT_DIR), 'cli-storage-selection-required');
     return path.join(selected.PERSISTENT_DIR, 'configuration');
+  }
+
+  archive(artifact: string) {
+    requireValue(absolute(artifact), 'cli-accepted-artifact-required');
+    this.trusted(path.dirname(artifact), true);
+    const run = (args: string[]) =>
+      this.process.run('tar', args, {
+        timeout: 120000,
+        maxBuffer: 32 * 1024 ** 2,
+        env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+      }).stdout;
+    const names = run(['--list', '--gzip', '--quoting-style=escape', '--file', artifact])
+      .trimEnd()
+      .split('\n');
+    const valid = names.every((name) => {
+      const clean = name.replace(/\/$/, '');
+      return (
+        (clean === 'package' || clean.startsWith('package/')) &&
+        !/[\0-\x1f\x7f\\]/.test(clean) &&
+        clean.split('/').every((part) => part && part !== '.' && part !== '..')
+      );
+    });
+    requireValue(
+      valid && new Set(names).size === names.length && names.length <= 100000,
+      'cli-artifact-paths-invalid',
+    );
+    const types = run([
+      '--list',
+      '--verbose',
+      '--numeric-owner',
+      '--gzip',
+      '--quoting-style=escape',
+      '--file',
+      artifact,
+    ])
+      .trimEnd()
+      .split('\n');
+    let expandedBytes = 0;
+    requireValue(
+      types.length === names.length &&
+        types.every((line) => {
+          const size = /^[-d]\S+\s+\d+\/\d+\s+(\d+)\s/.exec(line)?.[1];
+          expandedBytes += Number(size);
+          return (
+            size !== undefined &&
+            Number.isSafeInteger(expandedBytes) &&
+            expandedBytes <= 512 * 1024 ** 2
+          );
+        }),
+      'cli-artifact-bounded-regular-files-required',
+    );
+    return { files: names.filter((_name, index) => types[index].startsWith('-')), run };
   }
 
   verifyArtifact(packageRoot: string, node: string, receipt: NpmReceipt, artifact?: string): void {
@@ -192,37 +265,7 @@ export class CliInstallationService {
       pipelineId: typeof source.pipelineId === 'number' ? source.pipelineId : NaN,
       packageJobId: typeof source.packageJobId === 'number' ? source.packageJobId : NaN,
     });
-    const run = (args: string[]) =>
-      this.process.run('tar', args, { timeout: 120000, maxBuffer: 32 * 1024 ** 2 }).stdout;
-    const names = run(['--list', '--gzip', '--quoting-style=literal', '--file', artifact])
-      .trimEnd()
-      .split('\n');
-    const valid = names.every((name) => {
-      const clean = name.replace(/\/$/, '');
-      return (
-        (clean === 'package' || clean.startsWith('package/')) &&
-        !/[\0-\x1f\x7f\\]/.test(clean) &&
-        clean.split('/').every((part) => part && part !== '.' && part !== '..')
-      );
-    });
-    requireValue(
-      valid && new Set(names).size === names.length && names.length <= 100000,
-      'cli-artifact-paths-invalid',
-    );
-    const types = run([
-      '--list',
-      '--verbose',
-      '--gzip',
-      '--quoting-style=literal',
-      '--file',
-      artifact,
-    ])
-      .trimEnd()
-      .split('\n');
-    requireValue(
-      types.length === names.length && types.every((line) => /^[-d]/.test(line)),
-      'cli-artifact-regular-files-required',
-    );
+    const { files, run } = this.archive(artifact);
     const temporary = fs.mkdtempSync(path.join(path.dirname(artifact), '.cli-verify-'));
     try {
       run([
@@ -236,7 +279,7 @@ export class CliInstallationService {
         temporary,
       ]);
       const expected = new Set<string>();
-      for (const name of names.filter((_name, index) => types[index].startsWith('-'))) {
+      for (const name of files) {
         requireValue(name.startsWith('package/'), 'cli-artifact-paths-invalid');
         const relative = name.slice(8),
           target = path.join(packageRoot, relative);
@@ -313,13 +356,16 @@ export class CliInstallationService {
     return source;
   }
 
+  installedSource(checkout: string): InstalledSource {
+    return this.host.source(checkout);
+  }
+
   resolve(storage = false): CliHostSelection {
     requireValue(this.host.rootUser(), 'cli-host-requires-root');
-    requireValue(
-      fs.lstatSync(this.paths.binding, { throwIfNoEntry: false }),
-      'cli-installation-required',
-    );
-    const value = this.privateJson(this.paths.binding);
+    const runtime = cliGeneration(fs.realpathSync(this.paths.packageRoot), this.paths.releases);
+    const binding = runtime ? path.join(runtime, 'installation.json') : this.paths.binding;
+    requireValue(fs.lstatSync(binding, { throwIfNoEntry: false }), 'cli-installation-required');
+    const value = this.privateJson(binding);
     requireValue(
       value.format === 'system-cli-installation-v1' &&
         absolute(value.checkout) &&
