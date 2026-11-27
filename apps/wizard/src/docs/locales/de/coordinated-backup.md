@@ -27,6 +27,35 @@ dem aufbewahrten Seed-Manifest und den ZIP-Einträgen vergleichen. Der ZIP-Downl
 hat zusätzlich einen angezeigten SHA-256. Konfigurationsgeheimnisse und
 Konfigurationsdateien werden nicht in das Seed-Manifest übernommen.
 
+## Host-CLI
+
+Führen Sie die Befehle auf dem Host mit der registrierten CLI-Installation aus.
+CLI-Start und Wizard starten denselben authentifizierten Vorgang.
+
+```bash
+sudo system-bootstrapper backup --wait
+sudo system-bootstrapper backup status OPERATION_ID --json
+sudo system-bootstrapper backup export OPERATION_ID --output /absolute/private/bootstrapper.zip
+```
+
+Ohne `--wait` wird der Auftrag eingereicht und die Vorgangs-ID sofort ausgegeben.
+Wenn Sie die CLI-Statusanzeige oder den Wizard schließen, läuft der native Helfer
+weiter. `backup status` ohne ID zeigt den letzten Vorgang. Wenn die Einreichung
+nicht bestätigt werden kann, prüfen Sie den letzten Vorgang vor einem neuen Start.
+
+Der Export prüft die benannte Generation auf dem ausgewählten eingehängten
+Medium und schreibt ZIP und Deskriptor in ein von Ihnen vorbereitetes privates
+Verzeichnis. Das Beispiel schreibt `bootstrapper.zip` und
+`bootstrapper.zip.json`. Die Dateien enthalten die ZIP beziehungsweise
+die Generation und die Prüfsummen. Nach einem unterbrochenen Export kann derselbe
+Zielort verwendet werden, wenn die vorhandene ZIP exakt übereinstimmt. Wählen Sie
+einen neuen Zielort, wenn eine vorhandene Datei abweicht. Bewahren Sie den physischen
+Seed unabhängig auf.
+
+Mit `--json` erhalten Sie strukturierte Status-, Export- oder Fortschrittsdaten
+für `backup --wait`, `restore` oder `upgrade`. Beachten Sie die Phase und die
+verstrichene Zeit. Native Restore-Diagnosen gehen im JSON-Modus an die Standardfehlerausgabe.
+
 ## Fortschritt und Fehler
 
 Die globale Speichersperre und die Konfigurationshelfersperre verhindern gleichzeitige
@@ -38,12 +67,11 @@ Harvest führt weiterhin seine vorgeschriebenen Prüfungen der kalten Sicherung 
 und setzt GitLab nach Abschluss oder behandeltem Fehler fort. Es werden keine
 Pipeline und keine automatische Wiederherstellungsprobe gestartet.
 
-Status aktualisieren, um Vorprüfung, Erfassung, Harvest und ZIP-Export zu verfolgen.
-Das Schließen des Dialogs beendet den nativen Helfer nicht. Der letzte Vorgang
-kann in derselben Browsersitzung wieder geöffnet werden. Nach dem Browserdownload
-bestätigen, dass die ZIP sicher gespeichert wurde; das Starten des Downloads allein
-beweist dies nicht. Das Paar ist erst mit beiden unabhängig aufbewahrten
-Wiederherstellungseingaben vollständig.
+Beim Öffnen zeigt der Wizard den letzten gespeicherten Vorgang mit Phase und
+verstrichener Zeit auch in einem anderen Browser an. Bestätigen Sie nach dem
+Download, dass Sie die ZIP sicher gespeichert haben. Der native Helfer kann
+beide Bestandteile prüfen, aber nicht bestätigen, dass der Browser die ZIP
+gespeichert hat. Bewahren Sie beide Wiederherstellungseingaben unabhängig auf.
 
 Ein Harvest-Fehler erhält den vorherigen fertigen Seed. Wurde ein neuer Seed fertig,
 aber der Export schlug fehl, ist das Ergebnis teilweise abgeschlossen und nennt
@@ -54,13 +82,23 @@ oder Dienstneustart zuerst den nativen Vorgang und verbleibende Sperren prüfen.
 Aktive Sperren niemals entfernen, Zwischenverzeichnisse nicht freigeben und
 unbestätigte Vorgänge nicht als abgeschlossen bezeichnen.
 
-Das Backup-Medium erst nach Helferabschluss und erfolgreicher GitLab-Fortsetzung
-trennen. Unterbrochene oder ungewisse Vorgänge müssen zuerst geprüft werden.
-Historische Snapshots bleiben erhalten; Aufbewahrung und Löschung bleiben ausdrücklich.
+Trennen Sie das Backup-Medium erst, wenn Helferabschluss und GitLab-Fortsetzung
+bestätigt sind. Prüfen Sie bei unklarem Abschluss zuerst die verbleibenden
+Sperren. Nach einem späteren Bereinigungsfehler kann eine geprüfte ZIP weiterhin
+heruntergeladen werden.
+
+Die Vorgabe `SEED_RETENTION=all` bewahrt abgeschlossene Generationen auf.
+Mit `SEED_RETENTION=1` kann eine spätere vollständige und bestätigte Sicherung
+ältere berechtigte Seed-Generationen auslaufen lassen. Geschützte, teilweise
+abgeschlossene und ungeprüfte Generationen bleiben erhalten. Bei einem
+abgelaufenen Paar bleibt die separate Konfigurations-ZIP verfügbar, der passende
+Seed auf diesem Medium jedoch nicht. Siehe [Seed-Integrität und Aufbewahrung](RECOVERY_CONTRACT.md#seed-integrity-and-retention).
 
 ## Kompatibilität und Wiederherstellung
 
-Gewöhnliches Öffnen, Backup, Push und Fetch sowie separates Harvest und Restore
+Restore prüft eine gepaarte ZIP anhand ihrer benannten Generation, bevor es
+Live-Daten importiert oder schreibt. Eine neuere Generation am aktuellen
+Link ändert diese Zuordnung nicht. Gewöhnliches Öffnen, Backup, Push und Fetch sowie separates Harvest und Restore
 behalten ihr bisheriges Verhalten. Alte Backups ohne Paarmetadaten bleiben mit
 dem bisherigen manuellen Abgleich nutzbar. Das Öffnen einer gepaarten JSON-Sicherung
 bewahrt historische Metadaten als ungeprüften Nachweis und entfernt deren behauptete
