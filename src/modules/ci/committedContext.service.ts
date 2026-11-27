@@ -134,7 +134,8 @@ export class CommittedContextService {
       environment,
       wizardRoot,
     );
-    this.process.run('tar', ['-xf', archive, '-C', destination], { env: environment });
+    // Preserve the public Git modes even when the preparing operator uses a private umask.
+    this.process.run('tar', ['-xpf', archive, '-C', destination], { env: environment });
   }
 
   pack(
@@ -166,7 +167,9 @@ export class CommittedContextService {
   write(directory: string, name: string, content: string | Buffer, mode?: string): void {
     const filename = path.join(directory, name);
     fs.mkdirSync(path.dirname(filename), { recursive: true });
-    fs.writeFileSync(filename, content, { mode: mode === '100755' ? 0o755 : 0o644 });
+    const permissions = mode === '100755' ? 0o755 : 0o644;
+    fs.writeFileSync(filename, content, { mode: permissions });
+    fs.chmodSync(filename, permissions);
   }
 
   stageSnapshot(directory: string, snapshot: SourceSnapshot): string[] {

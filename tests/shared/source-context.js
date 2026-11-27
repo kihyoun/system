@@ -148,7 +148,13 @@ try {
   const mode = execFileSync('tar',['-tvf',archive,'tests/fixture.sh'],{encoding:'utf8'});
   assert(mode.includes('rwxr-xr-x'),'preserve executable mode');
   assert.equal(fs.readFileSync(path.join(root,'.test-context/revision'),'utf8').trim(),git('rev-parse','HEAD'));
-  const candidate=prepareCandidate(root);
+  const originalMask=process.umask(0o077);
+  let candidate;
+  try {candidate=prepareCandidate(root);} finally {process.umask(originalMask);}
+  for(const file of ['package.json','wizard/package.json']){
+    const entry=execFileSync('tar',['-tvf',path.join(root,'.candidate-context/context.tar'),file],{encoding:'utf8'});
+    assert.match(entry,/^-rw-r--r-- /,'public image input must be readable independently of the preparing user: '+file);
+  }
   assert(candidate.files.includes('containers/controller/Dockerfile'));
   for (const name of runtimeInputs.filter(name=>name.startsWith('tools/'))) assert(candidate.files.includes(name), 'Missing candidate bootstrap adapter: '+name);
   assert(candidate.files.includes('wizard/start.sh'));
