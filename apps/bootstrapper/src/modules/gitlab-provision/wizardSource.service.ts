@@ -1,3 +1,4 @@
+import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import { Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { GitlabCredentialService } from './credential.service';
@@ -103,7 +104,7 @@ export class WizardSourceImportService {
 
     if (snapshot.sourceLayout !== undefined) {
       required(
-        snapshot.sourceLayout === 'system-monorepo-v1' &&
+        isMonorepoSourceLayout(snapshot.sourceLayout) &&
           /^[a-f0-9]{40}$/.test(text(snapshot.wizardSourceTree)),
         'Wizard snapshot layout is invalid',
       );

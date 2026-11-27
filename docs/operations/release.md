@@ -19,24 +19,27 @@ copied into publication artifacts; registry credentials live outside artifacts
 and are removed on success or failure.
 
 `readSourceIdentity` interprets existing `system-successor-release-v1` metadata
-without a `sourceLayout` as a separate Wizard commit (`wizardRevision`). New
-monorepo releases keep that release format and explicitly set
-`sourceLayout: system-monorepo-v1`, `sourceRevision` to the System commit and
-`wizardSourceTree` to the tracked Wizard tree object. Both image revision labels
-identify the System commit. Mixed, missing and unknown layouts are rejected.
-`readSuccessorRelease` binds those source identities, both image identities and
-exact frozen evidence bytes to one accepted pipeline attempt. Historical source
-identity is never inferred from the current checkout.
+without a `sourceLayout` as a separate Wizard commit (`wizardRevision`).
+`system-monorepo-v1` identifies the tracked `wizard` tree.
+`system-monorepo-v2` identifies the tracked `apps/wizard` tree.
+Both monorepo layouts record the exact System commit and root tree, and record
+the Wizard tree in `wizardSourceTree`. The verifier checks the path declared by
+the discriminator even when two releases share the same Wizard tree bytes.
+A symlink, duplicate Wizard roots, or fields from different layouts invalidate
+the source identity. Both monorepo image revision labels identify the System
+commit.
 
-`publicSource` applies the same discriminator to GitHub release metadata. New
-`system-accepted-release-v1` assets carry `source.sourceLayout` and
-`source.wizardSourceTree`; `source.revision` remains the System commit. Historical
-assets retain `source.wizardRevision` and `source.wizardRepository`. Monorepo
-publication verifies the public System commit/tree, requires no separate Wizard
-repository receipt, and keeps all native pipeline acceptance gates. Public
-upgrade provenance retains the same layout and Wizard tree in its release record.
+`readSuccessorRelease` binds source and image identities to the frozen evidence
+bytes from one accepted pipeline attempt. Public GitHub assets keep the
+`system-accepted-release-v1` wire format and carry the same discriminator
+and `source.wizardSourceTree` for either monorepo. Historical assets retain
+`source.wizardRevision` and `source.wizardRepository`. Public upgrade and
+recovery provenance retain the original layout and source identity. Both
+monorepo layouts keep the same native pipeline acceptance gates and the
+same-attempt CLI package requirement.
 
-Run `npm run build` and `node --test tests/operations/release.test.cjs` from the repository root.
+From the repository root, run `npm --prefix apps/bootstrapper run build` and
+`node --test tests/operations/release.test.cjs tests/operations/source-layout.test.cjs`.
 The repository's existing `tests/gitlab/publish-successor.js` also tests the thin
 entry point, recovery lineage, failed publication and private credential cleanup.
 `tests/gitlab/publish-dockerhub.js` covers immutable tags, interrupted retries,

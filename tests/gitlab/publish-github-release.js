@@ -5,13 +5,13 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {test} = require('node:test');
-const release=require('../../dist/modules/release');
+const release=require('../../apps/bootstrapper/dist/modules/release');
 const profile=release.readPublicationProfile(path.resolve(__dirname,'../..'));
 const native=release.createPublicationRuntime(profile);
 const context=(env,root)=>release.githubContext(env,root,native.images.context);
 const {publicationToken:token,publicationApi:api,githubGates:gates,githubPublicMetadata:publicMetadata,presentGithubRelease:present}=release;
 async function publish(env,root,request){
- const {NestFactory}=require('../../node_modules/@nestjs/core');
+ const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core');
  const app=await NestFactory.createApplicationContext(release.ReleaseModule.registerGithub(release.createPublicationRuntime(profile,request).githubPorts),{logger:false,abortOnError:false});
  try{return await app.get(release.GithubPublicationService).publish(env,root);}finally{await app.close();}
 }
@@ -167,10 +167,15 @@ test('gates bind required successful jobs and byte-identical artifacts before Gi
   await assert.rejects(gates(ci, environment, root, gitlab), /differs/);
 });
 
-for (const monorepo of [false, true]) test(monorepo ? 'publisher derives deterministic monorepo assets without rebuilding' : 'publisher refuses historical layout before external publication', async t => {
+for (const sourceLayout of [undefined, 'system-monorepo-v1', 'system-monorepo-v2']) test(sourceLayout ? 'publisher derives deterministic ' + sourceLayout + ' assets without rebuilding' : 'publisher refuses historical layout before external publication', async t => {
+  const monorepo = sourceLayout !== undefined;
+  const nested = sourceLayout === 'system-monorepo-v2';
+  const wizardPath = nested ? 'apps/wizard' : 'wizard';
+  const releasesPath = nested ? 'infrastructure/releases' : 'config/releases';
+  const quickstartPath = nested ? 'infrastructure/quickstart' : 'tools/quickstart';
   const {spawnSync} = require('node:child_process');
   const {candidates, validateEvidence} = native.evidence;
-  const security = require('../../config/gitlab/security-release.json');
+  const security = require('../../infrastructure/gitlab/security-release.json');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'github-release-full-'));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
   const git = (...args) => {
@@ -178,13 +183,17 @@ for (const monorepo of [false, true]) test(monorepo ? 'publisher derives determi
     assert.equal(result.status, 0, result.stderr); return result.stdout.trim();
   };
   git('init', '--quiet'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
-  fs.mkdirSync(path.join(root, 'config/releases'),{recursive:true});
-  fs.mkdirSync(path.join(root, 'tools/quickstart'), {recursive: true});
-  fs.copyFileSync(path.join(__dirname, '../../tools/quickstart/quickstart.sh'), path.join(root, 'tools/quickstart/quickstart.sh'));
+  fs.mkdirSync(path.join(root, releasesPath),{recursive:true});
+  fs.mkdirSync(path.join(root, quickstartPath), {recursive: true});
+  fs.copyFileSync(path.join(__dirname, '../../infrastructure/quickstart/quickstart.sh'), path.join(root, quickstartPath, 'quickstart.sh'));
   fs.writeFileSync(path.join(root, 'CHANGELOG.md'), '# Changelog\n\n## 1.0.0\n\nReviewed fixture release. See [Quickstart](docs/QUICKSTART.md).\n');
   fs.writeFileSync(path.join(root, 'VERSION'), '1.0.0\n');
-  fs.writeFileSync(path.join(root, 'config/releases/upgrade-paths.json'), JSON.stringify({format: 'system-upgrade-paths-v1', versions: ['1.0.0'], transitions: []}));
-  if (monorepo) { fs.mkdirSync(path.join(root, 'wizard')); fs.writeFileSync(path.join(root, 'wizard/index.ts'), 'export {};\n'); }
+  fs.writeFileSync(path.join(root, releasesPath, 'upgrade-paths.json'), JSON.stringify({format: 'system-upgrade-paths-v1', versions: ['1.0.0'], transitions: []}));
+  if (nested) {
+    fs.mkdirSync(path.join(root, 'apps/bootstrapper'), {recursive: true});
+    fs.writeFileSync(path.join(root, 'apps/bootstrapper/package.json'), '{}');
+  }
+  if (monorepo) { fs.mkdirSync(path.join(root, wizardPath), {recursive: true}); fs.writeFileSync(path.join(root, wizardPath, 'index.ts'), 'export {};\n'); }
   else fs.writeFileSync(path.join(root, '.gitmodules'), '[submodule "wizard"]\npath = wizard\nurl = https://github.com/kihyoun/system-wizard.git\n');
   git('add', '.'); if (!monorepo) git('update-index', '--add', '--cacheinfo', '160000,' + wizard + ',wizard'); git('commit', '--quiet', '-m', 'Accepted fixture');
   const commit = git('rev-parse', 'HEAD'), sourceTree = git('rev-parse', 'HEAD^{tree}');
@@ -212,11 +221,12 @@ for (const monorepo of [false, true]) test(monorepo ? 'publisher derives determi
     results: [...guided.stages, 'recovery-original-host-removed', 'cleanup'].map(name => ({name, status: 'passed'})),
     evidence: {guidedPreview: guided.proof(restored.images.wizard), gitlabUpgrade: restored.evidence.gitlabUpgrade,
       recovery: {runId: restored.runId, backupOnly: true, originalHostRemoved: true, guidedBindingRestored: true}}};
-  const layout = monorepo ? {sourceLayout: 'system-monorepo-v1', sourceTree, wizardSourceTree: git('rev-parse', 'HEAD:wizard')} : {};
+  const layout = monorepo ? {sourceLayout, sourceTree, wizardSourceTree: git('rev-parse', 'HEAD:' + wizardPath)} : {};
   for (const receipt of [original, restored]) Object.assign(receipt, layout);
   if (monorepo) {
     const beta = require('../shared/system-beta-evidence-fixture');
     const proof = beta.proof();
+    proof.sourceLayout = sourceLayout;
     proof.productionImageId = restored.images.wizard;
     proof.productionRetained.runningImage = restored.images.wizard;
     Object.assign(proof.candidate, {sourceCommit: commit, sourceTree, wizardSourceTree: layout.wizardSourceTree,
@@ -260,7 +270,7 @@ for (const monorepo of [false, true]) test(monorepo ? 'publisher derives determi
     wizard: {...publication.wizard, reference: 'example/wizard@' + digests.wizard}};
   if (monorepo) {
     env.WIZARD_GITHUB_SOURCE_PUBLISH_ENABLED = undefined;
-    for (const value of [accepted, publicPair]) { delete value.wizardRevision; value.sourceLayout = 'system-monorepo-v1'; value.wizardSourceTree = git('rev-parse', 'HEAD:wizard'); }
+    for (const value of [accepted, publicPair]) { delete value.wizardRevision; value.sourceLayout = sourceLayout; value.wizardSourceTree = layout.wizardSourceTree; }
     publicPair.wizard.sourceRevision = commit;
   }
   const publicSource = {...source, systemRevision: commit, publicationJobId: 9};
@@ -322,12 +332,12 @@ for (const monorepo of [false, true]) test(monorepo ? 'publisher derives determi
   const published = JSON.parse(fs.readFileSync(path.join(root, 'test-results/public-release/system-release-v1.0.0.json')));
   assert.equal(published.source.revision, commit);
   if (monorepo) {
-    assert.equal(published.source.sourceLayout, 'system-monorepo-v1');
+    assert.equal(published.source.sourceLayout, sourceLayout);
     assert.equal(published.source.wizardSourceTree, accepted.wizardSourceTree);
     assert.equal(published.source.wizardRevision, undefined);
     assert.equal(published.source.wizardRepository, undefined);
     const provenance = JSON.parse(fs.readFileSync(path.join(root, 'test-results/public-release/system-upgrade-v1.0.0.json')));
-    assert.equal(provenance.release.sourceLayout, 'system-monorepo-v1');
+    assert.equal(provenance.release.sourceLayout, sourceLayout);
     assert.equal(provenance.release.wizardSourceTree, accepted.wizardSourceTree);
   }
   assert.equal(published.images.controller.reference, publicPair.controller.reference);
@@ -362,7 +372,7 @@ test('monorepo public metadata rejects mixed source identities and invented Wiza
   const pair = {...publication, sourceLayout: 'system-monorepo-v1', wizardSourceTree: wizard, wizard: {...publication.wizard, sourceRevision: sha}}; delete pair.wizardRevision;
   const metadata = publicMetadata(ci, accepted, pair, undefined, Buffer.from('n'), Buffer.from('q'));
   assert.equal(metadata.source.wizardSourceTree, wizard);
-  for (const patch of [{wizardSourceTree: sha}, {sourceLayout: undefined}, {wizardRevision: wizard}, {wizard: publication.wizard}])
+  for (const patch of [{wizardSourceTree: sha}, {sourceLayout: undefined}, {sourceLayout: 'system-monorepo-v2'}, {wizardRevision: wizard}, {wizard: publication.wizard}])
     assert.throws(() => publicMetadata(ci, accepted, {...pair, ...patch}, undefined, Buffer.from('n'), Buffer.from('q')));
   assert.throws(() => publicMetadata(ci, accepted, pair, source, Buffer.from('n'), Buffer.from('q')));
 });

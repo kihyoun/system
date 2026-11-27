@@ -1,3 +1,4 @@
+import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import fs from 'fs';
 import crypto from 'crypto';
 import path from 'path';
@@ -153,7 +154,7 @@ export async function preflightSystemBeta(
   const result = await rails({
     action: 'preview-setup-preflight',
     namespace: value.settings.namespace,
-    sourceLayout: 'system-monorepo-v1',
+    systemSource: true,
     sources: [{ ...value.settings.wizard, ciPath: '.gitlab-ci.yml' }],
   });
 
@@ -170,7 +171,9 @@ export async function preflightSystemBeta(
     source.namespaceId !== value.repository.namespaceId ||
     source.path !== value.settings.namespace + '/' + value.settings.wizard.project ||
     !source.defaultBranch ||
-    !/^[a-f0-9]{40}$/.test(source.sourceRevision || '')
+    !isMonorepoSourceLayout(source.sourceLayout) ||
+    !/^[a-f0-9]{40}$/.test(source.sourceRevision || '') ||
+    !/^[a-f0-9]{40}$/.test(source.wizardSourceTree || '')
   ) {
     throw Error('Shared source identity or canonical namespace changed.');
   }
@@ -231,7 +234,7 @@ export function applySystemBeta(
         const environments = {
           version: 1,
           managementMode: 'system-monorepo',
-          sourceLayout: 'system-monorepo-v1',
+          sourceLayout: plan.source.sourceLayout,
           operation,
           phase: 'ready',
           helperImage: value.helperImage,

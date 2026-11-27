@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { checkoutResource } from '../../common/runtime/checkoutLayout';
 import { isDeepStrictEqual } from 'node:util';
 import { type ProcessRunner, nativeProcess } from '../../common/runtime/process';
 import { readPrivateInput } from '../host/privateInput';
@@ -308,9 +309,11 @@ export class ReleaseRetentionAuthority {
     );
     const version = git('show', head + ':VERSION');
     requireValue(semver.test(version), 'cleanup-next-checkout-version-invalid');
-    const graph = validateUpgradeGraph(
-      JSON.parse(git('show', head + ':config/releases/upgrade-paths.json')),
+    const graphPath = path.relative(
+      context.root,
+      checkoutResource(context.root, 'config/releases/upgrade-paths.json'),
     );
+    const graph = validateUpgradeGraph(JSON.parse(git('show', head + ':' + graphPath)));
     return { revision: head, version, graph };
   }
 

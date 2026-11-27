@@ -1,3 +1,4 @@
+import type { MonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import { DeploymentSlot, EnvironmentKind, EnvironmentSetting } from './types';
 export interface SourceIdentity {
   sourceLayout?: string;
@@ -33,6 +34,7 @@ export interface EnvironmentReservation {
   cliArtifactSha256?: string;
   version?: number;
   managementMode?: string;
+  sourceLayout?: MonorepoSourceLayout;
   systemSource?: Record<string, unknown>;
   historicalDeployments?: unknown;
   operation: string;

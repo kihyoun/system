@@ -14,7 +14,10 @@ export async function plan(runtime: Pick<Runtime, 'canonical' | 'json'>, input: 
   const candidate = {
     ...value,
     version: 2,
-    sourceLayout: 'system-monorepo-v1',
+    sourceLayout:
+      value.sourceLayout !== undefined
+        ? value.sourceLayout
+        : (environment.sourceLayout ?? 'system-monorepo-v1'),
     mrIid: 0,
     operation: environment.operation,
     wizardProjectId: repository.id,

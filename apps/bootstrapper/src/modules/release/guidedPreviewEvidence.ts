@@ -1,3 +1,4 @@
+import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import * as legacy from './guidedPreviewEvidenceV1';
 import {
   object,
@@ -29,7 +30,7 @@ function sanitizeV2(value: EvidenceObject): EvidenceObject {
   const clean: EvidenceObject = { version: 2 };
   for (const [key, expected] of Object.entries({
     fixtureNamespace: 'system-beta-contract-fixture-v1',
-    sourceLayout: 'system-monorepo-v1',
+    ...(isMonorepoSourceLayout(value.sourceLayout) ? { sourceLayout: value.sourceLayout } : {}),
     acceptanceScope: 'native-lifecycle-with-contract-verifier',
   })) {
     if (value[key] === expected) {
@@ -166,7 +167,7 @@ function validateV2(
 
   if (
     p.fixtureNamespace !== 'system-beta-contract-fixture-v1' ||
-    p.sourceLayout !== 'system-monorepo-v1' ||
+    !isMonorepoSourceLayout(p.sourceLayout) ||
     p.acceptanceScope !== 'native-lifecycle-with-contract-verifier' ||
     !hash(p.productionMainSha256) ||
     !image(p.productionImageId) ||
@@ -286,11 +287,12 @@ export function validateAuthority(
     throw Error('Guided Production baseline must match the accepted Wizard image.');
   }
 
-  if (context.sourceLayout === 'system-monorepo-v1' || value.version === 2) {
+  if (isMonorepoSourceLayout(context.sourceLayout) || value.version === 2) {
     const candidate = object(proof.candidate);
 
     if (
-      context.sourceLayout !== 'system-monorepo-v1' ||
+      !isMonorepoSourceLayout(context.sourceLayout) ||
+      proof.sourceLayout !== context.sourceLayout ||
       proof.version !== 2 ||
       !sha(context.sourceTree) ||
       !sha(context.wizardSourceTree) ||

@@ -1,3 +1,4 @@
+import { checkoutResource } from '../../common/runtime/checkoutLayout';
 import 'reflect-metadata';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -58,7 +59,7 @@ export async function publicGitlabHelperMain(args = process.argv.slice(2)): Prom
       metadata = record(retained.metadata),
       previous = record(retained.previous),
       security = JSON.parse(
-        fs.readFileSync(path.join(root, 'config/gitlab/security-release.json'), 'utf8'),
+        fs.readFileSync(checkoutResource(root, 'config/gitlab/security-release.json'), 'utf8'),
       ),
       accepted = app
         .get(HostReleaseAuthorityService)
@@ -135,7 +136,7 @@ export async function publicGitlabHelperMain(args = process.argv.slice(2)): Prom
       ['.projects.env', true],
     ] as const) {
       const source = path.join('/state', name),
-        destination = path.join(root, 'config/system', name);
+        destination = checkoutResource(root, 'config/system/' + name);
       const stat = fs.lstatSync(source);
       ensure(
         !stat.isSymbolicLink() && (directory ? stat.isDirectory() : stat.isFile()),

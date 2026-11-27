@@ -1,3 +1,5 @@
+import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
+import { readGitlabWizardSource } from '../release/sourceIdentity';
 import {
   accepted,
   row,
@@ -63,6 +65,19 @@ function candidateProof(proof: EvidenceRow, release: EvidenceRow, security: Evid
       results.every((result) => result.status === 'passed') &&
       systemEvidenceStages.every((name) => results.some((result) => result.name === name)),
   );
+
+  if (release.sourceLayout === 'system-monorepo-v2') {
+    const ci = row(proof.ciIdentity);
+    accepted(
+      proof.sourceLayout === release.sourceLayout &&
+        proof.sourceTree === release.sourceTree &&
+        proof.wizardSourceTree === release.wizardSourceTree &&
+        ci.projectId === release.projectId &&
+        ci.pipelineId === release.pipelineId &&
+        ci.candidateJobId === release.candidateJobId,
+    );
+  }
+
   accepted(systemStorageProofs.every((key) => storage[key] === true));
   accepted(
     images.candidate === release.imageId &&
@@ -107,7 +122,7 @@ export async function verifySystemEvidence(
   accepted(
     beta
       ? binding.version === 2 &&
-          binding.sourceLayout === 'system-monorepo-v1' &&
+          isMonorepoSourceLayout(binding.sourceLayout) &&
           binding.mrIid === 0 &&
           request.kind === 'beta' &&
           ['deploy', 'stop'].includes(text(request.action))
@@ -254,7 +269,8 @@ export async function verifySystemEvidence(
       release.candidateJobId === binding.candidateJobId &&
       release.sourceRevision === binding.sourceCommit &&
       revision(release.sourceTree) &&
-      release.sourceLayout === 'system-monorepo-v1' &&
+      release.sourceLayout === binding.sourceLayout &&
+      release.wizardRevision === undefined &&
       release.wizardSourceTree === binding.wizardSourceTree &&
       release.imageId === binding.helperImage &&
       release.wizardImageId === binding.wizardImageId &&
@@ -275,17 +291,22 @@ export async function verifySystemEvidence(
       release.candidateEvidenceSha256 === hash(bytes),
   );
   candidateProof(row(JSON.parse(bytes.toString('utf8'))), release, row(input.securityRelease));
-  const tree = await pages(
-      reader,
-      prefix + 'repository/tree?ref=' + binding.sourceCommit + '&per_page=100',
-    ),
-    wizard = tree.filter((value) => value.path === 'wizard');
-  accepted(
-    wizard.length === 1 &&
-      wizard[0].type === 'tree' &&
-      wizard[0].mode === '040000' &&
-      wizard[0].id === binding.wizardSourceTree,
-  );
+  const route = prefix + 'repository/tree?ref=' + binding.sourceCommit;
+  const root = await pages(reader, route + '&per_page=100');
+  const apps = root.some(
+    (value) => value.path === 'apps' && value.type === 'tree' && value.mode === '040000',
+  )
+    ? await pages(reader, route + '&path=apps&per_page=100')
+    : [];
+  try {
+    const wizard = readGitlabWizardSource([...root, ...apps]);
+    accepted(
+      wizard.sourceLayout === binding.sourceLayout &&
+        wizard.wizardSourceTree === binding.wizardSourceTree,
+    );
+  } catch {
+    accepted(false);
+  }
   const browser = jobs.find((value) => value.name === 'test:wizard-browser')!;
   for (const stage of ['on-exit', 'after-script']) {
     const cleanup = row(

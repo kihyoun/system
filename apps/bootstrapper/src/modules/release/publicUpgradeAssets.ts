@@ -64,7 +64,7 @@ export function publicUpgradeAssets(
       throw Error('Previous public release transition has no matching candidate proof.');
     }
   }
-  const monorepo = released.sourceLayout === 'system-monorepo-v1';
+  const monorepo = released.sourceLayout !== undefined;
   let guidedReceipt;
 
   if (monorepo) {

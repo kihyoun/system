@@ -1,3 +1,9 @@
+import { checkoutResource } from '../../common/runtime/checkoutLayout';
+import {
+  isMonorepoSourceLayout,
+  sourceWizardPaths,
+  type MonorepoSourceLayout,
+} from '../../common/runtime/sourceLayout';
 import { cliPath } from '../../common/runtime/installationPaths';
 import { environmentAssignments } from '../../common/runtime/environmentAssignments';
 import { storageEnvironment } from '../host-lifecycle/persistence.service';
@@ -6,7 +12,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { nativeProcess, type ProcessRunner } from '../../common/runtime/process';
-import { imageId, revision, readSourceIdentity, record } from '../release/sourceIdentity';
+import {
+  imageId,
+  revision,
+  readSourceIdentity,
+  readTrackedWizardSource,
+  record,
+} from '../release/sourceIdentity';
 
 export class HostPolicyError extends Error {
   constructor(readonly code: string) {
@@ -23,7 +35,7 @@ export type InstalledSource = {
   sourceCommit: string;
   sourceTree?: string;
   wizardSourceRevision?: string;
-  sourceLayout?: 'system-monorepo-v1';
+  sourceLayout?: MonorepoSourceLayout;
   wizardSourceTree?: string;
 };
 export interface SelectedImage {
@@ -76,20 +88,19 @@ export function reference(input: unknown): string {
 }
 export function sourceIdentity(commit: string, tree: string, entry: string): InstalledSource {
   requireValue(revision(commit) && revision(tree), 'release-source-identities-required');
-  const gitlink = /^160000 commit ([a-f0-9]{40})\twizard$/.exec(entry);
-
-  if (gitlink) {
-    return { sourceCommit: commit, sourceTree: tree, wizardSourceRevision: gitlink[1] };
+  try {
+    const source = readTrackedWizardSource(entry);
+    return source.sourceLayout === undefined
+      ? { sourceCommit: commit, sourceTree: tree, wizardSourceRevision: source.wizardRevision }
+      : {
+          sourceCommit: commit,
+          sourceTree: tree,
+          sourceLayout: source.sourceLayout,
+          wizardSourceTree: source.wizardSourceTree,
+        };
+  } catch {
+    throw new HostPolicyError('release-source-identities-required');
   }
-
-  const source = /^040000 tree ([a-f0-9]{40})\twizard$/.exec(entry);
-  requireValue(source, 'release-source-identities-required');
-  return {
-    sourceCommit: commit,
-    sourceTree: tree,
-    sourceLayout: 'system-monorepo-v1',
-    wizardSourceTree: source[1],
-  };
 }
 function canonical(filename: string): string {
   if (fs.lstatSync(filename, { throwIfNoEntry: false })) {
@@ -138,7 +149,7 @@ export function fresh(root: string, checkout: string): void {
   const exists = (name: string) => !!fs.lstatSync(name, { throwIfNoEntry: false });
   requireValue(
     !exists(path.join(root, 'configuration/.docker.env')) &&
-      !exists(path.join(checkout, 'config/system/.docker.env')),
+      !exists(checkoutResource(checkout, 'config/system/.docker.env')),
     'fresh-install-saved-configuration-exists',
   );
   for (const name of ['gitlab/config', 'gitlab/logs', 'gitlab/data']) {
@@ -167,7 +178,7 @@ export function checkedImage(
   selected = reference(selected);
   requireValue(
     (identity.sourceLayout === undefined && !identity.wizardSourceTree) ||
-      (identity.sourceLayout === 'system-monorepo-v1' &&
+      (isMonorepoSourceLayout(identity.sourceLayout) &&
         revision(identity.wizardSourceTree) &&
         identity.wizardSourceRevision === undefined),
     'release-source-identities-required',
@@ -197,7 +208,7 @@ export function checkedImage(
     'release-candidate-job-required',
   );
   const expected =
-    wizard && identity.sourceLayout !== 'system-monorepo-v1'
+    wizard && identity.sourceLayout === undefined
       ? identity.wizardSourceRevision
       : identity.sourceCommit;
   requireValue(
@@ -346,7 +357,8 @@ export class HostInstallService {
   }
 
   source(checkout: string): InstalledSource {
-    const git = (...args: string[]) => this.run('git', ['-C', checkout, ...args]).trim();
+    const git = (...args: string[]) =>
+      this.run('git', ['--no-replace-objects', '-C', checkout, ...args]).trim();
     requireValue(
       !git('status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'),
       'release-checkout-is-modified',
@@ -354,7 +366,7 @@ export class HostInstallService {
     return sourceIdentity(
       git('rev-parse', 'HEAD'),
       git('rev-parse', 'HEAD^{tree}'),
-      git('ls-tree', 'HEAD', 'wizard'),
+      git('ls-tree', 'HEAD', ...sourceWizardPaths),
     );
   }
 

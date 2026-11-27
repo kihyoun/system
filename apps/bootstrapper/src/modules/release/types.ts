@@ -1,4 +1,5 @@
 import type { ProcessOptions } from '../../common/runtime/process';
+import type { MonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 export type Environment = Record<string, string | undefined>;
 export type CommandOptions = ProcessOptions;
 export type Execute = (binary: string, args: string[], options?: CommandOptions) => string;
@@ -66,21 +67,21 @@ export interface LifecycleEvidencePort {
   validate(value: unknown, results: Stage[]): { productionImageId: string };
   sanitize(value: unknown): unknown;
 }
-export type SourceIdentity =
+export type WizardSourceIdentity =
   | {
       sourceLayout?: undefined;
-      sourceRevision: string;
-      sourceTree: string;
       wizardRevision: string;
       wizardSourceTree?: never;
     }
   | {
-      sourceLayout: 'system-monorepo-v1';
-      sourceRevision: string;
-      sourceTree: string;
+      sourceLayout: MonorepoSourceLayout;
       wizardSourceTree: string;
       wizardRevision?: never;
     };
+export type SourceIdentity = WizardSourceIdentity & {
+  sourceRevision: string;
+  sourceTree: string;
+};
 export type SuccessorRelease = SourceIdentity &
   PublicationContext & {
     format: 'system-successor-release-v1';

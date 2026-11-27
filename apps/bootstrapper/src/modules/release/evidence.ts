@@ -1,3 +1,4 @@
+import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { imageId, positive, record, revision } from './sourceIdentity';
@@ -22,6 +23,7 @@ export function parseProof(input: unknown): CandidateProof {
   if (
     typeof value.runId !== 'string' ||
     typeof value.sourceRevision !== 'string' ||
+    (value.sourceLayout !== undefined && !isMonorepoSourceLayout(value.sourceLayout)) ||
     !Array.isArray(value.results) ||
     value.results.some(
       (row) =>
@@ -60,7 +62,7 @@ export function createEvidence(release: SecurityProfile, guided: LifecycleEviden
   ];
   function lifecycleAuthority(proof: CandidateProof, ci: CiIdentity) {
     if (
-      proof.sourceLayout === 'system-monorepo-v1' &&
+      isMonorepoSourceLayout(proof.sourceLayout) &&
       (['projectId', 'pipelineId', 'candidateJobId'] as const).some(
         (key) => ci[key] !== undefined && proof.ciIdentity?.[key] !== ci[key],
       )
@@ -134,7 +136,7 @@ export function createEvidence(release: SecurityProfile, guided: LifecycleEviden
       format: 'system-guided-preview-origin-v1',
       runId: original.runId,
       sourceRevision: original.sourceRevision,
-      ...(original.sourceLayout === 'system-monorepo-v1'
+      ...(isMonorepoSourceLayout(original.sourceLayout)
         ? {
             sourceLayout: original.sourceLayout,
             sourceTree: original.sourceTree,

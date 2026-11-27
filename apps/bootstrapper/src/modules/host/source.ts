@@ -1,4 +1,5 @@
-import { readSourceIdentity, revision } from '../release/sourceIdentity';
+import { sourceWizardPaths } from '../../common/runtime/sourceLayout';
+import { readSourceIdentity, revision, wizardTreeEntry } from '../release/sourceIdentity';
 import { HostInstallService, requireValue } from './install';
 export class HostSourceService {
   constructor(readonly host = new HostInstallService()) {}
@@ -10,19 +11,15 @@ export class HostSourceService {
     } catch {
       throw Error('invalid-successor-source-identity');
     }
+    const git = (...args: string[]) =>
+      this.host.run('git', ['--no-replace-objects', '-C', checkout, ...args]).trim();
     requireValue(
-      this.host
-        .run('git', ['-C', checkout, 'rev-parse', source.sourceRevision + '^{tree}'])
-        .trim() === source.sourceTree,
+      git('rev-parse', source.sourceRevision + '^{commit}') === source.sourceRevision &&
+        git('rev-parse', source.sourceRevision + '^{tree}') === source.sourceTree,
       'successor-checkout-tree-mismatch',
     );
-    const wizard =
-      source.sourceLayout === 'system-monorepo-v1'
-        ? '040000 tree ' + source.wizardSourceTree
-        : '160000 commit ' + source.wizardRevision;
     requireValue(
-      this.host.run('git', ['-C', checkout, 'ls-tree', source.sourceRevision, 'wizard']).trim() ===
-        wizard + '\twizard',
+      git('ls-tree', source.sourceRevision, ...sourceWizardPaths) === wizardTreeEntry(source),
       'successor-checkout-gitlink-mismatch',
     );
   }

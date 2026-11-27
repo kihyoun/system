@@ -1,10 +1,14 @@
+import {
+  isMonorepoSourceLayout,
+  type MonorepoSourceLayout,
+} from '../../common/runtime/sourceLayout';
 import crypto from 'node:crypto';
 import { RuntimeContext } from './environmentTypes';
 import { DeploymentRequest } from './types';
 import { EnvironmentReservation } from './upgradeTypes';
 export interface BetaBinding extends Record<string, unknown> {
   version: number;
-  sourceLayout: string;
+  sourceLayout: MonorepoSourceLayout;
   mrIid: number;
   operation: string;
   environmentHash: string;
@@ -42,7 +46,7 @@ export function validate(
   if (
     !value ||
     value.version !== 2 ||
-    value.sourceLayout !== 'system-monorepo-v1' ||
+    !isMonorepoSourceLayout(value.sourceLayout) ||
     value.mrIid !== 0 ||
     !environment ||
     environment.phase !== 'ready' ||

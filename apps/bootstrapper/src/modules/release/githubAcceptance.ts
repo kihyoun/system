@@ -1,3 +1,4 @@
+import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import * as path from 'node:path';
 import type { HubContext } from './dockerhubPublication';
 import type { Environment } from './types';
@@ -77,6 +78,10 @@ export async function githubGates(
   gitlab: PublicationApi,
   sourceLayout?: unknown,
 ): Promise<PublicationJob[]> {
+  requirePublication(
+    sourceLayout === undefined || isMonorepoSourceLayout(sourceLayout),
+    'Unsupported published source layout.',
+  );
   const prefix = '/projects/' + ci.projectId;
   const project = publicationRecord(await gitlab(prefix)),
     pipeline = publicationRecord(await gitlab(prefix + '/pipelines/' + ci.pipelineId));
@@ -115,7 +120,7 @@ export async function githubGates(
     requirePublication(page < 20, 'GitLab job enumeration too large.');
   }
   const required = [
-    ...(sourceLayout === 'system-monorepo-v1' ? ['test:npm-package'] : []),
+    ...(isMonorepoSourceLayout(sourceLayout) ? ['test:npm-package'] : []),
     'check:documentation',
     'prepare:wizard-source',
     'test:candidate-image',
@@ -157,7 +162,7 @@ export async function githubGates(
     'test-results/successor/release.json': 'test:platform-candidate',
     'test-results/successor/candidate-results.json': 'test:platform-candidate',
     'test-results/dockerhub/release.json': 'deploy:dockerhub',
-    ...(sourceLayout === 'system-monorepo-v1'
+    ...(isMonorepoSourceLayout(sourceLayout)
       ? {}
       : { 'test-results/github/wizard-source.json': 'deploy:github' }),
   };

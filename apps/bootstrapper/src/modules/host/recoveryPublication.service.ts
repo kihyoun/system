@@ -12,7 +12,7 @@ export function recoverySource(input: unknown): InstalledSource {
     wizardSourceTree: value.wizardSourceTree,
     wizardRevision: value.wizardSourceRevision,
   });
-  return source.sourceLayout === 'system-monorepo-v1'
+  return source.sourceLayout !== undefined
     ? {
         sourceCommit: source.sourceRevision,
         sourceTree: source.sourceTree,

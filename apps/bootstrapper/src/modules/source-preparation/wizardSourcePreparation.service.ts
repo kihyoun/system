@@ -1,4 +1,6 @@
 // Keep public submodule coordinates portable while allowing a private primary.
+import { sourceWizardPath, sourceWizardPaths } from '../../common/runtime/sourceLayout';
+import { readTrackedWizardSource } from '../release/sourceIdentity';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Inject, Injectable } from '@nestjs/common';
@@ -46,19 +48,14 @@ export class WizardSourcePreparationService {
           maxBuffer: 1024 * 1024,
         })
         .stdout.trim();
-    const entry = git(['ls-tree', 'HEAD', '--', 'wizard']);
+    const source = readTrackedWizardSource(git(['ls-tree', 'HEAD', '--', ...sourceWizardPaths]));
 
-    if (/^040000 tree [a-f0-9]{40}\twizard$/.test(entry)) {
-      git(['diff', '--exit-code', 'HEAD', '--', 'wizard']);
+    if (source.sourceLayout !== undefined) {
+      git(['diff', '--exit-code', 'HEAD', '--', sourceWizardPath(source.sourceLayout)]);
       return git(['rev-parse', 'HEAD']);
     }
 
     const selected = selection(environment);
-    const row = /^160000 commit ([a-f0-9]{40})\twizard$/.exec(entry);
-
-    if (!row) {
-      throw Error('The checkout must pin exactly one Wizard gitlink.');
-    }
 
     if (git(['config', '--file', '.gitmodules', '--get', 'submodule.wizard.path']) !== 'wizard') {
       throw Error('Wizard submodule path changed.');
@@ -110,10 +107,10 @@ export class WizardSourcePreparationService {
 
     git([...args, 'submodule', 'update', '--init', '--checkout', '--', 'wizard'], env);
 
-    if (git(['-C', 'wizard', 'rev-parse', 'HEAD']) !== row[1]) {
+    if (git(['-C', 'wizard', 'rev-parse', 'HEAD']) !== source.wizardRevision) {
       throw Error('Wizard checkout differs from its exact gitlink.');
     }
 
-    return row[1];
+    return source.wizardRevision;
   }
 }

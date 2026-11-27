@@ -1,9 +1,16 @@
+import { sourceWizardPaths } from '../../common/runtime/sourceLayout';
 import { environmentAssignments } from '../../common/runtime/environmentAssignments';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { HostInstallService, requireValue } from './install';
-import { imageId, revision, record, readSourceIdentity } from '../release/sourceIdentity';
+import {
+  imageId,
+  revision,
+  record,
+  readSourceIdentity,
+  wizardTreeEntry,
+} from '../release/sourceIdentity';
 export function fileSha(filename: string): string {
   const hash = crypto.createHash('sha256'),
     fd = fs.openSync(filename, 'r'),
@@ -215,9 +222,11 @@ export class RecoveryManifestService {
       throw Error('recorded-source-identities-required');
     }
     checkout = fs.realpathSync(checkout);
-    const git = (...args: string[]) => this.host.run('git', ['-C', checkout, ...args]).trim();
+    const git = (...args: string[]) =>
+      this.host.run('git', ['--no-replace-objects', '-C', checkout, ...args]).trim();
     requireValue(
-      git('rev-parse', identity.sourceRevision + '^{tree}') === identity.sourceTree,
+      git('rev-parse', identity.sourceRevision + '^{commit}') === identity.sourceRevision &&
+        git('rev-parse', identity.sourceRevision + '^{tree}') === identity.sourceTree,
       'recorded-source-tree-mismatch',
     );
 
@@ -228,12 +237,8 @@ export class RecoveryManifestService {
       );
     }
 
-    const entry =
-      identity.sourceLayout === 'system-monorepo-v1'
-        ? '040000 tree ' + identity.wizardSourceTree
-        : '160000 commit ' + identity.wizardRevision;
     requireValue(
-      git('ls-tree', identity.sourceRevision, 'wizard') === entry + '\twizard',
+      git('ls-tree', identity.sourceRevision, ...sourceWizardPaths) === wizardTreeEntry(identity),
       'recorded-wizard-gitlink-mismatch',
     );
     const controller = manifest.currentController;
@@ -254,7 +259,7 @@ export class RecoveryManifestService {
       matches.length === 1 &&
         matches[0].sourceCommit === identity.sourceRevision &&
         matches[0].sourceTree === identity.sourceTree &&
-        (identity.sourceLayout === 'system-monorepo-v1'
+        (identity.sourceLayout !== undefined
           ? matches[0].sourceLayout === identity.sourceLayout &&
             matches[0].wizardSourceTree === identity.wizardSourceTree &&
             matches[0].wizardSourceRevision === undefined

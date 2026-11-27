@@ -2,14 +2,14 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const path = require('node:path');
-const release=require('../../dist/modules/release');
+const release=require('../../apps/bootstrapper/dist/modules/release');
 const root = path.resolve(__dirname, '../..');
 const runtime=release.createPublicationRuntime(release.readPublicationProfile(root));
 const publicUpgrade=(...args)=>release.publicUpgradeAssets(...args,{evidence:runtime.evidence,lifecycle:release.lifecyclePolicy()});
 function fixture() {
-  const {PublicUpgradePublicationService}=require('../../dist/modules/testing/publicUpgradePublication.service');
+  const {PublicUpgradePublicationService}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradePublication.service');
   const generated=new PublicUpgradePublicationService({verify(){throw Error('unexpected checkpoint');}}).prepare(root,require('../shared/public-upgrade-fixture').publicationFixture());
-  const metadata=generated.metadata,proof=JSON.parse(generated.proof),security=require('../../config/gitlab/security-release.json');
+  const metadata=generated.metadata,proof=JSON.parse(generated.proof),security=require('../../infrastructure/gitlab/security-release.json');
   const jobs = proof.publication.jobs.map(row => ({...row, pipeline: {id: row.pipelineId}, commit: {id: row.sourceRevision}}));
   return {metadata, proof, security, jobs};
 }
@@ -23,7 +23,7 @@ test('sanitized public proof round-trips through shared native authority without
   assert(!payload.toString().includes('must-never-publish'));
   assert(!payload.toString().includes('private-fixture-password'));
   assert(!payload.toString().includes('registry.example.invalid'));
-  const {HostReleaseAuthorityService}=require('../../dist/modules/host/releaseAuthority.service');
+  const {HostReleaseAuthorityService}=require('../../apps/bootstrapper/dist/modules/host/releaseAuthority.service');
   const accepted=new HostReleaseAuthorityService({}).publicInputs(metadata,payload,security);
   assert.equal(accepted.release.imageId,proof.release.imageId);
 });
@@ -38,7 +38,7 @@ test('publisher refuses an untested transition, failed runtime check or false pr
 
 test('public monorepo authority retains only validated v2 fixture boundary and refuses substituted source or attempt',()=>{
   const {metadata,proof,jobs}=fixture(),released=proof.release,value=proof.evidence;
-  const lifecycle=require('../../dist/modules/release/guidedPreviewEvidence'),beta=require('../shared/system-beta-evidence-fixture').proof();
+  const lifecycle=require('../../apps/bootstrapper/dist/modules/release/guidedPreviewEvidence'),beta=require('../shared/system-beta-evidence-fixture').proof();
   released.sourceLayout='system-monorepo-v1';released.wizardSourceTree='f'.repeat(40);delete released.wizardRevision;
   Object.assign(value,{sourceLayout:released.sourceLayout,sourceTree:released.sourceTree,wizardSourceTree:released.wizardSourceTree,
     ciIdentity:{projectId:released.projectId,pipelineId:released.pipelineId,candidateJobId:released.candidateJobId}});
@@ -48,7 +48,7 @@ test('public monorepo authority retains only validated v2 fixture boundary and r
   beta.setup.sourceCommit=released.sourceRevision;beta.beta.stoppedThroughPipelineId=released.pipelineId;
   for(const row of [beta.beta.deployment,beta.beta.stopped])Object.assign(row,{sourceCommit:released.sourceRevision,pipelineId:released.pipelineId,generation:'p'+released.pipelineId+'-j201'});
   value.images.runner='sha256:'+'4'.repeat(64);
-  const security=require('../../config/gitlab/security-release.json'),upgrade=value.evidence.gitlabUpgrade;
+  const security=require('../../infrastructure/gitlab/security-release.json'),upgrade=value.evidence.gitlabUpgrade;
   Object.assign(upgrade,{fromImage:security.fromImage,toImage:security.toImage,runnerImage:security.runner.toImage,
     runnerImageId:value.images.runner,fromRunnerImageId:'sha256:'+'1'.repeat(64),runnerVersion:security.runner.toVersion,
     helperImage:security.runner.helperImage,helperImageId:'sha256:'+'2'.repeat(64),fromHelperImageId:'sha256:'+'3'.repeat(64),
@@ -66,20 +66,23 @@ test('public monorepo authority retains only validated v2 fixture boundary and r
   }
 });
 
-test('future public-upgrade fixture carries real original Beta observations without moving them to restored host',()=>{
+for (const sourceLayout of ['system-monorepo-v1','system-monorepo-v2']) test('future public-upgrade fixture retains original Beta observations for '+sourceLayout,()=>{
   const value=require('../shared/public-upgrade-fixture').publicationFixture(),spec=value.spec,beta=require('../shared/system-beta-evidence-fixture').proof();
-  spec.sourceLayout='system-monorepo-v1';spec.wizardSourceTree='f'.repeat(40);delete spec.wizardSourceRevision;
+  spec.sourceLayout=sourceLayout;spec.wizardSourceTree='f'.repeat(40);delete spec.wizardSourceRevision;
+  beta.sourceLayout=sourceLayout;
   beta.productionImageId=spec.images.wizard.id;beta.productionRetained.runningImage=spec.images.wizard.id;
   Object.assign(beta.candidate,{sourceCommit:spec.sourceRevision,sourceTree:spec.sourceTree,wizardSourceTree:spec.wizardSourceTree,
     helperImage:spec.images.candidate.id,wizardImageId:spec.images.wizard.id,fixturePipelineId:spec.ciIdentity.pipelineId,fixtureCandidateJobId:spec.ciIdentity.candidateJobId});
   beta.setup.sourceCommit=spec.sourceRevision;beta.beta.stoppedThroughPipelineId=spec.ciIdentity.pipelineId;
   for(const row of [beta.beta.deployment,beta.beta.stopped])Object.assign(row,{sourceCommit:spec.sourceRevision,pipelineId:spec.ciIdentity.pipelineId,generation:'p'+spec.ciIdentity.pipelineId+'-j201'});
-  value.guidedOrigin={runId:'e'.repeat(24),guidedPreview:beta,results:[...require('../../dist/modules/release/guidedPreviewEvidence').stagesV2,'recovery-original-host-removed','cleanup'].map(name=>({name,status:'passed'}))};
-  const {PublicUpgradePublicationService}=require('../../dist/modules/testing/publicUpgradePublication.service');
+  value.guidedOrigin={runId:'e'.repeat(24),guidedPreview:beta,results:[...require('../../apps/bootstrapper/dist/modules/release/guidedPreviewEvidence').stagesV2,'recovery-original-host-removed','cleanup'].map(name=>({name,status:'passed'}))};
+  const {PublicUpgradePublicationService}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradePublication.service');
   const service=new PublicUpgradePublicationService({verify(){throw Error('unexpected checkpoint');}});
   const published=JSON.parse(service.prepare(root,value).proof);
   assert.equal(runtime.evidence.validateEvidence(published.evidence,published.release),spec.images.candidate.id);
   assert.equal(published.evidence.guidedPreviewReceipt.runId,value.guidedOrigin.runId);
+  assert.equal(published.source.sourceLayout,sourceLayout);
+  assert.equal(published.evidence.guidedPreviewReceipt.sourceLayout,sourceLayout);
   assert.equal(published.evidence.evidence.guidedPreview,undefined);
   assert.equal(published.evidence.guidedPreviewReceipt.evidence.guidedPreview.verifier.mode,'contract-fixture');
   assert(!published.evidence.results.some(row=>row.name==='system-beta-native-deploy'));

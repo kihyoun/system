@@ -1,3 +1,4 @@
+import { checkoutResource } from '../../common/runtime/checkoutLayout';
 import fs from 'node:fs';
 import { cliFileRoute } from '../project-ci/cliFileEvidence';
 import path from 'node:path';
@@ -60,7 +61,7 @@ export class GitlabNativeApiService {
     }
 
     const script = fs.readFileSync(
-      path.join(value.checkout, 'tools/gitlab/bootstrap-token.rb'),
+      checkoutResource(value.checkout, 'tools/gitlab/bootstrap-token.rb'),
       'utf8',
     );
     let output: string;

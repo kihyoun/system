@@ -1,3 +1,4 @@
+import { sourceBootstrapperRoot } from '../../common/runtime/installationPaths';
 import { verifyPublicPayload } from '../../common/publicPayload';
 import { Inject, Injectable } from '@nestjs/common';
 import * as fs from 'node:fs';
@@ -68,8 +69,8 @@ export class NpmPublicationService {
     const pipelineId = environmentId(env.CI_PIPELINE_ID);
     const packageJobId = environmentId(env.CI_JOB_ID);
     run('git', ['diff', '--quiet', 'HEAD', '--', '.']);
-    verifyPublicPayload(root);
-    const directory = root;
+    const directory = sourceBootstrapperRoot(root);
+    verifyPublicPayload(directory);
     const metadata = record(
       JSON.parse(readArtifact(path.join(directory, 'package.json')).toString()),
     );

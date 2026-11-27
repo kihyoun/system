@@ -1,3 +1,4 @@
+import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { validateUpgradeGraph } from './upgradeGraph';
@@ -71,22 +72,21 @@ export class HostReleaseAuthorityService {
       releaseBytes = Buffer.from(JSON.stringify(value.release, null, 2) + '\n'),
       evidenceBytes = Buffer.from(JSON.stringify(value.evidence, null, 2) + '\n');
     const { release: r, evidence } = this.inputs(releaseBytes, evidenceBytes, security);
-    const identities =
-      r.sourceLayout === 'system-monorepo-v1'
-        ? [
-            ['sourceRevision', 'revision'],
-            ['sourceTree', 'tree'],
-            ['sourceLayout', 'sourceLayout'],
-            ['wizardSourceTree', 'wizardSourceTree'],
-          ]
-        : [
-            ['sourceRevision', 'revision'],
-            ['sourceTree', 'tree'],
-            ['wizardRevision', 'wizardRevision'],
-          ];
+    const identities = isMonorepoSourceLayout(r.sourceLayout)
+      ? [
+          ['sourceRevision', 'revision'],
+          ['sourceTree', 'tree'],
+          ['sourceLayout', 'sourceLayout'],
+          ['wizardSourceTree', 'wizardSourceTree'],
+        ]
+      : [
+          ['sourceRevision', 'revision'],
+          ['sourceTree', 'tree'],
+          ['wizardRevision', 'wizardRevision'],
+        ];
     ensure(
       identities.every(([key, field]) => r[key] === source[field]) &&
-        (r.sourceLayout === 'system-monorepo-v1'
+        (isMonorepoSourceLayout(r.sourceLayout)
           ? source.wizardRevision === undefined
           : source.sourceLayout === undefined && source.wizardSourceTree === undefined) &&
         [
@@ -276,7 +276,7 @@ export class HostReleaseAuthorityService {
       'successor-migration-evidence-mismatch',
     );
 
-    if (release.sourceLayout === 'system-monorepo-v1') {
+    if (isMonorepoSourceLayout(release.sourceLayout)) {
       ensure(
         imageId(release.wizardImageId) && images.wizard === release.wizardImageId,
         'successor-Wizard-release-evidence-mismatch',
@@ -285,7 +285,7 @@ export class HostReleaseAuthorityService {
         createEvidence(security as unknown as SecurityProfile, this.lifecycle).validateEvidence(
           parseProof(evidence),
           {
-            sourceLayout: 'system-monorepo-v1',
+            sourceLayout: release.sourceLayout,
             sourceRevision: String(release.sourceRevision),
             sourceTree: String(release.sourceTree),
             wizardSourceTree: String(release.wizardSourceTree),

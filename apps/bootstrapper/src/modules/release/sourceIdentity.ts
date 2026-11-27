@@ -1,4 +1,9 @@
-import type { Execute, SourceIdentity } from './types';
+import {
+  isMonorepoSourceLayout,
+  sourceWizardPath,
+  sourceWizardPaths,
+} from '../../common/runtime/sourceLayout';
+import type { Execute, SourceIdentity, WizardSourceIdentity } from './types';
 export const revision = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 export const imageId = (value: unknown): value is string =>
@@ -33,7 +38,7 @@ export function readSourceIdentity(value: unknown): SourceIdentity {
   }
 
   if (
-    row.sourceLayout !== 'system-monorepo-v1' ||
+    !isMonorepoSourceLayout(row.sourceLayout) ||
     !revision(row.wizardSourceTree) ||
     row.wizardRevision !== undefined
   ) {
@@ -47,44 +52,90 @@ export function readSourceIdentity(value: unknown): SourceIdentity {
     wizardSourceTree: row.wizardSourceTree,
   };
 }
+/** Consume the complete git ls-tree result for both possible Wizard paths. */
+export function readTrackedWizardSource(entry: string): WizardSourceIdentity {
+  const legacy = /^160000 commit ([a-f0-9]{40})\twizard$/.exec(entry);
+
+  if (legacy) {
+    return { wizardRevision: legacy[1] };
+  }
+
+  const tree = /^040000 tree ([a-f0-9]{40})\t(wizard|apps\/wizard)$/.exec(entry);
+
+  if (!tree) {
+    throw Error('A single tracked Wizard source tree or historical gitlink is required.');
+  }
+
+  return {
+    sourceLayout: tree[2] === sourceWizardPaths[0] ? 'system-monorepo-v1' : 'system-monorepo-v2',
+    wizardSourceTree: tree[1],
+  };
+}
+
+/** Select the regular Wizard tree from GitLab's exact-commit directory rows. */
+export function readGitlabWizardSource(
+  rows: Record<string, unknown>[],
+): Extract<WizardSourceIdentity, { sourceLayout: string }> {
+  const candidates = rows.filter(
+    (row) => row.path === sourceWizardPaths[0] || row.path === sourceWizardPaths[1],
+  );
+  const row = candidates[0];
+
+  if (
+    candidates.length !== 1 ||
+    row.type !== 'tree' ||
+    row.mode !== '040000' ||
+    !revision(row.id)
+  ) {
+    throw Error('A single regular GitLab Wizard tree is required.');
+  }
+
+  return {
+    sourceLayout: row.path === sourceWizardPaths[0] ? 'system-monorepo-v1' : 'system-monorepo-v2',
+    wizardSourceTree: row.id,
+  };
+}
+
+export function wizardTreeEntry(source: SourceIdentity): string {
+  const filename = sourceWizardPath(source.sourceLayout);
+  return (
+    (source.sourceLayout === undefined
+      ? '160000 commit ' + source.wizardRevision
+      : '040000 tree ' + source.wizardSourceTree) +
+    '\t' +
+    filename
+  );
+}
+
 export function checkoutIdentity(
   root: string,
   expectedRevision: string,
   execute: Execute,
 ): SourceIdentity {
-  const git = (...args: string[]) => execute('git', args, { cwd: root });
+  const git = (...args: string[]) =>
+    execute('git', args, { cwd: root, env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' } });
   const sourceRevision = git('rev-parse', 'HEAD');
   const sourceTree = git('rev-parse', 'HEAD^{tree}');
-  const entry = git('ls-tree', 'HEAD', 'wizard');
 
   if (sourceRevision !== expectedRevision || !revision(sourceRevision) || !revision(sourceTree)) {
     throw Error('Publication checkout/source mismatch.');
   }
 
-  const legacy = /^160000 commit ([a-f0-9]{40})\twizard$/.exec(entry);
-
-  if (legacy) {
-    return { sourceRevision, sourceTree, wizardRevision: legacy[1] };
-  }
-
-  const tree = /^040000 tree ([a-f0-9]{40})\twizard$/.exec(entry);
-
-  if (!tree) {
-    throw Error('A tracked Wizard source tree or historical gitlink is required.');
-  }
-
-  return {
-    sourceLayout: 'system-monorepo-v1',
-    sourceRevision,
-    sourceTree,
-    wizardSourceTree: tree[1],
-  };
+  const wizard = readTrackedWizardSource(git('ls-tree', 'HEAD', ...sourceWizardPaths));
+  return wizard.sourceLayout === undefined
+    ? { sourceRevision, sourceTree, wizardRevision: wizard.wizardRevision }
+    : {
+        sourceLayout: wizard.sourceLayout,
+        sourceRevision,
+        sourceTree,
+        wizardSourceTree: wizard.wizardSourceTree,
+      };
 }
+
 export function wizardImageRevision(source: SourceIdentity): string {
-  return source.sourceLayout === 'system-monorepo-v1'
-    ? source.sourceRevision
-    : source.wizardRevision;
+  return source.sourceLayout === undefined ? source.wizardRevision : source.sourceRevision;
 }
+
 export function verifyCheckout(source: SourceIdentity, root: string, execute: Execute): void {
   const actual = checkoutIdentity(root, source.sourceRevision, execute);
 

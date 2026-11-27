@@ -888,7 +888,7 @@ export class GitlabCleanupBackend {
         proof.images.wizard !== release.wizardImageId ||
         !imageId(release.imageId) ||
         !imageId(release.wizardImageId) ||
-        (source.sourceLayout === 'system-monorepo-v1' &&
+        (source.sourceLayout !== undefined &&
           (source.sourceLayout !== proof.sourceLayout ||
             source.sourceTree !== proof.sourceTree ||
             source.wizardSourceTree !== proof.wizardSourceTree ||

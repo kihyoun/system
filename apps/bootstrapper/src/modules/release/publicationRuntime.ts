@@ -1,5 +1,5 @@
+import { checkoutResource } from '../../common/runtime/checkoutLayout';
 import fs from 'node:fs';
-import path from 'node:path';
 import { nativeProcess, type ProcessRunner } from '../../common/runtime/process';
 import { publicationCommand } from './command';
 import { createEvidence } from './evidence';
@@ -14,7 +14,7 @@ import type { SecurityProfile } from './types';
 export function readPublicationProfile(root: string): SecurityProfile {
   const profile = publicationRecord(
       JSON.parse(
-        fs.readFileSync(path.join(root, 'config/gitlab/security-release.json'), 'utf8'),
+        fs.readFileSync(checkoutResource(root, 'config/gitlab/security-release.json'), 'utf8'),
       ) as unknown,
     ),
     runner = publicationRecord(profile.runner);

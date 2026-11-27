@@ -1,3 +1,4 @@
+import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import { Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -222,7 +223,7 @@ export class PublicUpgradeSelectionService {
           schemaVersion: 1,
           sourceCommit: source.revision,
           sourceTree: source.tree,
-          ...(source.sourceLayout === 'system-monorepo-v1'
+          ...(isMonorepoSourceLayout(source.sourceLayout)
             ? { sourceLayout: source.sourceLayout, wizardSourceTree: source.wizardSourceTree }
             : { wizardSourceRevision: source.wizardRevision }),
           images,

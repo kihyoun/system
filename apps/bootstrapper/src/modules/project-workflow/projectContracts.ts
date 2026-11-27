@@ -1,3 +1,4 @@
+import type { MonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import type { PreviewSettings } from '../project-lifecycle/previewSettings';
 
 export type NamespaceId = string | number;
@@ -150,6 +151,8 @@ export interface PreviewSourceProject {
   path: string;
   defaultBranch: string;
   sourceRevision: string;
+  sourceLayout?: MonorepoSourceLayout;
+  wizardSourceTree?: string;
 }
 
 export interface NativeProjectResult {

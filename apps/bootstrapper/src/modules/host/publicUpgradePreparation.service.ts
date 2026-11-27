@@ -1,3 +1,4 @@
+import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import { checkoutConfiguration, checkoutUpgradeGraph } from '../../common/runtime/checkoutLayout';
 import { readPrivateInput } from './privateInput';
 import fs from 'node:fs';
@@ -133,9 +134,9 @@ export class PublicUpgradePreparationService {
       {
         sourceRevision: source.revision,
         sourceTree: source.tree,
-        ...(source.sourceLayout
-          ? { sourceLayout: source.sourceLayout, wizardSourceTree: source.wizardSourceTree }
-          : { wizardRevision: source.wizardRevision }),
+        sourceLayout: source.sourceLayout,
+        wizardSourceTree: source.wizardSourceTree,
+        wizardRevision: source.wizardRevision,
       },
       checkout,
     );
@@ -186,7 +187,7 @@ export class PublicUpgradePreparationService {
         image.Id === expected.imageId &&
           labels['org.opencontainers.image.revision'] ===
             source[
-              role === 'controller' || source.sourceLayout === 'system-monorepo-v1'
+              role === 'controller' || isMonorepoSourceLayout(source.sourceLayout)
                 ? 'revision'
                 : 'wizardRevision'
             ] &&

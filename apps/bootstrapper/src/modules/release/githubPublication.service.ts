@@ -1,3 +1,5 @@
+import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
+import { sourceResourcePath } from '../../common/runtime/checkoutLayout';
 import { acceptedCliArtifact } from './githubCliArtifact';
 import { publicUpgradeAssets, type PublicUpgradePolicy } from './publicUpgradeAssets';
 import { Inject, Injectable } from '@nestjs/common';
@@ -37,9 +39,11 @@ export class GithubPublicationService {
     const ci = githubContext(env, root, this.ports.images.context),
       { released, proof } = this.ports.images.readEvidence(root, ci, env);
     requireValue(
-      released.sourceLayout === 'system-monorepo-v1',
+      isMonorepoSourceLayout(released.sourceLayout),
       'Publish historical releases with their own accepted source; this publisher requires the monorepo CLI artifact.',
     );
+    const sourcePath = (relative: string) =>
+      released.sourceLayout === 'system-monorepo-v2' ? sourceResourcePath(relative) : relative;
     const origin = new URL(env.CI_API_V4_URL ?? '');
     requireValue(
       origin.protocol === 'https:' &&
@@ -97,7 +101,9 @@ export class GithubPublicationService {
         ci.tag +
         '/docs/QUICKSTART.md) and the versioned metadata asset.\n',
     );
-    const template = bounded(path.join(root, 'tools/quickstart/quickstart.sh')).toString();
+    const template = bounded(
+      path.join(root, sourcePath('tools/quickstart/quickstart.sh')),
+    ).toString();
     const marker =
       'const ACCEPTED_RELEASE_TAG = null; // Replaced only in the accepted public release asset.';
     requireValue(
@@ -124,7 +130,7 @@ export class GithubPublicationService {
     const metadata = publicMetadata(ci, released, publication, undefined, notes, quickstart);
     const cliAssets: Record<string, Buffer> = {};
 
-    if (released.sourceLayout === 'system-monorepo-v1') {
+    if (isMonorepoSourceLayout(released.sourceLayout)) {
       const job = jobs.find((row) => row.name === 'test:npm-package')!;
       const receiptPath = 'test-results/npm-package/receipt.json';
       const receiptBytes = bounded(path.join(root, receiptPath));
@@ -158,7 +164,9 @@ export class GithubPublicationService {
       metadata,
       released,
       proof,
-      JSON.parse(bounded(path.join(root, 'config/releases/upgrade-paths.json')).toString()),
+      JSON.parse(
+        bounded(path.join(root, sourcePath('config/releases/upgrade-paths.json'))).toString(),
+      ),
       jobs,
       this.ports.upgrade,
     );
@@ -174,9 +182,11 @@ export class GithubPublicationService {
         '--',
         'VERSION',
         'CHANGELOG.md',
-        'tools/quickstart/quickstart.sh',
-        'config/releases/upgrade-paths.json',
-        'src/modules/release/publicUpgradeAssets.ts',
+        ...[
+          'tools/quickstart/quickstart.sh',
+          'config/releases/upgrade-paths.json',
+          'src/modules/release/publicUpgradeAssets.ts',
+        ].map(sourcePath),
       ],
       { cwd: root },
     );

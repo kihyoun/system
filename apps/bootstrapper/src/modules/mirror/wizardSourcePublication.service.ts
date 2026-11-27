@@ -1,5 +1,7 @@
 // Publish an exact System gitlink before mirroring its parent commit. This is
 // separate from the Wizard's default-branch publisher and never advances it.
+import { sourceWizardPaths } from '../../common/runtime/sourceLayout';
+import { readTrackedWizardSource } from '../release/sourceIdentity';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,17 +29,8 @@ export function sourceKind(env: NodeJS.ProcessEnv, git: SourceGit): 'tree' | 'gi
     throw Error('Source publication checkout does not match the pipeline.');
   }
 
-  const row = git(['ls-tree', 'HEAD', '--', 'wizard']);
-
-  if (/^040000 tree [a-f0-9]{40}\twizard$/.test(row)) {
-    return 'tree';
-  }
-
-  if (/^160000 commit [a-f0-9]{40}\twizard$/.test(row)) {
-    return 'gitlink';
-  }
-
-  throw Error('An exact Wizard source tree or historical gitlink is required.');
+  const source = readTrackedWizardSource(git(['ls-tree', 'HEAD', '--', ...sourceWizardPaths]));
+  return source.sourceLayout === undefined ? 'gitlink' : 'tree';
 }
 
 export function publicationContext(
@@ -67,12 +60,12 @@ export function publicationContext(
     return null;
   }
 
-  const row = /^160000 commit ([a-f0-9]{40})\twizard$/.exec(
-    git(['ls-tree', 'HEAD', '--', 'wizard']),
+  const sourceIdentity = readTrackedWizardSource(
+    git(['ls-tree', 'HEAD', '--', ...sourceWizardPaths]),
   );
 
   if (
-    !row ||
+    sourceIdentity.sourceLayout !== undefined ||
     git(['config', '--blob', 'HEAD:.gitmodules', '--get', 'submodule.wizard.path']) !== 'wizard'
   ) {
     throw Error('An exact Wizard gitlink is required.');
@@ -117,9 +110,9 @@ export function publicationContext(
     pipelineId: Number(env.CI_PIPELINE_ID),
     publicationJobId: Number(env.CI_JOB_ID),
     systemRevision: env.CI_COMMIT_SHA,
-    wizardRevision: row[1],
+    wizardRevision: sourceIdentity.wizardRevision,
     repository,
-    ref: 'refs/heads/system-release/' + row[1],
+    ref: 'refs/heads/system-release/' + sourceIdentity.wizardRevision,
   };
 }
 

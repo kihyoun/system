@@ -6,7 +6,7 @@ import {
   hostComponents,
   hostRequiredJobs,
 } from './releaseAuthority.service';
-import { record, imageId, positive } from '../release/sourceIdentity';
+import { record, imageId, positive, readSourceIdentity } from '../release/sourceIdentity';
 import { canonicalDigest, recoveryReference } from './recoveryManifest';
 type Row = Record<string, unknown>;
 export interface CandidateGitLabApi {
@@ -187,7 +187,7 @@ export class CandidateAuthorityService {
         prefix + '/jobs/' + publication.id + '/artifacts/test-results/dockerhub/release.json',
       ),
       value = record(JSON.parse(bytes.toString()));
-    const monorepo = release.sourceLayout === 'system-monorepo-v1',
+    const monorepo = readSourceIdentity(release).sourceLayout !== undefined,
       keys = monorepo
         ? [
             'projectId',

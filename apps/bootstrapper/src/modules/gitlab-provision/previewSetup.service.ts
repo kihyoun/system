@@ -1,3 +1,5 @@
+import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
+import { readGitlabWizardSource } from '../release/sourceIdentity';
 import { Injectable } from '@nestjs/common';
 import { GitlabCredentialService } from './credential.service';
 import { GitlabNativeApiService, type GitlabMethod } from './nativeApi.service';
@@ -153,11 +155,15 @@ export class PreviewSetupService {
         );
 
       if (action === 'preflight') {
+        requirePreview(
+          (input.sourceLayout === undefined || isMonorepoSourceLayout(input.sourceLayout)) &&
+            (input.systemSource === undefined || input.systemSource === true),
+          'Unsupported System source layout.',
+        );
+        const sharedSource =
+          input.systemSource === true || isMonorepoSourceLayout(input.sourceLayout);
         const available = await this.runners(request, 'runners/all?per_page=100&status=online');
-        const tags =
-          input.sourceLayout === 'system-monorepo-v1'
-            ? ['docker']
-            : ['docker', 'wizard-source-primary'];
+        const tags = sharedSource ? ['docker'] : ['docker', 'wizard-source-primary'];
         requirePreview(
           available.some((row) => this.tags(row, tags)),
           'An online Docker runner with source access is required.',
@@ -181,8 +187,9 @@ export class PreviewSetupService {
             'Select an existing private source with its native CI and merge gates enabled.',
           );
           let sourceRevision: unknown = null;
+          let wizard: ReturnType<typeof readGitlabWizardSource> | undefined;
 
-          if (input.sourceLayout === 'system-monorepo-v1') {
+          if (sharedSource) {
             const branch = previewRow(
               await request(
                 'GET',
@@ -198,17 +205,17 @@ export class PreviewSetupService {
                 /^[a-f0-9]+$/.test(sha),
               'Protect the shared System default branch.',
             );
-            const tree = previewRows(
-              await request(
-                'GET',
-                `projects/${project.id}/repository/tree?ref=${sha}&per_page=100`,
-              ),
-            );
+            const route = `projects/${project.id}/repository/tree?ref=${sha}`;
+            const root = previewRows(await request('GET', route + '&per_page=100'));
+            const apps = root.some(
+              (row) => row.path === 'apps' && row.type === 'tree' && row.mode === '040000',
+            )
+              ? previewRows(await request('GET', route + '&path=apps&per_page=100'))
+              : [];
+            wizard = readGitlabWizardSource([...root, ...apps]);
             requirePreview(
-              tree.some(
-                (row) => row.path === 'wizard' && row.type === 'tree' && row.mode === '040000',
-              ),
-              'The selected System source must contain the regular Wizard tree.',
+              input.sourceLayout === undefined || wizard.sourceLayout === input.sourceLayout,
+              'The selected System source must contain the regular Wizard tree at its declared path.',
             );
             sourceRevision = sha;
           }
@@ -219,6 +226,7 @@ export class PreviewSetupService {
             namespaceId: previewRow(project.namespace).id,
             defaultBranch: project.default_branch,
             sourceRevision,
+            ...(input.systemSource === true ? wizard : {}),
           });
           requirePreview(
             (await this.runners(request, `projects/${project.id}/runners?per_page=100`)).some(
@@ -230,7 +238,7 @@ export class PreviewSetupService {
         return {
           namespaceId: selected.id,
           runnerReady: true,
-          ...(input.sourceLayout === 'system-monorepo-v1' ? { projects } : {}),
+          ...(sharedSource ? { projects } : {}),
         };
       }
 

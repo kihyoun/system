@@ -1,3 +1,4 @@
+import type { MonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import { readSourceIdentity, record, wizardImageRevision } from './sourceIdentity';
 import type { CiIdentity } from './types';
 
@@ -6,7 +7,7 @@ export type PublicSource = {
   revision: string;
   tree: string;
 } & (
-  | { sourceLayout: 'system-monorepo-v1'; wizardSourceTree: string }
+  | { sourceLayout: MonorepoSourceLayout; wizardSourceTree: string }
   | { wizardRepository: string; wizardRevision: string }
 );
 
@@ -33,7 +34,7 @@ export function publicSource(
     tree: source.sourceTree,
   };
 
-  if (source.sourceLayout === 'system-monorepo-v1') {
+  if (source.sourceLayout !== undefined) {
     if (historicalSource !== undefined && historicalSource !== null) {
       throw Error('Monorepo releases must not carry a separate Wizard source receipt.');
     }

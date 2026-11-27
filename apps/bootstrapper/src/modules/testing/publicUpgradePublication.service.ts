@@ -1,3 +1,5 @@
+import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
+import { checkoutResource } from '../../common/runtime/checkoutLayout';
 import { Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,7 +34,7 @@ export class PublicUpgradePublicationService {
       previousImages = record(previous.images);
     const graph = record(
       JSON.parse(
-        fs.readFileSync(path.join(checkout, 'config/releases/upgrade-paths.json'), 'utf8'),
+        fs.readFileSync(checkoutResource(checkout, 'config/releases/upgrade-paths.json'), 'utf8'),
       ),
     );
     const transitions = graph.transitions as Row[];
@@ -42,11 +44,11 @@ export class PublicUpgradePublicationService {
       revision: spec.sourceRevision,
       tree: spec.sourceTree,
     };
-    const shared = spec.sourceLayout === 'system-monorepo-v1';
+    const shared = isMonorepoSourceLayout(spec.sourceLayout);
     Object.assign(
       source,
       shared
-        ? { sourceLayout: 'system-monorepo-v1', wizardSourceTree: spec.wizardSourceTree }
+        ? { sourceLayout: spec.sourceLayout, wizardSourceTree: spec.wizardSourceTree }
         : { wizardRevision: spec.wizardSourceRevision },
     );
     const specImages = record(spec.images);
@@ -92,7 +94,7 @@ export class PublicUpgradePublicationService {
       rollbackVerified: true,
     };
     const security: unknown = JSON.parse(
-      fs.readFileSync(path.join(checkout, 'config/gitlab/security-release.json'), 'utf8'),
+      fs.readFileSync(checkoutResource(checkout, 'config/gitlab/security-release.json'), 'utf8'),
     );
 
     if (transitions.some((row) => row.databaseMigration && row.to === edge.to)) {
@@ -164,7 +166,7 @@ export class PublicUpgradePublicationService {
         guided = record(origin.guidedPreview);
       ensure(guided.version === 2 && origin.runId !== fixture.runId, 'shared-beta-origin-required');
       Object.assign(evidence, {
-        sourceLayout: 'system-monorepo-v1',
+        sourceLayout: spec.sourceLayout,
         sourceTree: spec.sourceTree,
         wizardSourceTree: spec.wizardSourceTree,
         ciIdentity: spec.ciIdentity,
@@ -173,7 +175,7 @@ export class PublicUpgradePublicationService {
       evidence.guidedPreviewReceipt = {
         format: 'system-guided-preview-origin-v1',
         runId: origin.runId,
-        sourceLayout: 'system-monorepo-v1',
+        sourceLayout: spec.sourceLayout,
         sourceRevision: source.revision,
         sourceTree: spec.sourceTree,
         wizardSourceTree: spec.wizardSourceTree,
@@ -200,7 +202,7 @@ export class PublicUpgradePublicationService {
       sourceTree: source.tree,
       ...record(spec.ciIdentity),
       ...(shared
-        ? { sourceLayout: 'system-monorepo-v1', wizardSourceTree: source.wizardSourceTree }
+        ? { sourceLayout: spec.sourceLayout, wizardSourceTree: source.wizardSourceTree }
         : { wizardRevision: source.wizardRevision }),
       imageId: images.controller.imageId,
       wizardImageId: images.wizard.imageId,

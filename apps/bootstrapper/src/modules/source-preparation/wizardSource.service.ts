@@ -1,4 +1,10 @@
 // Export committed blobs only; never copy the active Wizard working directory.
+import {
+  isMonorepoSourceLayout,
+  sourceWizardPath,
+  sourceWizardPaths,
+} from '../../common/runtime/sourceLayout';
+import { readTrackedWizardSource } from '../release/sourceIdentity';
 import { cliRecipeFiles } from '../project-ci/cliRecipe';
 import { Injectable } from '@nestjs/common';
 import fs from 'node:fs';
@@ -55,7 +61,7 @@ export function validate(value: unknown): SourceSnapshot {
   if (
     snapshot.version === 1
       ? snapshot.sourceLayout !== undefined || snapshot.wizardSourceTree !== undefined
-      : snapshot.sourceLayout !== 'system-monorepo-v1' ||
+      : !isMonorepoSourceLayout(snapshot.sourceLayout) ||
         !/^[a-f0-9]{40}$/.test(snapshot.wizardSourceTree || '')
   ) {
     throw Error('Invalid Wizard source layout.');
@@ -141,6 +147,7 @@ export function pack(
     return execFileSync(
       'git',
       [
+        '--no-replace-objects',
         '-c',
         'safe.directory=' + cwd,
         '-C',
@@ -151,25 +158,34 @@ export function pack(
       { maxBuffer: 16000000 },
     );
   };
-  const entry = git(root, ['ls-tree', 'HEAD', 'wizard']).toString().trim();
-  const match = /^160000 commit ([a-f0-9]{40})\twizard$/.exec(entry);
-  const tree = /^040000 tree ([a-f0-9]{40})\twizard$/.exec(entry);
-
-  if (!match && !tree) {
-    throw Error('System must contain a committed Wizard tree or historical gitlink.');
-  }
-
-  const sourceRevision = tree ? git(root, ['rev-parse', 'HEAD']).toString().trim() : match![1];
-  const wizard = tree ? root : path.join(root, 'wizard');
+  const source = readTrackedWizardSource(
+    git(root, ['ls-tree', 'HEAD', ...sourceWizardPaths])
+      .toString()
+      .trim(),
+  );
+  const shared = source.sourceLayout !== undefined;
+  const sourceRevision = shared
+    ? git(root, ['rev-parse', 'HEAD']).toString().trim()
+    : source.wizardRevision;
+  const wizard = shared ? root : path.join(root, sourceWizardPath());
   let identity: SourceIdentity & {
     version: number;
     sourceRevision: string;
     cliArtifact?: CliCompanion;
-  } = tree
-    ? { version: 2, sourceRevision, sourceLayout: 'system-monorepo-v1', wizardSourceTree: tree[1] }
+  } = shared
+    ? {
+        version: 2,
+        sourceRevision,
+        sourceLayout: source.sourceLayout,
+        wizardSourceTree: source.wizardSourceTree,
+      }
     : { version: 1, sourceRevision };
   const files: SourceFile[] = [];
-  for (const entry of git(wizard, ['ls-tree', '-rz', tree ? tree[1] : sourceRevision])
+  for (const entry of git(wizard, [
+    'ls-tree',
+    '-rz',
+    shared ? source.wizardSourceTree : sourceRevision,
+  ])
     .toString()
     .split('\0')
     .filter(Boolean)) {
@@ -199,7 +215,7 @@ export function pack(
   }
 
   if (files.some((file) => file.path === '.gitlab/producer-v3.json')) {
-    if (!tree) {
+    if (!shared) {
       throw Error('CLI companion export requires the shared source layout.');
     }
 
@@ -273,7 +289,7 @@ export function verifyCommitted(root: string, snapshot: unknown): SourceSnapshot
   return value;
 }
 export function sourceMetadata(snapshot: SourceIdentity): SourceIdentity {
-  return snapshot.sourceLayout === 'system-monorepo-v1'
+  return isMonorepoSourceLayout(snapshot.sourceLayout)
     ? { sourceLayout: snapshot.sourceLayout, wizardSourceTree: snapshot.wizardSourceTree }
     : {};
 }
