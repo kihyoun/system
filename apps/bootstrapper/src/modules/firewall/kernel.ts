@@ -66,6 +66,18 @@ export class FirewallKernel {
       .stdout;
   }
 
+  legacyPresent(): boolean {
+    const known = ['portguard', 'f2b-ssh-protection', 'f2b-portguard'];
+    return rows(this.command(['-j', 'list', 'tables'])).some((row) => {
+      if (!row.table) {
+        return false;
+      }
+
+      const table = firewallObject(row.table);
+      return table.family === 'inet' && known.includes(String(table.name));
+    });
+  }
+
   inspect(now = Date.now()): KernelStatus {
     const all = rows(this.command(['-j', 'list', 'tables']));
     const names = all.flatMap((row) => (row.table ? [firewallObject(row.table)] : []));

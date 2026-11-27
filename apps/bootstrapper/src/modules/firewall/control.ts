@@ -18,7 +18,8 @@ export function controlPath(state: string): string {
 }
 
 function publicError(error: unknown) {
-  return error instanceof Error && /^firewall-[a-z0-9-]{1,100}$/.test(error.message)
+  return error instanceof Error &&
+    /^(?:invalid-|overlapping-|unsafe-)?firewall-[a-z0-9-]{1,100}$/.test(error.message)
     ? error.message
     : 'firewall-operation-unavailable';
 }
@@ -41,8 +42,8 @@ function readFrame(socket: net.Socket, maximum: number, receive: (raw: string) =
     const end = buffer.indexOf(10);
 
     if (end < 0) {
-return;
-}
+      return;
+    }
 
     socket.pause();
     receive(buffer.subarray(0, end).toString('utf8'));

@@ -4,7 +4,9 @@ import { nativeProcess, type ProcessRunner } from '../../common/runtime/process'
 import { cliPath } from '../../common/runtime/installationPaths';
 import { firewallRequire } from './address';
 import { controlPath } from './control';
-import type { FirewallService } from './firewall.service';
+import type { FirewallOrigin, FirewallService } from './firewall.service';
+import { firewallTable, renderFirewall } from './rules';
+import { durableDirectory } from '../storage/manifest';
 import { fileLock } from '../../common/runtime/fileLock';
 
 const marker = '# Managed by System Bootstrapper firewall v1';
@@ -45,8 +47,8 @@ function owned(filename: string): string | undefined {
   const stat = fs.lstatSync(filename, { throwIfNoEntry: false });
 
   if (!stat) {
-return undefined;
-}
+    return undefined;
+  }
 
   firewallRequire(
     stat.isFile() &&
@@ -63,8 +65,8 @@ return undefined;
 
 function publish(filename: string, payload: string): boolean {
   if (owned(filename) === payload) {
-return false;
-}
+    return false;
+  }
 
   fs.mkdirSync(path.dirname(filename), { mode: 0o755, recursive: true });
   firewallRequire(
@@ -105,7 +107,7 @@ export class FirewallProvisioning {
     return content;
   }
 
-  install(checkout: string, service: FirewallService, sshConnection?: string): unknown {
+  install(checkout: string, service: FirewallService, origin: FirewallOrigin): unknown {
     const state = service.store.state;
     const socket = controlPath(state);
     firewallRequire(Buffer.byteLength(socket) <= 100, 'firewall-control-path-too-long');
@@ -121,59 +123,157 @@ export class FirewallProvisioning {
       F2B_PID: quoted(path.join(path.dirname(service.layers.socket), 'fail2ban.pid')),
     };
     const target = (name: string) => path.join(this.systemRoot, 'etc/systemd/system', name);
-    const assigned = units
-      .map((unit) => ({
-        filename: target(unit),
-        payload: configured(this.source(checkout, unit), definitions),
-      }))
-      .concat({
-        filename: target('docker.service.d/40-system-bootstrapper-firewall.conf'),
-        payload: this.source(checkout, 'docker.conf'),
-      });
-    for (const file of assigned) {
-owned(file.filename);
-}
-
-    // Validate and activate before installing the boot dependency on Docker.
-    const lock = path.join(this.systemRoot, 'run', 'system-bootstrapper');
+    const assigned = units.map((unit) => ({
+      filename: target(unit),
+      payload: configured(this.source(checkout, unit), definitions),
+    }));
+    const dependency = {
+      filename: target('docker.service.d/40-system-bootstrapper-firewall.conf'),
+      payload: this.source(checkout, 'docker.conf'),
+    };
+    const lock = path.join(this.systemRoot, 'run/system-bootstrapper');
     fs.mkdirSync(lock, { recursive: true, mode: 0o700 });
     const release = fileLock(path.join(lock, 'firewall-install.lock'));
+    const managed = [
+      base + '.service',
+      base + '-control.socket',
+      base + '-refresh.timer',
+      base + '-fail2ban.service',
+    ];
     try {
-      const overview = service.execute('apply', undefined, { sshConnection });
-      const snapshots = assigned.map(({ filename, payload }) => ({
-        filename,
-        payload,
-        previous: owned(filename),
+      const jailFiles = [
+        'fail2ban.conf',
+        'jail.conf',
+        'action.d/observe.conf',
+        'jail.d/system-gitlab-ssh.conf',
+      ].map((name) => ({ filename: path.join(fail2ban, name) }));
+      const snapshots = [...assigned, dependency, ...jailFiles].map((file) => ({
+        ...file,
+        previous: owned(file.filename),
       }));
+      const previous = service.store.read();
+      const nativeBefore = service.kernel.inspect();
+      const initialLayer = service.layers.checkpoint();
+      const installedUnits = this.command([
+        'list-unit-files',
+        '--no-legend',
+        '--no-pager',
+        ...managed,
+      ])
+        .split('\n')
+        .map((line) => line.trim().split(/\s+/));
+      const enabled = new Set(
+        installedUnits.filter((row) => row[1] === 'enabled').map((row) => row[0]),
+      );
+      const initialActive = this.command([
+        'list-units',
+        '--no-legend',
+        '--no-pager',
+        '--state=active',
+        ...managed,
+      ])
+        .split('\n')
+        .map((line) => line.trim().split(/\s+/)[0]);
+      const recovery = path.join(service.store.directory, 'provision-recovery.json');
+      service.store.locked(() => {
+        firewallRequire(
+          !fs.lstatSync(recovery, { throwIfNoEntry: false }),
+          'firewall-provision-recovery-present',
+        );
+        fs.writeFileSync(
+          recovery,
+          JSON.stringify({
+            format: 'system-bootstrapper-firewall-provision-v1',
+            startedAt: new Date().toISOString(),
+            previousPolicy: previous.active ?? null,
+            activeUnits: initialActive.filter(Boolean),
+            enabledUnits: [...enabled],
+            ufwInitiallyEnabled: initialLayer.enabled,
+          }) + '\n',
+          { mode: 0o600, flag: 'wx', flush: true },
+        );
+        durableDirectory(service.store.directory);
+      });
+      let unitsAttempted = false;
+      let activationAttempted = false;
       try {
+        activationAttempted = true;
+        const overview = service.execute('apply', undefined, origin);
         this.prepareJails(checkout, service);
-        const changed = snapshots.map((file) => publish(file.filename, file.payload)).some(Boolean);
+        const changed = assigned.map((file) => publish(file.filename, file.payload)).some(Boolean);
 
         if (changed) {
-this.command(['daemon-reload']);
-}
+          this.command(['daemon-reload']);
+        }
 
-        this.command([
-          'enable',
-          '--now',
-          base + '.service',
-          base + '-control.socket',
-          base + '-refresh.timer',
-          base + '-fail2ban.service',
+        unitsAttempted = true;
+        this.command(['enable', '--now', ...managed]);
+        const running = this.command([
+          'list-units',
+          '--no-legend',
+          '--no-pager',
+          '--state=active',
+          ...managed,
         ]);
+        firewallRequire(
+          managed.every((unit) => running.split(/\s+/).includes(unit)),
+          'firewall-native-units-not-settled',
+        );
+
+        if (publish(dependency.filename, dependency.payload)) {
+          this.command(['daemon-reload']);
+        }
+
+        fs.unlinkSync(recovery);
         return overview;
       } catch (error) {
         try {
-          for (const { filename, previous } of snapshots) {
-            if (previous === undefined) {
+          if (unitsAttempted) {
+            for (const unit of [...managed].reverse()) {
+              if (!initialActive.includes(unit)) {
+                this.command(['stop', unit]);
+              }
+
+              if (!enabled.has(unit)) {
+                this.command(['disable', unit]);
+              }
+            }
+          }
+
+          for (const { filename, previous: prior } of snapshots.reverse()) {
+            if (prior === undefined) {
               if (owned(filename) !== undefined) {
-fs.unlinkSync(filename);
-}
+                fs.unlinkSync(filename);
+              }
             } else {
-              publish(filename, previous);
+              publish(filename, prior);
             }
           }
           this.command(['daemon-reload']);
+
+          if (activationAttempted) {
+            service.store.locked(() => {
+              const now = service.now(),
+                current = service.kernel.inspect(now);
+
+              if (nativeBefore.present && previous.active) {
+                service.kernel.apply(renderFirewall(previous.active, previous.network, true));
+                service.layers.syncJails(previous.active, previous.network.self);
+              } else if (!nativeBefore.present && current.present) {
+                service.kernel.apply('delete table inet ' + firewallTable + '\n');
+              } else {
+                firewallRequire(
+                  nativeBefore.present === current.present,
+                  'firewall-kernel-rollback-unconfirmed',
+                );
+              }
+
+              service.layers.restore(initialLayer);
+              service.store.write(previous);
+            });
+          }
+
+          fs.unlinkSync(recovery);
         } catch (rollback) {
           throw new AggregateError([error, rollback], 'firewall-provision-and-rollback-failed', {
             cause: error,

@@ -11,6 +11,8 @@ import { isFirewallOperation, serveFirewallControl } from '../modules/firewall/c
 import { FirewallModule } from '../modules/firewall/firewall.module';
 import { FirewallService } from '../modules/firewall/firewall.service';
 import { parsePolicy } from '../modules/firewall/policy';
+import { firewallOperator } from '../modules/firewall/operatorOrigin';
+import { FirewallLegacyMigration } from '../modules/firewall/legacyMigration';
 import { FirewallProvisioning } from '../modules/firewall/provision';
 import { firewallDigest } from '../modules/firewall/state';
 import { HostInstallService } from '../modules/host/install';
@@ -49,7 +51,7 @@ export async function firewallMain(args: readonly string[]): Promise<void> {
 
   if (!operation || operation === '--help') {
     process.stdout.write(
-      'system-bootstrapper firewall status|stats|show|set|verify|apply|reset|banned|ban|unban|whitelist|allow|edit|remove|logs|install\n' +
+      'system-bootstrapper firewall status|stats|show|set|verify|apply|reset|banned|ban|unban|whitelist|allow|edit|remove|logs|install|migration-plan|migrate\n' +
         'Use --file /absolute/input.json with set or verify. Ban/unban take an address. Allow/edit/remove use --network, --description or --id. Logs accept --address, --port, --kind, --from, --to and --follow.\n',
     );
     return;
@@ -77,7 +79,9 @@ export async function firewallMain(args: readonly string[]): Promise<void> {
   });
   const internal = ['host-provision', 'host-refresh', 'host-serve'].includes(operation);
   firewallRequire(
-    internal || isFirewallOperation(operation) || operation === 'install',
+    internal ||
+      isFirewallOperation(operation) ||
+      ['install', 'migration-plan', 'migrate'].includes(operation),
     'invalid-firewall-operation',
   );
 
@@ -120,9 +124,20 @@ export async function firewallMain(args: readonly string[]): Promise<void> {
   process.on('SIGINT', cancel);
   process.on('SIGTERM', cancel);
   try {
-    if (operation === 'install' || operation === 'host-provision') {
+    if (operation === 'migration-plan') {
+      output(new FirewallLegacyMigration().plan());
+    } else if (operation === 'migrate') {
+      firewallRequire(
+        checkout && path.isAbsolute(checkout) && values.file,
+        'firewall-reviewed-migration-input-required',
+      );
+      const migration = new FirewallLegacyMigration();
+      const origin = firewallOperator();
+      const reviewed = migration.apply(inputFile(values.file), service, origin);
+      output({ migration: reviewed, status: provision.install(checkout, service, origin) });
+    } else if (operation === 'install' || operation === 'host-provision') {
       firewallRequire(checkout && path.isAbsolute(checkout), 'absolute-firewall-checkout-required');
-      output(provision.install(checkout, service, process.env.SSH_CONNECTION));
+      output(provision.install(checkout, service, firewallOperator()));
     } else if (operation === 'host-refresh') {
       firewallRequire(checkout && path.isAbsolute(checkout), 'absolute-firewall-checkout-required');
       provision.prepareJails(checkout, service);
@@ -137,7 +152,7 @@ export async function firewallMain(args: readonly string[]): Promise<void> {
         abort.signal.removeEventListener('abort', close);
       }
     } else if (isFirewallOperation(operation)) {
-      const origin = { sshConnection: process.env.SSH_CONNECTION };
+      const origin = firewallOperator();
       let input: unknown;
 
       if (operation === 'set') {
@@ -169,8 +184,8 @@ export async function firewallMain(args: readonly string[]): Promise<void> {
           }
           emitted.clear();
           for (const event of events) {
-emitted.add(event.id);
-}
+            emitted.add(event.id);
+          }
           await delay(1000, undefined, { signal: abort.signal }).catch(() => undefined);
         }
       } else {

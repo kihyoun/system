@@ -45,7 +45,11 @@ export const firewallOperations = [
   'logs',
 ] as const;
 export type FirewallOperation = (typeof firewallOperations)[number];
-export type FirewallOrigin = { sshConnection?: string; web?: boolean };
+export type FirewallOrigin = {
+  sshConnection?: string;
+  sshSessionUnverified?: boolean;
+  web?: boolean;
+};
 
 const mutations = new Set<string>([
   'set',
@@ -150,8 +154,8 @@ export class FirewallService {
           state.bans = this.presentBans(state, current, this.now());
 
           if (operation === 'banned') {
-return state.bans;
-}
+            return state.bans;
+          }
 
           const overview = this.overview(state, current);
           return operation === 'stats' ? overview.statistics : overview;
@@ -195,6 +199,13 @@ return state.bans;
       if (operation === 'ban') {
         const { address: raw } = firewallObject(input, ['address']);
         const address = networkAddress(raw, false).address;
+        firewallRequire(!origin.sshSessionUnverified, 'firewall-ssh-session-cannot-be-verified');
+
+        if (origin.sshConnection) {
+          const client = networkAddress(origin.sshConnection.split(' ')[0], false).address;
+          firewallRequire(client !== address, 'firewall-would-ban-ssh-session');
+        }
+
         firewallRequire(
           !state.network.self.includes(address) && !firewallWhitelisted(state.active, address),
           'firewall-address-is-exempt',
@@ -265,6 +276,7 @@ return state.bans;
     origin: FirewallOrigin,
   ) {
     authorizePolicyChange(state.active ?? state.desired, next, origin);
+    firewallRequire(!this.kernel.legacyPresent?.(), 'firewall-reviewed-legacy-migration-required');
     this.layers.verifyCompatible();
     const observed = this.discovery.discover(this.store.state, state.resolved, this.now());
     const previous = state.active;
@@ -358,8 +370,8 @@ return state.bans;
     const existing = new Map(state.bans.map((ban) => [ban.address, ban]));
 
     if (!current.present) {
-return state.bans.filter((ban) => expiry(ban, now) > 0);
-}
+      return state.bans.filter((ban) => expiry(ban, now) > 0);
+    }
 
     return current.bans.map(
       (ban) =>

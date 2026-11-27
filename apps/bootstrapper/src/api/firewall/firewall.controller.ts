@@ -29,7 +29,8 @@ export class FirewallController {
       return await firewallControl(configDirectory(), operation, input);
     } catch (error) {
       const code =
-        error instanceof Error && /^firewall-[a-z0-9-]{1,100}$/.test(error.message)
+        error instanceof Error &&
+        /^(?:invalid-|overlapping-|unsafe-)?firewall-[a-z0-9-]{1,100}$/.test(error.message)
           ? error.message
           : 'firewall-operation-unavailable';
       throw new SyncHttpError(409, { message: 'The firewall operation was refused.', code });

@@ -128,6 +128,10 @@ export function parsePolicy(input: unknown): FirewallPolicy {
   );
   const whitelist = value.whitelist.map(parseWhitelistEntry);
   firewallRequire(
+    publicPorts.length * 2 + restrictedPorts.length * whitelist.length <= 128,
+    'firewall-supporting-rule-budget-exceeded',
+  );
+  firewallRequire(
     new Set(whitelist.map((entry) => entry.id)).size === whitelist.length &&
       new Set(whitelist.map((entry) => entry.network)).size === whitelist.length,
     'duplicate-firewall-whitelist-entry',
@@ -160,8 +164,13 @@ function permitsSsh(policy: FirewallPolicy, address: string, port: number): bool
 export function authorizePolicyChange(
   previous: FirewallPolicy,
   target: FirewallPolicy,
-  origin: { sshConnection?: string; web?: boolean; console?: boolean },
+  origin: { sshConnection?: string; sshSessionUnverified?: boolean; web?: boolean },
 ): void {
+  firewallRequire(
+    !target.enabled || !origin.sshSessionUnverified,
+    'firewall-ssh-session-cannot-be-verified',
+  );
+
   if (origin.sshConnection && target.enabled) {
     const fields = origin.sshConnection.split(' ');
     const [address, source, destination, port] = fields;

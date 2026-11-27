@@ -111,6 +111,38 @@ export class FirewallLayers {
     );
   }
 
+  private listedRules(): Rule[] {
+    return this.command('ufw', ['show', 'added'])
+      .split('\n')
+      .flatMap((line) => declaredRule(line) ?? []);
+  }
+
+  checkpoint(): { enabled: boolean; rules: Rule[] } {
+    const status = this.command('ufw', ['status']);
+    firewallRequire(
+      /^Status: (?:active|inactive)(?:\s|$)/.test(status),
+      'firewall-ufw-state-unknown',
+    );
+    return { enabled: status.startsWith('Status: active'), rules: this.listedRules() };
+  }
+
+  private reconcile(needed: Rule[]): void {
+    const current = this.listedRules();
+    for (const rule of needed) {
+      if (!current.some((entry) => entry.key === rule.key)) {
+        this.command('ufw', [...rule.args, 'comment', ruleMarker], 30000);
+      }
+    }
+    for (const rule of current) {
+      if (
+        !needed.some((entry) => entry.key === rule.key) &&
+        this.listedRules().some((entry) => entry.key === rule.key)
+      ) {
+        this.command('ufw', ['--force', 'delete', ...rule.args, 'comment', ruleMarker], 30000);
+      }
+    }
+  }
+
   apply(policy: FirewallPolicy): void {
     this.verifyCompatible();
 
@@ -118,29 +150,19 @@ export class FirewallLayers {
       return;
     }
 
-    const list = () =>
-      this.command('ufw', ['show', 'added'])
-        .split('\n')
-        .flatMap((line) => declaredRule(line) ?? []);
-    const desired = ufwRules(policy);
-    const current = list();
-    for (const rule of desired) {
-      if (!current.some((entry) => entry.key === rule.key)) {
-        this.command('ufw', [...rule.args, 'comment', ruleMarker], 30000);
-      }
-    }
+    this.reconcile(ufwRules(policy));
 
-    if (policy.enabled && this.command('ufw', ['status']) === 'Status: inactive') {
+    if (!this.checkpoint().enabled) {
       this.command('ufw', ['--force', 'enable'], 30000);
     }
+  }
 
-    for (const rule of current) {
-      if (
-        !desired.some((entry) => entry.key === rule.key) &&
-        list().some((entry) => entry.key === rule.key)
-      ) {
-        this.command('ufw', ['--force', 'delete', ...rule.args, 'comment', ruleMarker], 30000);
-      }
+  restore(checkpoint: ReturnType<FirewallLayers['checkpoint']>): void {
+    this.reconcile(checkpoint.rules);
+    const active = this.checkpoint().enabled;
+
+    if (active !== checkpoint.enabled) {
+      this.command('ufw', ['--force', checkpoint.enabled ? 'enable' : 'disable'], 30000);
     }
   }
 
@@ -219,12 +241,12 @@ export class FirewallLayers {
       const status = this.command('ufw', ['status']);
 
       if (status.startsWith('Status: active')) {
-ufw = 'active';
-}
+        ufw = 'active';
+      }
 
       if (status.startsWith('Status: inactive')) {
-ufw = 'inactive';
-}
+        ufw = 'inactive';
+      }
     } catch {
       // Status reports read failures independently of the kernel.
     }
@@ -246,15 +268,15 @@ const rowPattern = new RegExp(
   'g',
 );
 
-export function parseFail2Ban(output: string): FirewallBan[] {
+export function parseFail2Ban(output: string, localTime = false): FirewallBan[] {
   const rows = [...output.matchAll(rowPattern)];
   firewallRequire(
     !output.trim() || rows.length > 0 || output.trim() === '[]',
     'firewall-fail2ban-ban-expiry-unknown',
   );
   return rows.map((row) => {
-    const created = new Date(row[2].replace(' ', 'T') + 'Z'),
-      expiry = new Date(row[4].replace(' ', 'T') + 'Z');
+    const created = new Date(row[2].replace(' ', 'T') + (localTime ? '' : 'Z')),
+      expiry = new Date(row[4].replace(' ', 'T') + (localTime ? '' : 'Z'));
     const seconds = Number(row[3]);
     firewallRequire(
       Number.isSafeInteger(seconds) &&
