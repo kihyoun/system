@@ -18,6 +18,8 @@ The estimated byte count includes resources with a known size. The report also c
 
 The daemon lease is a never-started, network-isolated container. Its name is unique to the GitLab authority and project. Competing clients wait for the current owner. Recovery checks the process start identity in the same kernel and PID namespace. Across namespaces it checks that the original GitLab executor container is gone and its job is terminal. Unverifiable ownership keeps the lease. Review the owner's job and daemon state before intervening.
 
+Docker can create the lease after its client times out. Cleanup then watches for the original request's ownership marker. If cleanup exits with an unconfirmed result, inspect the job's final status and executor. Once the job has ended and its executor is gone, retrying the failed job runs the normal ownership checks and can recover the abandoned lease.
+
 ## Resource selection
 
 | Scope | Checks before removal |

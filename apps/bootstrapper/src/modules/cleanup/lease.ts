@@ -1,7 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ManagedChildFailure, type LifecycleProcess } from '../../common/runtime/managedChild';
+import {
+  type ChildOptions,
+  ManagedChildFailure,
+  type LifecycleProcess,
+} from '../../common/runtime/managedChild';
 import { processIdentity } from '../../common/runtime/processGroup';
 import { cleanupAuthority } from './authority';
 import type { CleanupContext, CleanupJobState } from './types';
@@ -10,6 +14,24 @@ const prefix = 'org.system-bootstrapper.cleanup-';
 const image =
   'node:24.22.0-alpine3.24@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f';
 const fullId = /^[0-9a-f]{64}$/;
+const conflictLine =
+  /^Error response from daemon: Conflict\. The container name "([^"\r\n]+)" is already in use by container "([a-f0-9]{64})"\. You have to remove \(or rename\) that container to be able to reuse that name\.\r?\n?$/;
+const lockHorizon = 180000;
+const conflictDiagnosticBytes = 512;
+
+function conflictOwner(error: unknown, stderr: string, name: string): string | undefined {
+  if (
+    !(error instanceof ManagedChildFailure) ||
+    error.failureKind !== 'nonzero-exit' ||
+    error.uncertain ||
+    error.status !== 1
+  ) {
+    return;
+  }
+
+  const match = conflictLine.exec(stderr);
+  return match?.[1] === '/' + name ? match[2] : undefined;
+}
 
 function processOwner() {
   const start = processIdentity(process.pid)?.start;
@@ -103,13 +125,18 @@ export class CleanupLease {
     const name = 'system-cleanup-lock-' + authority.slice(0, 24) + '-' + context.projectId;
     const nonce = randomBytes(16).toString('hex');
     const owner = processOwner();
-    const command = async (args: string[], independent = false) => {
+    const command = async (
+      args: string[],
+      independent = false,
+      output?: ChildOptions['output'],
+    ) => {
       try {
         return await this.process.run('docker', args, {
           cwd: context.root,
           env: context.env,
           timeout: 15000,
           signal: independent ? undefined : context.signal,
+          output,
         });
       } catch (error) {
         if (error instanceof ManagedChildFailure) {
@@ -130,19 +157,10 @@ export class CleanupLease {
       job,
       executor,
     };
-    const lookup = async (independent = false) => {
+    const list = async (filter: string, independent = false) => {
       const id = (
         await command(
-          [
-            'container',
-            'ls',
-            '--all',
-            '--no-trunc',
-            '--filter',
-            'name=^/' + name + '$',
-            '--format',
-            '{{.ID}}',
-          ],
+          ['container', 'ls', '--all', '--no-trunc', '--filter', filter, '--format', '{{.ID}}'],
           independent,
         )
       ).trim();
@@ -153,6 +171,7 @@ export class CleanupLease {
 
       return id;
     };
+    const lookup = (independent = false) => list('name=^/' + name + '$', independent);
     const inspect = async (id: string) => {
       // Project only the public coordination fields. Never retrieve a container's environment.
       const fmt = [
@@ -209,77 +228,155 @@ export class CleanupLease {
         throw failure || Error('cleanup-lock-release-unconfirmed');
       }
     };
-    let until = performance.now() + 180000;
+    const waitForChange = () =>
+      delay(500 + Math.random() * 500, undefined, { signal: context.signal });
+    const observeCreate = async (
+      primary: Error,
+      conflictId: string | undefined,
+      waitForOwn: boolean,
+      until: number,
+    ) => {
+      try {
+        do {
+          context.signal?.throwIfAborted();
+          const id = (await lookup()) || conflictId;
+
+          if (id) {
+            const held = await inspect(id);
+            context.signal?.throwIfAborted();
+            return held.token === nonce || conflictId ? { id, held } : undefined;
+          }
+
+          if (!waitForOwn || performance.now() >= until) {
+            return;
+          }
+
+          await waitForChange();
+        } while (performance.now() < until);
+      } catch (readbackFailure) {
+        const failures = [primary, readbackFailure];
+
+        if (conflictId && !context.signal?.aborted && performance.now() < until) {
+          try {
+            // A settled 409 had no effect. Verify both the alias and its former occupant.
+            if (!(await lookup()) && !(await list('id=' + conflictId))) {
+              context.signal?.throwIfAborted();
+              return { released: true } as const;
+            }
+          } catch (absenceFailure) {
+            failures.push(absenceFailure);
+          }
+        }
+
+        throw new AggregateError(failures, primary.message, { cause: primary });
+      }
+    };
+    let until = performance.now() + lockHorizon;
     let observedOwner: string | undefined;
-    let emptyAfterCreate = false;
     while (performance.now() < until) {
       context.signal?.throwIfAborted();
       let id = await lookup();
+      let held: Awaited<ReturnType<typeof inspect>> | undefined;
 
       if (!id) {
-        let failure: unknown;
+        let failure: Error | undefined;
+        let native: unknown;
+        let stderr = '';
+        let excess = false;
+        const output: NonNullable<ChildOptions['output']> = (chunk, stream) => {
+          if (stream !== 'stderr' || excess) {
+            return;
+          }
+
+          if (Buffer.byteLength(stderr) + chunk.length > conflictDiagnosticBytes) {
+            stderr = '';
+            excess = true;
+          } else {
+            stderr += chunk.toString('utf8');
+          }
+        };
+
         try {
           id = (
-            await command([
-              'container',
-              'create',
-              '--name',
-              name,
-              '--network',
-              'none',
-              '--read-only',
-              '--cap-drop',
-              'ALL',
-              ...Object.entries(labels).flatMap(([key, value]) => [
-                '--label',
-                prefix + key + '=' + value,
-              ]),
-              '--entrypoint',
-              '/bin/false',
-              image,
-            ])
+            await command(
+              [
+                'container',
+                'create',
+                '--name',
+                name,
+                '--network',
+                'none',
+                '--read-only',
+                '--cap-drop',
+                'ALL',
+                ...Object.entries(labels).flatMap(([key, value]) => [
+                  '--label',
+                  prefix + key + '=' + value,
+                ]),
+                '--entrypoint',
+                '/bin/false',
+                image,
+              ],
+              false,
+              output,
+            )
           ).trim();
         } catch (error) {
-          failure = error;
+          native = error instanceof Error ? error.cause : undefined;
+          failure =
+            native instanceof ManagedChildFailure && error instanceof Error
+              ? error
+              : Error('cleanup-lock-acquisition-unconfirmed', { cause: error });
         }
 
         if (!fullId.test(id)) {
-          id = await lookup(true);
-        }
+          const conflictId = conflictOwner(native, stderr, name);
 
-        if (!id) {
-          // A contender can release the name between a rejected create and readback.
-          // Reuse the same name and nonce; even a delayed create cannot create a second lock.
-          if (!emptyAfterCreate) {
-            emptyAfterCreate = true;
+          if (conflictId) {
+            failure = Error('cleanup-lock-create-name-conflict', { cause: failure });
+          }
+
+          const primary = failure ?? Error('cleanup-lock-acquisition-unconfirmed');
+          // A spawned Docker request can still commit after its client times out.
+          // Reconcile by name and original ownership nonce without another create.
+          const waitForOwn =
+            native instanceof ManagedChildFailure &&
+            native.failureKind === 'timeout' &&
+            native.spawned;
+          const observed = await observeCreate(primary, conflictId, waitForOwn, until);
+
+          if (!observed) {
+            throw primary;
+          }
+
+          if ('released' in observed) {
             continue;
           }
 
-          throw failure || Error('cleanup-lock-acquisition-unconfirmed');
+          ({ id, held } = observed);
         }
       }
 
-      let held: Awaited<ReturnType<typeof inspect>>;
-      try {
-        held = await inspect(id);
-      } catch (error) {
-        if ((await lookup()) !== id) {
-          continue;
-        }
+      if (!held) {
+        try {
+          held = await inspect(id);
+        } catch (error) {
+          if ((await lookup()) !== id) {
+            continue;
+          }
 
-        throw error;
+          throw error;
+        }
       }
 
       if (held.token === nonce) {
         return () => remove(id);
       }
 
-      emptyAfterCreate = false;
-
       if (id !== observedOwner) {
         // A verified transfer is progress. Bound only a single unchanged holder.
         observedOwner = id;
-        until = performance.now() + 180000;
+        until = performance.now() + lockHorizon;
       }
 
       const sameNamespace = held.boot === owner.boot && held.namespace === owner.namespace;
@@ -308,7 +405,7 @@ export class CleanupLease {
         continue;
       }
 
-      await delay(500 + Math.random() * 500, undefined, { signal: context.signal });
+      await waitForChange();
     }
     throw Error('cleanup-lock-busy-or-owner-unconfirmed');
   }

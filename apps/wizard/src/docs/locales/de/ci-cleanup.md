@@ -46,6 +46,8 @@ Namensraumgrenzen hinweg wird geprüft, ob der ursprüngliche GitLab-Executor-Co
 verschwunden und sein Job beendet ist. Bei ungeklärter Inhaberschaft bleibt die Sperre
 bestehen. Prüfen Sie den Job des Inhabers und den Zustand des Daemons, bevor Sie eingreifen.
 
+Docker kann die Sperre noch anlegen, nachdem das Zeitlimit des Clients abgelaufen ist. Die Bereinigung wartet dann auf die Eigentümerkennung der ursprünglichen Anfrage. Endet die Bereinigung mit einem unbestätigten Ergebnis, prüfen Sie den endgültigen Jobstatus und den Executor. Sobald der Job beendet und sein Executor verschwunden ist, kann ein neuer Versuch des fehlgeschlagenen Jobs die verwaiste Sperre nach den üblichen Eigentumsprüfungen übernehmen.
+
 ## Ressourcen auswählen
 
 | Bereich | Prüfungen vor dem Löschen |
