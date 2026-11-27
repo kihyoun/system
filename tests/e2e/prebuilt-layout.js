@@ -137,6 +137,7 @@ async function freshSelection(packageRoot, metadata, archive, source, images) {
     const env = {PATH: process.env.PATH, PERSISTENCE_MODE: 'local', PERSISTENT_MOUNT: '/', PERSISTENT_DIR: live,
       GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1'};
     const commands = [], pulled = [];
+    const abort = new AbortController();
     let startup, lifecycleChecked;
     const result = stdout => ({stdout, stderr: '', status: 0});
     const guard = () => initializationGuard(path.join(work, 'guard'));
@@ -206,16 +207,22 @@ async function freshSelection(packageRoot, metadata, archive, source, images) {
       assert.equal(installed.wizardSourceTree, expected.source.wizardSourceTree);
       assert.deepEqual(Object.values(installed.images).map(row => row.imageId), Object.values(images).map(row => row.Id));
     }}, packageRoot, async address => {
-      assert(startup);
-      lifecycleChecked ||= lifecycle.execute('start', checkout, startup);
-      await lifecycleChecked;
-      assert.equal(commands.at(-1), 'no-build-start');
-      if (address === 'http://127.0.0.1/configuration') return new Response('<html>fixture</html>');
-      assert.equal(address, 'http://127.0.0.1/sync/status');
-      return new Response(null, {status: 401});
+      try {
+        assert(startup);
+        lifecycleChecked ||= lifecycle.execute('start', checkout, startup, abort.signal);
+        await lifecycleChecked;
+        assert.equal(commands.at(-1), 'no-build-start');
+        if (address === 'http://127.0.0.1/configuration') return new Response('<html>fixture</html>');
+        assert.equal(address, 'http://127.0.0.1/sync/status');
+        return new Response(null, {status: 401});
+      } catch (error) {
+        // A fixture contract error is terminal, not an HTTP readiness delay.
+        abort.abort(error);
+        throw error;
+      }
     }, {async check() { assert(!fs.existsSync(live)); commands.push('os-preflight-port'); }},
     new CliInstallationService(installer, nativeCliInstallationPaths()));
-    await service.install(checkout, metadata, env, undefined, archive);
+    await service.install(checkout, metadata, env, abort.signal, archive);
     assert.deepEqual(commands, ['os-preflight-port', 'os-bootstrap-port', 'no-build-start']);
     assert.deepEqual(pulled, Object.values(images).map(row => row.RepoDigests[0]));
     assert(!fs.existsSync(path.join(live, 'configuration/.docker.env')));

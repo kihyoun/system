@@ -47,6 +47,67 @@ for(const monorepo of [false,true])test('complete fresh '+(monorepo?'monorepo':'
  assert(!f.calls.some(c=>c.args.includes('build')));assert(!fs.existsSync(path.join(f.root,'configuration/.docker.env')));
  assert.equal(f.calls.find(c=>c.args[0]===path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js')&&c.args[1]==='persistence').options.env.PERSISTENCE_CHECK_ONLY,'1');
 });
+test('fresh installation prepares its verified storage before binding the newly written selector', t => {
+ const f=fixture(t,true);
+ fs.unlinkSync(f.selector);
+ f.service.environment={PERSISTENCE_MODE:'local',PERSISTENT_MOUNT:'/',PERSISTENT_DIR:f.root,
+   PERSISTENCE_ENV_FILE:path.join(f.dir,'foreign-selector.env')};
+ const result=f.service.install(f.args,f.checkout);
+ assert.equal(result.status,'startup-requested');
+ const storage=f.calls.filter(call=>call.args[1]==='persistence');
+ assert.equal(storage.length,2);
+ for(const call of storage){
+   assert.equal(call.options.env.PERSISTENCE_ENV_FILE,undefined);
+   assert.equal(call.options.env.PERSISTENT_DIR,f.root);
+ }
+ const start=f.calls.find(call=>call.args[1]==='start');
+ assert.equal(start.options.env.PERSISTENCE_ENV_FILE,f.selector);
+ assert.match(fs.readFileSync(f.selector,'utf8'),/^PERSISTENT_DIR='/m);
+ assert.equal(fs.statSync(f.selector).mode&0o777,0o600);
+});
+
+test('saved storage selection wins and existing configuration blocks fresh startup', t => {
+ const f=fixture(t,true), selector=fs.readFileSync(f.selector);
+ const foreign=path.join(f.dir,'foreign-live');
+ f.service.environment={PERSISTENCE_MODE:'volume',PERSISTENT_MOUNT:foreign,PERSISTENT_DIR:foreign,
+   PERSISTENT_ENV_FILE:path.join(f.dir,'wrong-persistence.env')};
+ const installed=f.service.install(f.args,f.checkout);
+ assert.equal(installed.status,'startup-requested');
+ const invoked=f.calls.filter(call=>['persistence','start'].includes(call.args[1]));
+ assert(invoked.length===3&&invoked.every(call=>call.options.env.PERSISTENCE_ENV_FILE===f.selector &&
+   call.options.env.PERSISTENCE_MODE==='local'&&call.options.env.PERSISTENT_DIR===f.root));
+ assert(fs.readFileSync(f.selector).equals(selector));
+ const saved=path.join(f.root,'configuration/.docker.env');
+ fs.writeFileSync(saved,'retained configuration\n',{mode:0o600});
+ f.calls.length=0;
+ assert.throws(()=>f.service.install(f.args,f.checkout),/fresh-install-saved-configuration-exists/);
+ assert.equal(fs.readFileSync(saved,'utf8'),'retained configuration\n');
+ assert(fs.readFileSync(f.selector).equals(selector));
+ assert(!f.calls.some(call=>call.binary==='docker'));
+ assert(!fs.existsSync(foreign));
+});
+
+test('explicit saved volume and UUID fail native fresh installation before starting services when missing', t => {
+ const f=fixture(t,true), mount=path.join(f.dir,'missing-volume'), live=path.join(mount,'platform');
+ const selector=Buffer.from(`PERSISTENCE_MODE=volume\nPERSISTENT_MOUNT='${mount}'\nPERSISTENT_DIR='${live}'\nPERSISTENT_UUID='fixture-volume-uuid'\n`);
+ fs.writeFileSync(f.selector,selector);
+ const run=f.service.runner.run;
+ t.mock.method(f.service.runner,'run',(binary,args,options)=>{
+   if(args[1]==='persistence'){
+     f.calls.push({binary,args,options});
+     return nativeProcess.run(binary,args,options);
+   }
+   return run(binary,args,options);
+ });
+ assert.throws(()=>f.service.install(f.args,f.checkout),/command-failed/);
+ assert.deepEqual(f.calls.filter(call=>call.args[1]==='persistence').map(call=>[
+   call.options.env.PERSISTENCE_MODE,call.options.env.PERSISTENT_UUID,call.options.env.PERSISTENCE_CHECK_ONLY,
+ ]),[['volume','fixture-volume-uuid','1']]);
+ assert(!f.calls.some(call=>call.binary==='docker'||call.args[1]==='start'));
+ assert(!fs.existsSync(mount));
+ assert(fs.readFileSync(f.selector).equals(selector));
+});
+
 test('image identities reject wrong platform, digest, source, job and monorepo/legacy confusion',t=>{
  const f=fixture(t,true);
  for(const change of [i=>i.Os='windows',i=>i.Architecture='arm64',i=>i.RepoDigests=[controller],i=>i.Config.Labels['org.opencontainers.image.revision']='c'.repeat(40),i=>i.Config.Labels['org.system-bootstrapper.source-revision']='0'.repeat(40),...['',0,'0','9007199254740992'].map(job=>i=>i.Config.Labels['org.system-bootstrapper.test-job']=job)]) {

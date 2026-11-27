@@ -390,12 +390,18 @@ export class HostInstallService {
       ...(stat ? environmentAssignments(fs.readFileSync(persistence, 'utf8')) : {}),
     });
     const selected = Object.fromEntries(keys.map((key) => [key, resolved[key] || '']));
-    this.run(process.execPath, [cliPath(), 'persistence', '--checkout', checkout], {
+    const environment: NodeJS.ProcessEnv = {
       ...this.environment,
       ...selected,
-      ...(stat ? { PERSISTENCE_ENV_FILE: persistence } : {}),
       PERSISTENCE_CHECK_ONLY: '1',
-    });
+    };
+    delete environment.PERSISTENCE_ENV_FILE;
+
+    if (stat) {
+      environment.PERSISTENCE_ENV_FILE = persistence;
+    }
+
+    this.run(process.execPath, [cliPath(), 'persistence', '--checkout', checkout], environment);
     const root = selected.PERSISTENT_DIR;
     requireValue(
       path.isAbsolute(root) && root !== '/' && canonical(root) === root,
@@ -504,12 +510,15 @@ export class HostInstallService {
       );
       fresh(root, checkout);
       this.noExistingServices();
-      const environment: NodeJS.ProcessEnv = {
-        ...this.environment,
-        ...selected,
-        PERSISTENCE_ENV_FILE: args.persistenceEnv,
-      };
+      const environment: NodeJS.ProcessEnv = { ...this.environment, ...selected };
       delete environment.PERSISTENCE_CHECK_ONLY;
+      delete environment.PERSISTENCE_ENV_FILE;
+
+      if (fs.lstatSync(args.persistenceEnv, { throwIfNoEntry: false })) {
+        privateFile(args.persistenceEnv);
+        environment.PERSISTENCE_ENV_FILE = args.persistenceEnv;
+      }
+
       this.run(process.execPath, [cliPath(), 'persistence', '--checkout', checkout], environment);
       const profile = path.join(root, 'configuration/.release-images.env'),
         payload = Buffer.from(
@@ -564,6 +573,8 @@ export class HostInstallService {
         );
       }
 
+      privateFile(args.persistenceEnv);
+      environment.PERSISTENCE_ENV_FILE = args.persistenceEnv;
       try {
         if (
           fs
