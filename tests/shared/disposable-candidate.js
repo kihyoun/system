@@ -318,7 +318,18 @@ class Candidate {
         await this.inner(['volume','create','--driver','local','--opt','type=none','--opt','o=bind',
           '--opt','device='+base+'/'+directory,'system_'+name]);
       }
+      // This fixture creates the Controller directly. Match its ordinary
+      // Compose role while keeping the disposable run's separate owner label.
+      const observation=require('../e2e/operational-cli');
+      const controllerLabels=observation.selected(this.spec)?[
+        '--label',LABEL+'='+this.id,
+        '--label','com.docker.compose.project=system',
+        '--label','com.docker.compose.service=bootstrapper',
+        '--label','com.docker.compose.container-number=1',
+        '--label','com.docker.compose.oneoff=False',
+      ]:[];
       const args=['create','--name','system_bootstrapper_1','--restart','always','--env','PERSISTENCE_MODE=local',
+        ...controllerLabels,
         '--env','SEED_DIR='+require('../e2e/local-storage').SEED,'--env','SEED_MOUNT='+require('../e2e/local-storage').MOUNT,
         '--env','PERSISTENT_MOUNT=/','--env','PERSISTENT_DIR='+base,'--env','SYSTEM_CONFIG_DIR=/state','--env','COMPOSE_COMPATIBILITY=1',
         '--env','GITLAB_IMAGE=candidate-gitlab:under-test','--env','GITLAB_RUNNER_IMAGE=candidate-runner:under-test',
@@ -408,6 +419,12 @@ class Candidate {
         await this.inner(['exec','runner_docker_1','gitlab-runner','verify']);return true;
       },this.spec.readinessMilliseconds||600000);
     });
+    const observation=require('../e2e/operational-cli');
+    if(observation.selected(this.spec)){
+      await this.stage(observation.stage,async()=>{
+        this.evidence.operationalCliObservation=await observation.verify(this);
+      });
+    }
     if(this.spec.recoveryAcceptance===true&&this.spec.restore){
       await this.stage('recovery-retained-runner-identity',async()=>{
         const expected=this.spec.restore.expected;
@@ -655,6 +672,11 @@ function recover(report,exec=docker) {
   if(report.evidence?.freshQuickstart){
     const proof=require('../e2e/fresh-quickstart').sanitize(report.evidence.freshQuickstart);
     if(proof?.runId===report.runId)evidence.freshQuickstart=proof;
+  }
+  if(report.evidence?.operationalCliObservation){
+    const {readOperationalCliEvidence}=require('../../apps/bootstrapper/dist/modules/release/operationalCliEvidence');
+    const proof=readOperationalCliEvidence(report.evidence.operationalCliObservation);
+    if(proof?.runId===report.runId)evidence.operationalCliObservation=proof;
   }
   if(report.evidence?.backupObserverDisconnectVerified===true)evidence.backupObserverDisconnectVerified=true;
   for(const key of ['projectId','pipelineId','failurePipelineId']) if(Number.isInteger(report.evidence?.[key])&&report.evidence[key]>0)evidence[key]=report.evidence[key];
