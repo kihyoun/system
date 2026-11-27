@@ -18,6 +18,7 @@ services:
       SEED_DIR: ${SEED_DIR:-}
       SEED_MOUNT: ${SEED_MOUNT:-}
       SEED_UUID: ${SEED_UUID:-}
+      SEED_RETENTION: ${SEED_RETENTION:-}
       PERSISTENT_DIR: ${PERSISTENT_DIR:?PERSISTENT_DIR must be set}
       SYSTEM_CONFIG_DIR: /state
       NGINX_IMAGE: ${NGINX_IMAGE:-nginx}

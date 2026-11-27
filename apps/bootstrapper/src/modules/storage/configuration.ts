@@ -15,6 +15,7 @@ const fields = [
   'SEED_DIR',
   'SEED_MOUNT',
   'SEED_UUID',
+  'SEED_RETENTION',
   'GITLAB_IMAGE',
   'SYSTEM_WIZARD_CANONICAL_CONTROLLER',
 ] as const;
@@ -53,7 +54,7 @@ export function configuration(
     : Object.fromEntries(fields.map((key) => [key, environment[key] || '']));
   requireValue(!host || fs.existsSync(filename), 'storage-selector-unavailable');
   for (const key of fields.filter((key) => key !== 'GITLAB_IMAGE')) {
-    if (!host && Object.hasOwn(environment, key)) {
+    if (!host && (key === 'SEED_RETENTION' ? environment[key] : Object.hasOwn(environment, key))) {
       spec[key] = environment[key];
     }
   }

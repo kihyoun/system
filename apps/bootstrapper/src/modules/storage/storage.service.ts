@@ -13,6 +13,9 @@ import * as config from './configuration';
 import * as helper from './helper';
 import * as coordinated from './coordinatedBackup';
 import { harvest, restore, nativeCopyRuntime } from './copy';
+import { eligiblePairedSeeds, pairedSeedForRestore, readBackupPair } from './backupPair';
+import { readBackupStatus, type BackupStatus } from './backupRecord';
+import { applySeedRetention, seedRetention } from './retention';
 export const storageProcessRunner = Symbol('STORAGE_PROCESS_RUNNER');
 export const storagePreviewNormalizer = Symbol('STORAGE_PREVIEW_NORMALIZER');
 
@@ -30,6 +33,7 @@ export function storageSpec(input: unknown): StorageSpec {
     'SEED_DIR',
     'SEED_MOUNT',
     'SEED_UUID',
+    'SEED_RETENTION',
     'GITLAB_IMAGE',
     'SYSTEM_WIZARD_CANONICAL_CONTROLLER',
     'helperName',
@@ -41,13 +45,14 @@ export function storageSpec(input: unknown): StorageSpec {
       'invalid-storage-spec',
     );
   }
+  seedRetention(record.SEED_RETENTION as string | undefined);
   requireValue(
     record.operation === undefined ||
       record.operation === 'harvest' ||
       record.operation === 'restore',
     'invalid-seed-operation',
   );
-  for (const key of ['checkOnly', 'backup']) {
+  for (const key of ['checkOnly', 'backup', 'retentionOnly']) {
     requireValue(
       record[key] === undefined || typeof record[key] === 'boolean',
       'invalid-storage-spec',
@@ -55,6 +60,15 @@ export function storageSpec(input: unknown): StorageSpec {
   }
   return record as StorageSpec;
 }
+
+function recordRetention(state: string, id: string, phase: BackupStatus['retentionPhase']): void {
+  coordinated.writeStatus(coordinated.directory(state, id), {
+    ...readBackupStatus(state, id),
+    retentionPhase: phase,
+    ...(phase === 'incomplete' ? { retentionError: 'seed-retention-incomplete' } : {}),
+  });
+}
+
 @Injectable()
 export class StorageService {
   constructor(
@@ -157,31 +171,62 @@ export class StorageService {
       'storage',
       'validate',
     ]);
-    const name = 'system-storage-' + operation + '-' + crypto.randomBytes(12).toString('hex');
     const state = options.host
       ? '/host' + validation.absolute(spec.PERSISTENT_DIR) + '/configuration'
       : environment.SYSTEM_CONFIG_DIR || '/state';
-    helper.runStorageHelper(run, {
-      create: helper.helperArguments(
-        spec,
-        image,
+    const id = spec.coordinatedBackup;
+    const shouldRetain =
+      id && !options.checkOnly && seedRetention(spec.SEED_RETENTION) !== undefined;
+    const runHelper = (phase: StorageSpec) => {
+      const name = 'system-storage-' + operation + '-' + crypto.randomBytes(12).toString('hex');
+      helper.runStorageHelper(run, {
+        create: helper.helperArguments(
+          phase,
+          image,
+          name,
+          operation,
+          options.checkOnly,
+          options.backup,
+        ),
         name,
-        operation,
-        options.checkOnly,
-        options.backup,
-      ),
-      name,
-      image,
-      assertSettled: () => leases.assertHelperReleased(state, name),
-      completed: () => {
-        if (spec.coordinatedBackup) {
-          requireValue(
-            coordinated.helperCompleted(state, spec.coordinatedBackup, name),
-            'storage-lease-release-unconfirmed',
+        image,
+        assertSettled: () => leases.assertHelperReleased(state, name),
+        completed: () => {
+          if (id && !phase.retentionOnly) {
+            requireValue(
+              coordinated.helperCompleted(state, id, name),
+              'storage-lease-release-unconfirmed',
+            );
+          }
+        },
+      });
+    };
+
+    if (shouldRetain) {
+      recordRetention(state, id, 'pending');
+    }
+
+    runHelper(spec);
+
+    if (shouldRetain) {
+      try {
+        // A separate owned worker can retire a pair only after the backup worker
+        // has settled, released its live-state lease and proved exact removal.
+        runHelper({ ...spec, retentionOnly: true });
+        recordRetention(state, id, 'finished');
+      } catch (error) {
+        recordRetention(state, id, 'incomplete');
+
+        if (error instanceof helper.StorageHelperFailure) {
+          console.error(
+            'Seed retention helper needs inspection: ' +
+              error.helperName +
+              (error.helperId ? ' (' + error.helperId + ')' : '') +
+              '.',
           );
         }
-      },
-    });
+      }
+    }
   }
 
   inside(spec: StorageSpec): void {
@@ -226,20 +271,53 @@ export class StorageService {
       'storage-operation-busy',
     );
 
-    if (spec.backup) {
-      config.validateBackup('/system/bootstrapper.zip', this.runner);
+    const keep = seedRetention(spec.SEED_RETENTION);
+
+    if (spec.retentionOnly) {
+      requireValue(
+        spec.operation === 'harvest' &&
+          spec.coordinatedBackup &&
+          keep !== undefined &&
+          !spec.backup &&
+          !spec.checkOnly,
+        'invalid-seed-retention-operation',
+      );
+      this.retirePaired(spec, state, spec.coordinatedBackup, keep);
+      return;
     }
 
-    const image = helper.configurationImage(spec, this.runner);
-    process.env.GITLAB_IMAGE = image;
-    helper.gitlabOwnership(spec, image, run);
+    const archive = '/system/bootstrapper.zip';
+    let association: ReturnType<typeof pairedSeedForRestore>;
+    let restoreSeed: ReturnType<typeof manifest.inspectGeneration> | undefined;
+    requireValue(
+      !spec.backup || spec.operation === 'restore',
+      'restore-configuration-already-exists',
+    );
 
     if (spec.operation === 'restore') {
       validation.restoreEmpty();
-      const current = manifest.current('/seed'),
-        recorded = manifest.verify(current);
+
+      if (spec.backup) {
+        config.validateBackup(archive, this.runner);
+        association = pairedSeedForRestore(archive, '/seed');
+      }
+
+      restoreSeed = manifest.inspectGeneration('/seed', association?.generation, true);
       requireValue(
-        run(['image', 'inspect', '--format', '{{.Id}}', image]) === recorded.gitlabImageId,
+        !association || restoreSeed.identity.manifestSha256 === association.manifestSha256,
+        'seed-manifest-checksum-mismatch',
+      );
+    }
+
+    const image = helper.configurationImage(spec, this.runner, restoreSeed?.identity.gitlabImage);
+    process.env.GITLAB_IMAGE = image;
+    helper.gitlabOwnership(spec, image, run);
+
+    if (restoreSeed) {
+      const recorded = restoreSeed.record;
+      requireValue(
+        (!recorded.gitlabImage || image === recorded.gitlabImage) &&
+          run(['image', 'inspect', '--format', '{{.Id}}', image]) === recorded.gitlabImageId,
         'seed-image-identity-mismatch',
       );
       const size = recorded.entries.reduce((total, entry) => total + (entry.size || 0), 0),
@@ -256,7 +334,9 @@ export class StorageService {
       'seed-target-insufficient-space',
     );
 
-    if (spec.operation === 'harvest') {
+    if (spec.operation === 'harvest' && !fs.lstatSync('/seed/current', { throwIfNoEntry: false })) {
+      // First transfer needs space for a full copy. Later transfers can reuse
+      // verified entries. Their actual writes remain bounded by the filesystem.
       const size = this.runner.run(
         'du',
         ['-sk', '/live/gitlab', '/live/ssl', '/live/host/letsencrypt'],
@@ -295,22 +375,29 @@ export class StorageService {
         helper.controllerIdle(spec, run);
       }
 
-      if (spec.backup) {
-        requireValue(spec.operation === 'restore', 'restore-configuration-already-exists');
-        config.importFreshConfiguration('/system/bootstrapper.zip', state, this.runner);
-      }
+      const configure = () => {
+        if (spec.backup) {
+          const stillSelected = pairedSeedForRestore(archive, '/seed');
+          requireValue(
+            stillSelected?.generation === association?.generation &&
+              stillSelected?.manifestSha256 === association?.manifestSha256,
+            'seed-manifest-checksum-mismatch',
+          );
+          config.importFreshConfiguration(archive, state, this.runner);
+        }
 
-      const main = path.join(state, '.docker.env');
-      requireValue(fs.existsSync(main), 'matching-configuration-backup-required');
-      config.cube(fs.readFileSync(main));
-      const selectedImages = config.readAssignments(
-        main,
-        ['GITLAB_IMAGE', 'GITLAB_RUNNER_IMAGE'],
-        process.env,
-        this.runner,
-      );
-      process.env.GITLAB_IMAGE = selectedImages.GITLAB_IMAGE || image;
-      process.env.GITLAB_RUNNER_IMAGE = selectedImages.GITLAB_RUNNER_IMAGE;
+        const main = path.join(state, '.docker.env');
+        requireValue(fs.existsSync(main), 'matching-configuration-backup-required');
+        config.cube(fs.readFileSync(main));
+        const selectedImages = config.readAssignments(
+          main,
+          ['GITLAB_IMAGE', 'GITLAB_RUNNER_IMAGE'],
+          process.env,
+          this.runner,
+        );
+        process.env.GITLAB_IMAGE = selectedImages.GITLAB_IMAGE || image;
+        process.env.GITLAB_RUNNER_IMAGE = selectedImages.GITLAB_RUNNER_IMAGE;
+      };
       const paths = {
         seed: '/seed',
         srv: '/srv',
@@ -319,13 +406,11 @@ export class StorageService {
         gitlab: 'system_gitlab_1',
       };
       const runtime = { ...nativeCopyRuntime, process: this.runner };
-      const perform = (token?: string) => {
-        if (spec.operation === 'harvest') {
-          harvest(paths, runtime, token);
-        } else {
-          restore(paths, runtime);
-        }
-      };
+      const perform = (token?: string) => harvest(paths, runtime, token);
+
+      if (spec.operation === 'harvest') {
+        configure();
+      }
 
       if (spec.coordinatedBackup) {
         requireValue(spec.operation === 'harvest', 'invalid-backup-operation');
@@ -339,8 +424,12 @@ export class StorageService {
           seedTarget: selected.seed,
           normalizePreview: this.normalizePreview,
         });
+      } else if (spec.operation === 'harvest') {
+        const replacement = perform();
+        applySeedRetention(paths.seed, replacement, keep);
       } else {
-        perform();
+        requireValue(restoreSeed, 'incomplete-seed-generation');
+        restore(paths, runtime, restoreSeed.identity, configure);
       }
     } catch (error) {
       failure = error;
@@ -355,15 +444,49 @@ export class StorageService {
             status = JSON.parse(fs.readFileSync(path.join(root, 'status.json'), 'utf8'));
           coordinated.writeStatus(root, {
             ...status,
-            state: status.seed ? 'partial' : 'failed',
+            state: status.pairVerifiedAt ? 'interrupted' : status.seed ? 'partial' : 'failed',
             phase: 'needs-inspection',
             error: status.error || 'storage-lease-cleanup-failed',
-            configuration: { status: 'unavailable' },
+            configuration: status.pairVerifiedAt ? status.configuration : { status: 'unavailable' },
           });
         }
       } catch (statusError) {
         failure = preserveStorageFailure(failure, statusError, true);
       }
+    }
+
+    if (failure !== undefined) {
+      throw failure;
+    }
+  }
+
+  private retirePaired(spec: StorageSpec, state: string, id: string, keep: number): void {
+    const held = new leases.StorageLease(state, spec);
+    let failure: unknown;
+    try {
+      requireValue(
+        !fs.lstatSync(path.join(state, '.gitlab-upgrade-lock'), { throwIfNoEntry: false }),
+        'storage-operation-busy',
+      );
+      held.acquireEnvironment();
+      const status = readBackupStatus(state, id);
+      requireValue(
+        status.state === 'ready' && status.helperCompletedAt && status.retentionPhase === 'pending',
+        'seed-retention-replacement-unverified',
+      );
+      recordRetention(state, id, 'pruning');
+      const { pair } = readBackupPair(state, id);
+      applySeedRetention('/seed', pair.seed, keep, {
+        paired: eligiblePairedSeeds(state, pair.seed, '/seed'),
+      });
+    } catch (error) {
+      failure = error;
+    }
+
+    try {
+      held.release(!uncertainFailure(failure));
+    } catch (error) {
+      failure = preserveStorageFailure(failure, error, true);
     }
 
     if (failure !== undefined) {

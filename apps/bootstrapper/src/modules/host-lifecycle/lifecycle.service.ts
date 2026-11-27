@@ -68,7 +68,7 @@ const storageKeys = [
   'PERSISTENT_DIR',
   'PERSISTENT_UUID',
 ] as const;
-const seedKeys = ['SEED_DIR', 'SEED_MOUNT', 'SEED_UUID'] as const;
+const seedKeys = ['SEED_DIR', 'SEED_MOUNT', 'SEED_UUID', 'SEED_RETENTION'] as const;
 @Injectable()
 export class HostLifecycleService {
   constructor(

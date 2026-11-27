@@ -11,11 +11,13 @@ export interface StorageSpec {
   SEED_DIR?: string;
   SEED_MOUNT?: string;
   SEED_UUID?: string;
+  SEED_RETENTION?: string;
   GITLAB_IMAGE?: string;
   SYSTEM_WIZARD_CANONICAL_CONTROLLER?: string;
   operation?: 'harvest' | 'restore';
   checkOnly?: boolean;
   backup?: boolean;
+  retentionOnly?: boolean;
   helperName?: string;
   imageId?: string;
   coordinatedBackup?: string;

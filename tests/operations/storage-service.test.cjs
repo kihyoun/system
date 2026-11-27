@@ -296,3 +296,90 @@ test('storage refuses generic, uncertain or unbound process errors without accep
   const run=dockerRun({run(_binary,_args,options){assert.equal(options.controlledFailureCodes,undefined);throw failure;}});
   for(const args of [['inspect','system_bootstrapper_1'],['start','--attach','unowned-helper']])assert.throws(()=>run(args),actual=>actual===failure);
 });
+
+test('paired retirement dispatches a separate owned helper only after primary settlement', async t => {
+  const helper = require('../../apps/bootstrapper/dist/modules/storage/helper');
+  const { directory, readBackupStatus, writeStatus } = require('../../apps/bootstrapper/dist/modules/storage/backupRecord');
+  for (const scenario of ['primary-uncertain', 'retirement-uncertain', 'success', 'all']) {
+    await t.test(scenario, t => {
+      const state = fixture(t);
+      const id = 'b'.repeat(32);
+      const root = directory(state, id);
+      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+      const time = '2026-01-01T00:00:00.000Z';
+      writeStatus(root, {
+        format: 'system-coordinated-backup-v1',
+        id,
+        state: 'working',
+        phase: 'preflight',
+        startedAt: time,
+        configuration: { status: 'pending' },
+        seed: null,
+      });
+      const service = new StorageService({ run(_binary, args) {
+        return {
+          stdout: args[1] === 'inspect' ? JSON.stringify([{ Image: 'sha256:' + 'a'.repeat(64) }]) : '',
+          stderr: '',
+          status: 0,
+        };
+      } }, value => value);
+      const starts = [];
+      t.mock.method(helper, 'runStorageHelper', (_run, options) => {
+        const env = options.create.find(arg => arg.startsWith('SYSTEM_STORAGE_SPEC='));
+        const selection = JSON.parse(env.slice('SYSTEM_STORAGE_SPEC='.length));
+        starts.push({ name: options.name, selection });
+        assert.equal(selection.coordinatedBackup, id);
+        assert.equal(selection.imageId, 'sha256:' + 'a'.repeat(64));
+        const current = readBackupStatus(state, id);
+        if (!selection.retentionOnly) {
+          assert.equal(current.retentionPhase, scenario === 'all' ? undefined : 'pending');
+          writeStatus(root, {
+            ...current,
+            state: 'ready',
+            phase: 'finished',
+            pairVerifiedAt: time,
+            configuration: { status: 'ready' },
+          });
+          if (scenario === 'primary-uncertain') {
+            throw Error('fixture-primary-unsettled');
+          }
+          options.assertSettled();
+          options.completed();
+          return;
+        }
+        assert.ok(current.helperCompletedAt, 'primary lease settlement must precede another helper');
+        assert.equal(current.retentionPhase, 'pending');
+        assert.notEqual(options.name, starts[0].name);
+        if (scenario === 'retirement-uncertain') {
+          throw Error('fixture-retirement-unsettled');
+        }
+        options.assertSettled();
+        options.completed();
+      });
+      const launch = () => service.launch('harvest', {
+        environment: {
+          SYSTEM_CONFIG_DIR: state,
+          SYSTEM_COORDINATED_BACKUP: id,
+          PERSISTENT_DIR: path.join(state, 'live'),
+          SEED_DIR: path.join(state, 'seed'),
+          SEED_RETENTION: scenario === 'all' ? 'all' : '1',
+        },
+      });
+      if (scenario === 'primary-uncertain') {
+        assert.throws(launch, /fixture-primary-unsettled/);
+        assert.equal(starts.length, 1);
+        assert.equal(readBackupStatus(state, id).helperCompletedAt, undefined);
+      } else {
+        launch();
+        assert.equal(starts.length, scenario === 'all' ? 1 : 2);
+        const status = readBackupStatus(state, id);
+        assert.equal(status.state, 'ready');
+        assert.equal(status.retentionPhase,
+          scenario === 'all' ? undefined : scenario === 'success' ? 'finished' : 'incomplete');
+        if (scenario === 'retirement-uncertain') {
+          assert.equal(status.retentionError, 'seed-retention-incomplete');
+        }
+      }
+    });
+  }
+});

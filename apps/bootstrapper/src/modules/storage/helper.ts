@@ -25,8 +25,18 @@ const helperLabel = 'org.system-bootstrapper.storage-operation';
 const refusalCodes = [
   'seed-target-unavailable',
   'storage-operation-busy',
+  'seed-operation-busy',
   'restore-target-not-empty',
+  'incomplete-seed-generation',
   'seed-payload-invalid',
+  'seed-manifest-checksum-mismatch',
+  'completed-seed-manifest-mismatch',
+  'configuration-seed-pair-mismatch',
+  'seed-image-identity-mismatch',
+  'unsafe-seed-generation',
+  'unsupported-seed-entry',
+  'nested-seed-generation-mount',
+  'invalid-seed-retention',
 ] as const;
 const refusalMessages = Object.fromEntries(
   refusalCodes.map((code) => ['Seed operation failed: ' + code + '.', code]),
@@ -275,7 +285,11 @@ export function helperArguments(
   );
   return args;
 }
-export function configurationImage(spec: StorageSpec, runner: ProcessRunner = nativeProcess) {
+export function configurationImage(
+  spec: StorageSpec,
+  runner: ProcessRunner = nativeProcess,
+  restoredImage?: string,
+) {
   let raw;
 
   if (spec.backup) {
@@ -293,8 +307,7 @@ export function configurationImage(spec: StorageSpec, runner: ProcessRunner = na
     // A Seed is an explicit versioned input, never a request for a default or
     // latest image. Validate every payload byte before using its recorded pin;
     // the caller separately checks that exact local image's content identity.
-    const snapshot = manifest.current('/seed', false);
-    image = JSON.parse(fs.readFileSync(path.join(snapshot, 'manifest.json'), 'utf8')).gitlabImage;
+    image = restoredImage ?? manifest.verifiedGeneration('/seed').gitlabImage;
   }
 
   requireValue(

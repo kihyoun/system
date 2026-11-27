@@ -63,6 +63,7 @@ const storageKeys = [
   'SEED_DIR',
   'SEED_MOUNT',
   'SEED_UUID',
+  'SEED_RETENTION',
 ];
 const sha = (raw: Buffer | string) => crypto.createHash('sha256').update(raw).digest('hex');
 const now = () => new Date().toISOString();
