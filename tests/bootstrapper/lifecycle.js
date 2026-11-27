@@ -26,6 +26,15 @@ function fixture(t){
  const paths=Object.fromEntries(['gitlabConfig','gitlabData','syncTemplates'].map(name=>[name,path.join(root,name)]));
  return {root,calls,children,configuration,routing,runners,recovery,context,service:new LifecycleService(children,configuration,routing,runners,recovery,rootPassword,publicSettings,paths,async()=>async()=>{})};
 }
+test('first access launches the prebuilt Wizard and Sync proxy with Compose builds disabled',async t=>{
+ const f=fixture(t);
+ fs.rmSync(path.join(f.root,'config/system/.docker.env'));
+ await f.service.wizard(f.context,true);
+ await f.service.sync(f.context,true);
+ const launches=f.calls.filter(call=>call.args?.includes('compose')&&call.args.includes('up'));
+ assert.deepEqual(launches.map(call=>call.args.at(-1)),['wizard','sync']);
+ for(const call of launches){assert(call.args.includes('--no-build'));assert(!call.args.includes('--build'));}
+});
 test('runner failure leaves Wizard startup available, while registry recovery failure prevents downstream writers',async t=>{
  const f=fixture(t);f.runners.runPools=async()=>{f.calls.push({runner:'failed'});throw Error('registration failed');};
  await f.service.intermediate(f.context,true);

@@ -4,6 +4,7 @@ const fs=require('fs');
 const path=require('path');
 const os=require('os');
 const {Candidate,configuration,signature,configurationValues,recover,LABEL}=require('./disposable-candidate');
+const fresh=require('../e2e/fresh-quickstart');
 // Git's committed LF bytes are the signed contract; Windows checkout conversion
 // must not lead this fixture to rewrite or relax the Cube validator.
 let example=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8');
@@ -11,6 +12,23 @@ try {signature(example);} catch {
   example=require('child_process').execFileSync('git',['-c','core.autocrlf=false','show','HEAD:system/.docker.env.example'],{cwd:path.join(__dirname,'../..'),encoding:'utf8'});
 }
 const hash='a'.repeat(64);
+const freshRunId='c'.repeat(24);
+const freshSpec={fullAcceptance:true,sourceLayout:'system-monorepo-v2'};
+assert.equal(fresh.selected(freshSpec),true);
+for(const override of [{restore:{}},{sourceLayout:'system-monorepo-v1'},{fullAcceptance:false}]) {
+  assert.equal(fresh.selected({...freshSpec,...override}),false);
+}
+const freshProof={format:'system-quickstart-native-v1',runId:freshRunId,version:'2.1.0',
+  sourceLayout:freshSpec.sourceLayout,sourceRevision:'a'.repeat(40),sourceTree:'b'.repeat(40),wizardSourceTree:'c'.repeat(40),
+  pipelineId:17,candidateJobId:18,packageJobId:19,packageSha256:hash,
+  controllerImageId:'sha256:'+hash,wizardImageId:'sha256:'+'b'.repeat(64),
+  controllerManifestDigest:'sha256:'+'c'.repeat(64),wizardManifestDigest:'sha256:'+'d'.repeat(64),
+  firstAccess:true,noBuild:true,isolatedRegistry:true,storageSelected:true,cleanupVerified:true};
+assert.deepEqual(fresh.sanitize({...freshProof,testCredential:'must-not-appear'}),freshProof);
+for(const override of [{firstAccess:false},{cleanupVerified:false},{packageJobId:freshProof.candidateJobId},
+  {packageSha256:'missing'},{wizardManifestDigest:'latest'},{sourceLayout:'system-monorepo-v1'}]) {
+  assert.equal(fresh.sanitize({...freshProof,...override}),undefined);
+}
 const spec={daemonImage:'docker:29-dind@sha256:'+hash,example,images:Object.fromEntries(
   ['candidate','wizard','gitlab','runner','nginx'].map(name=>[name,{id:'sha256:'+hash,archive:path.resolve(name+'.tar')}]))};
 const config=configuration(example,{root:'root-secret',user:'test-user',password:'sync-secret'});
@@ -77,6 +95,41 @@ function fixture(overrides={}) {
   return {instance,commands,records,failRemoval:()=>{failRemoval=true;},offline:()=>{offline=true;}};
 }
 (async()=>{
+  const freshOwnership=fresh.paths(freshRunId);
+  const freshBaseline={containers:[],networks:[],volumes:['foreign-volume'],images:[],imageReferences:[]};
+  for(const correctDevice of [false,true]) {
+    const removed=[];
+    const mountLine='19 7 0:43 / '+freshOwnership.media+' rw - tmpfs tmpfs rw,size=2097152k';
+    let media=true;
+    const candidate={id:freshRunId,daemon:'private-daemon',spec,
+      async call(args) {
+        if(args[2]==='cat') return media?mountLine:'';
+        assert(['umount','rmdir'].includes(args[2]));
+        assert.equal(args[3],args[2]==='umount'?freshOwnership.media:freshOwnership.fixture);
+        if(args[2]==='umount') media=false;
+        removed.push(args[2]);
+      },
+      async inner(args) {
+        if(args[0]==='volume'&&args[1]==='ls') return 'foreign-volume'+(removed.includes('system_configuration')?'':'\nsystem_configuration');
+        if(args[0]==='volume'&&args[1]==='inspect') {
+          assert.equal(args[2],'system_configuration');
+          return JSON.stringify([{Name:args[2],Driver:'local',Labels:{'com.docker.compose.project':'system'},
+            Options:{device:correctDevice?freshOwnership.live+'/configuration':'/foreign/configuration'}}]);
+        }
+        if(args[0]==='volume'&&args[1]==='rm') {removed.push(args[2]);return '';}
+        if(args[0]==='run') {assert(args.includes(freshOwnership.fixture+':'+freshOwnership.fixture));return '';}
+        assert.equal(args[1],'ls');return '';
+      }};
+    if(correctDevice) {
+      await fresh.cleanup(candidate,freshBaseline,freshOwnership,[],true);
+      assert.deepEqual(removed,['system_configuration','umount','rmdir']);
+    } else {
+      await assert.rejects(fresh.cleanup(candidate,freshBaseline,freshOwnership,[],true));
+      assert.deepEqual(removed,[]);
+    }
+  }
+  assert.deepEqual(recover({runId:freshRunId,resources:[],evidence:{freshQuickstart:freshProof}}).evidence.freshQuickstart,freshProof);
+  assert.equal(recover({runId:'d'.repeat(24),resources:[],evidence:{freshQuickstart:freshProof}}).evidence?.freshQuickstart,undefined);
   for(const quoted of [false,true]) {
     const serialized=fixture();const previous=serialized.instance.request;
     serialized.instance.request=async(url,options)=>{

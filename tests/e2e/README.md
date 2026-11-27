@@ -590,14 +590,29 @@ clean target checkout. The previous controller and Wizard must retain their
 exact container identities and start times through the handoff. The following
 guided operations use the compiled code from the verified package in that checkout.
 
-The same package exercises fresh Quickstart selection in a separate temporary
-filesystem within a network-disabled utility container. The check uses real
-Git objects, native persistence preparation and the host lifecycle's exact
-Compose request with `--no-build`. Fixture ports supply Ubuntu preflight and
-package installation, image registry responses for the prepared pair, Compose
-execution and HTTP responses. This check covers the package, checkout,
-selection and launch contract. Fresh Ubuntu provisioning, public image pulls
-and first-access readiness remain separate native verification steps.
+The original v2 candidate first runs `fresh-quickstart-prebuilt-first-access`
+inside its existing private daemon, before the configured platform starts.
+The stage checks the accepted npm artifact and the exact Git source tree,
+then invokes the packaged Quickstart and CLI registration commands. A separate
+mounted filesystem provides empty live storage. The private loopback registry
+serves actual digest-addressed manifests for the prepared Controller and Wizard
+images. The installer pulls both through Docker, starts the real containers and
+checks their image IDs and the versions served through the first-access NGINX
+routes. It authenticates with the generated local credentials, confirms no
+configuration is saved, and verifies the authenticated suggestions endpoint.
+Compose builds are disabled, and the image inventory and build cache are
+checked against the initial state. The fixture removes its own containers,
+storage and image references and verifies the prior daemon inventory before
+the configured platform starts. The native result is recorded in
+`evidence.freshQuickstart` in the original run.
+
+This rehearsal starts at the Quickstart's packaged Node handoff. It uses a
+local Git transport and registry, with fixture providers for Ubuntu preflight,
+APT and host firewall service installation. A clean Ubuntu host remains the
+verification environment for the initial shell handoff, pinned Node acquisition,
+APT, systemd and firewall setup, exact public downloads and device UUIDs.
+The prebuilt handoff on the restored platform independently checks the
+previous release and its transition to the nested checkout.
 
 The stage runs the committed public CLI's actual `plan`, rejected unconfirmed
 `apply`, successful confirmed `apply`, and `status`. Apply retains independent

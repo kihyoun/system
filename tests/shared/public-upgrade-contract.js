@@ -408,8 +408,13 @@ test('source preparation keeps exact target and previous Git objects with a clea
     git(['add', 'VERSION']);
     git(['update-index', '--add', '--cacheinfo', '160000,' + 'c'.repeat(40) + ',wizard']);
     git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Prepared source']);
+    const previous = {source: {repository: origin, revision: git(['rev-parse', 'HEAD']), tree: git(['rev-parse', 'HEAD^{tree}']), wizardRevision: 'c'.repeat(40)}};
+    git(['rm', '--cached', 'wizard']);
+    fs.mkdirSync(path.join(origin, 'apps/wizard'), {recursive: true});
+    fs.writeFileSync(path.join(origin, 'apps/wizard/index.html'), '<html>native Wizard</html>\n');
+    git(['add', 'apps/wizard']);
+    git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Nested source']);
     const revision = git(['rev-parse', 'HEAD']);
-    const previous = {source: {repository: origin, revision, tree: git(['rev-parse', 'HEAD^{tree}']), wizardRevision: 'c'.repeat(40)}};
     const execute = (command, args, options) => {
       const sourceRoot = path.resolve(__dirname, '../..');
       return execFileSync(command, args.map(value => value === sourceRoot ? origin : value), options);
@@ -421,6 +426,15 @@ test('source preparation keeps exact target and previous Git objects with a clea
     assert.equal(execFileSync('git', ['-C', restored, 'rev-parse', 'HEAD'], {encoding: 'utf8'}).trim(), revision);
     assert.equal(execFileSync('git', ['-C', restored, 'status', '--porcelain'], {encoding: 'utf8'}), '');
     assert.equal(fs.readFileSync(path.join(restored, 'VERSION'), 'utf8').trim(), edge.to);
+    const clean = path.join(directory, 'quickstart'), repository = 'https://github.com/example/system.git';
+    const env = {...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.file://' + restored + '.insteadOf', GIT_CONFIG_VALUE_0: repository};
+    execFileSync('git', ['-c', 'core.hooksPath=/dev/null', 'clone', '--no-checkout', '--', repository, clean], {env, stdio: 'pipe'});
+    execFileSync('git', ['-C', clean, '-c', 'core.hooksPath=/dev/null', 'checkout', '--detach', revision], {env, stdio: 'pipe'});
+    const identity = args => execFileSync('git', ['-C', clean, ...args], {encoding: 'utf8', stdio: 'pipe'}).trim();
+    assert.equal(identity(['rev-parse', 'HEAD^{tree}']), git(['rev-parse', 'HEAD^{tree}']));
+    assert.equal(identity(['ls-tree', 'HEAD', 'wizard', 'apps/wizard']), git(['ls-tree', 'HEAD', 'wizard', 'apps/wizard']));
+    assert.equal(identity(['config', '--get', 'remote.origin.url']), repository);
   } finally { fs.rmSync(directory, {recursive: true, force: true}); }
 });
 test('same candidate drives real CLI operations, interrupted offline recovery and restart before recording evidence', async () => {

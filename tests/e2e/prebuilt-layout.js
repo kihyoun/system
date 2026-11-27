@@ -226,15 +226,10 @@ async function freshSelection(packageRoot, metadata, archive, source, images) {
   }
 }
 
-async function handoff(fixture) {
-  assert(/^\/(?:candidate-data|recovered-data)\/platform\/public-upgrade-fixture-[a-f0-9]{24}$/.test(fixture));
-  assert.equal(fs.realpathSync(fixture), fixture);
-  const archive = path.join(fixture, 'accepted-cli.tgz'), metadata = path.join(fixture, 'accepted-release.json');
-  const images = JSON.parse(bounded(path.join(fixture, 'prebuilt-images.json'), 16384));
+function unpackAccepted(metadata, archive, destination) {
   const {HostInstallService} = nativeModule(runtime, 'modules/host/install');
   const {CliInstallationService, nativeCliInstallationPaths} = nativeModule(runtime, 'modules/host-bootstrap/cliInstallation.service');
   const verifier = new CliInstallationService(new HostInstallService(), nativeCliInstallationPaths());
-  const destination = path.join(fixture, 'verified-package');
   fs.mkdirSync(destination, {mode: 0o700});
   const receipt = JSON.parse(bounded(metadata, 1024 ** 2)).quickstart.cli;
   // Validate the package format and digests before executing any extracted JS.
@@ -244,6 +239,15 @@ async function handoff(fixture) {
   run(['--extract', '--gzip', '--no-same-owner', '--no-same-permissions', '--file', archive, '--directory', destination]);
   const packageRoot = path.join(destination, 'package');
   verifier.verifyArtifact(packageRoot, process.execPath, receipt, archive);
+  return {packageRoot, receipt};
+}
+
+async function handoff(fixture) {
+  assert(/^\/(?:candidate-data|recovered-data)\/platform\/public-upgrade-fixture-[a-f0-9]{24}$/.test(fixture));
+  assert.equal(fs.realpathSync(fixture), fixture);
+  const archive = path.join(fixture, 'accepted-cli.tgz'), metadata = path.join(fixture, 'accepted-release.json');
+  const images = JSON.parse(bounded(path.join(fixture, 'prebuilt-images.json'), 16384));
+  const {packageRoot, receipt} = unpackAccepted(metadata, archive, path.join(fixture, 'verified-package'));
   const source = path.join(fixture, 'source');
   await freshSelection(packageRoot, metadata, archive, source, images);
   execFileSync(process.execPath, [path.join(packageRoot, 'dist/cli/main.js'), 'host-bootstrap',
@@ -254,7 +258,7 @@ async function handoff(fixture) {
   return {freshSelectionVerified: true, checkoutHydrated: true, packageSha256: receipt.sha256};
 }
 
-module.exports = {packageInput, imageFacts, verify, freshSelection, handoff, releasedLayoutProbe};
+module.exports = {packageInput, imageFacts, verify, freshSelection, handoff, unpackAccepted, releasedLayoutProbe};
 if (require.main === module) {
   if (process.argv[2] !== 'private-prebuilt-handoff') {
     process.exitCode = 1;

@@ -113,15 +113,14 @@ export class LifecycleService {
   }
 
   async wizard(context: LifecycleContext, start: boolean) {
-    const selected = this.configured(context)
-      ? this.load(context, ['config/system/.docker.env'])
-      : context;
+    const configured = this.configured(context);
+    const selected = configured ? this.load(context, ['config/system/.docker.env']) : context;
 
-    if (!this.configured(context) || selected.environment.WIZARD_ENABLE === 'true') {
+    if (!configured || selected.environment.WIZARD_ENABLE === 'true') {
       await this.compose(
         selected,
         'wizard',
-        start ? ['up', '--remove-orphans', '--build', '-d'] : ['stop'],
+        start ? ['up', '--remove-orphans', configured ? '--build' : '--no-build', '-d'] : ['stop'],
       );
     }
 
@@ -324,7 +323,7 @@ export class LifecycleService {
       fs.writeFileSync(path.join(this.paths.syncTemplates, 'default.conf.template'), template);
       await this.compose(selected, 'sync', [
         'up',
-        '--build',
+        '--no-build',
         '--remove-orphans',
         '--force-recreate',
         '-d',

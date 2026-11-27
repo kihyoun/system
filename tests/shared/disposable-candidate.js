@@ -245,6 +245,8 @@ class Candidate {
 
   async start() {
     const cleanupProof=this.spec.cleanupImages&&!this.spec.restore?require('../e2e/cleanup-native'):undefined;
+    const freshQuickstart=require('../e2e/fresh-quickstart');
+    const rehearseFresh=!this.cleanupOnly&&freshQuickstart.selected(this.spec);
     await this.stage('private-daemon',async()=>{
       const network=await this.create('network',['network','create',...(this.spec.guidedPreviewAcceptance===true?[]:['--internal']),'--label',LABEL+'='+this.id,this.name]);
       const volume=await this.create('volume',['volume','create','--label',LABEL+'='+this.id,this.name]);
@@ -255,6 +257,7 @@ class Candidate {
         '--mount','type=volume,source='+volume+',target=/var/lib/docker',...backupMount,
         '--add-host','registry.candidate.test:127.0.0.1','--add-host','gitlab.candidate.test:127.0.0.1',
         '--env','DOCKER_TLS_CERTDIR=',this.spec.daemonImage,'dockerd','--host=unix:///var/run/docker.sock',
+        ...(rehearseFresh?['--registry-mirror='+freshQuickstart.mirror]:[]),
         '--insecure-registry','registry.candidate.test','--insecure-registry','registry.candidate.test:5050',
         ...(cleanupProof?['--label='+cleanupProof.marker+'='+this.id]:[])]);
       await this.call(['start',this.daemon]);
@@ -294,6 +297,9 @@ class Candidate {
       await this.stage('firewall-native-private-ingress',()=>firewall.run(this));
       await this.stage('firewall-native-host-reboot',()=>firewall.runHost(this));
     }
+    if(rehearseFresh)await this.stage('fresh-quickstart-prebuilt-first-access',async()=>{
+      this.evidence.freshQuickstart=await freshQuickstart.run(this);
+    });
     await this.stage('bootstrap',async()=>{
       if(this.spec.restore)return require('../e2e/recovery').bootstrapRestore(this);
       let config=configuration(this.spec.example,this.secrets);
@@ -645,6 +651,10 @@ function recover(report,exec=docker) {
     if(proof)evidence.firewallHost=proof;
   }
   if(report.evidence?.cleanupNative){const clean=require('../e2e/cleanup-native').sanitize(report.evidence.cleanupNative);if(clean)evidence.cleanupNative=clean;}
+  if(report.evidence?.freshQuickstart){
+    const proof=require('../e2e/fresh-quickstart').sanitize(report.evidence.freshQuickstart);
+    if(proof?.runId===report.runId)evidence.freshQuickstart=proof;
+  }
   if(report.evidence?.backupObserverDisconnectVerified===true)evidence.backupObserverDisconnectVerified=true;
   for(const key of ['projectId','pipelineId','failurePipelineId']) if(Number.isInteger(report.evidence?.[key])&&report.evidence[key]>0)evidence[key]=report.evidence[key];
   if(['success','failed','skipped','canceled'].includes(report.evidence?.pipelineStatus))evidence.pipelineStatus=report.evidence.pipelineStatus;
