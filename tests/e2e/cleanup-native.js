@@ -20,6 +20,7 @@ const failureCodes=Object.fromEntries([
   'inventory-abandoned-container','inventory-retention','sweep-removal','sweep-scope','sweep-space',
   'sweep-baseline','sweep-running-container','sweep-running-builder','sweep-followup',
   'post-create','post-removal','post-baseline','capacity-refusal','retire-build-cache','retire-containers','retire-volumes',
+  'private-alias-list','private-load','private-inspect-digest','private-tag','private-inspect-pin','private-run',
 ]
   .map(step=>['cleanup-native-proof-'+step,'cleanup-native-proof-'+step]));
 
@@ -91,26 +92,34 @@ async function run(candidate){
     (!candidate.cleanupOnly||network.Internal===true),'cleanup-native-private-network-required');
 
   validate(spec.cleanupImages);
+  async function inner(step,args,options){
+    try {return await candidate.inner(args,options);}
+    catch(error){
+      if(error.message!=='docker-exec-failed')throw error;
+      throw Object.assign(new Error('cleanup-native-proof-private-'+step,{cause:error}),{
+        exitCode:error.exitCode,systemCode:error.systemCode});
+    }
+  }
   for(const [role,reference] of Object.entries(references())){
     const image=spec.cleanupImages[role];
     const {repository,digest}=pinnedReference(reference);
     const tag=repository+':system-cleanup-handoff-'+id;
-    const tagged=()=>candidate.inner(['image','ls','--all','--filter','reference='+tag,'--format','{{.Repository}}:{{.Tag}}']);
-    const inspect=async target=>inspectIdentity(await candidate.inner(['image','inspect',target]));
+    const tagged=()=>inner('alias-list',['image','ls','--all','--filter','reference='+tag,'--format','{{.Repository}}:{{.Tag}}']);
+    const inspect=async (step,target)=>inspectIdentity(await inner(step,['image','inspect',target]));
     const expected={id:image.id,digest};
     assert.equal(await tagged(),'','cleanup-native-private-image-tag-conflict');
-    await candidate.inner(['load'],{inputFile:image.archive,timeout:180000,boundedTransport:true});
-    assert.deepEqual(await inspect(digest),expected,'cleanup-native-exact-image-unavailable');
+    await inner('load',['load'],{inputFile:image.archive,timeout:180000,boundedTransport:true});
+    assert.deepEqual(await inspect('inspect-digest',digest),expected,'cleanup-native-exact-image-unavailable');
     assert.equal(await tagged(),'','cleanup-native-private-image-tag-conflict');
     // Image load preserves the OCI digest but may omit repository aliases.
     // Bind that verified descriptor only in the owned private daemon.
-    await candidate.inner(['image','tag',digest,tag]);
+    await inner('tag',['image','tag',digest,tag]);
     assert.equal(await tagged(),tag,'cleanup-native-private-image-tag-conflict');
-    assert.deepEqual(await inspect(reference),expected,'cleanup-native-exact-image-unavailable');
+    assert.deepEqual(await inspect('inspect-pin',reference),expected,'cleanup-native-exact-image-unavailable');
   }
   const daemonId=await candidate.inner(['info','--format','{{.ID}}']);
   assert(/^[a-zA-Z0-9:.-]{12,128}$/.test(daemonId),'cleanup-native-daemon-identity-unavailable');
-  const output=await candidate.inner(['run','--rm','--pull','never','--network','none','--read-only',
+  const output=await inner('run',['run','--rm','--pull','never','--network','none','--read-only',
     '--memory','256m','--cpus','1','--pids-limit','128','--cap-drop','ALL','--security-opt','no-new-privileges',
     '--tmpfs','/tmp:rw,size=128m,mode=1777','--mount','type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock',
     '--entrypoint','node',spec.images.candidate.id,'/system/tests/e2e/cleanup-native-fixture.js',id,daemonId],
