@@ -7,11 +7,99 @@ const path=require('node:path');
 const {checksum, pairedZip, readyFixture}=require('../shared/coordinated-backup-fixture');
 const workflow=require('../../apps/bootstrapper/dist/api/operations/coordinatedBackupWorkflow');
 const native=require('../../apps/bootstrapper/dist/modules/storage/coordinatedBackup');
+const {operationDirectory}=require('../../apps/bootstrapper/dist/modules/storage/backupRecord');
+const {exportBackupPair}=require('../../apps/bootstrapper/dist/modules/storage/backupExport');
+const {StorageError}=require('../../apps/bootstrapper/dist/modules/storage/types');
 async function fixture(run) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'sync-backup-'));
   const previous=process.env.SYSTEM_CONFIG_DIR;process.env.SYSTEM_CONFIG_DIR=root;
   try {await run(root);} finally {if(previous===undefined)delete process.env.SYSTEM_CONFIG_DIR;else process.env.SYSTEM_CONFIG_DIR=previous;fs.rmSync(root,{recursive:true,force:true});}
 }
+function persistReadyBackup(root, id) {
+  const operation = operationDirectory(root, id, true);
+  const statusFile = path.join(operation, 'status.json');
+  const zipFile = path.join(operation, 'bootstrapper.zip');
+  const {status, bytes} = readyFixture(id);
+  native.writeStatus(operation, {...status, helperCompletedAt: status.completedAt});
+  fs.writeFileSync(zipFile, bytes, {mode: 0o600});
+  return {operation, statusFile, zipFile, bytes};
+}
+
+test('status and matching configuration preserve exact historical IDs with leading zeros', () => fixture(root => {
+  const ids = ['0'.repeat(32), '0'.repeat(30) + 'a1'];
+  for (const id of ids) {
+    const {operation, zipFile, bytes} = persistReadyBackup(root, id);
+    assert.equal(operation, path.join(root, '.coordinated-backups', id));
+    assert.equal(operationDirectory(root, id), operation);
+    const status = workflow.backupWorkflowStatus(id);
+    assert.equal(status.id, id);
+    assert.equal(status.state, 'ready');
+    assert.equal(status.retention, undefined);
+    assert.equal(status.pairAvailability, undefined);
+    const download = workflow.backupWorkflowDownload(id);
+    assert.equal(download.filename, zipFile);
+    assert.equal(download.sha256, checksum(bytes));
+    assert.deepEqual(download.bytes, bytes);
+  }
+  assert.deepEqual(fs.readdirSync(path.join(root, '.coordinated-backups')).sort(), ids);
+}));
+
+test('backup record entry points reject malformed and nonstring IDs before changing state', () => fixture(root => {
+  const valid = 'a'.repeat(32);
+  const invalid = [
+    '', valid.slice(1), valid + 'a', valid.slice(0, -1) + 'g', valid.toUpperCase(), valid + ' ', valid + '\n',
+    'not-an-operation-id', null, undefined, 0, {}, [valid], new String(valid),
+    {toString() { assert.fail('operation IDs must not be coerced'); }},
+  ];
+  const invalidOperation = error => error instanceof StorageError && error.code === 'invalid-backup-operation';
+  const seed = path.join(root, 'unused-seed');
+  const output = path.join(root, 'configuration.zip');
+  for (const id of invalid) {
+    assert.throws(() => operationDirectory(root, id, true), invalidOperation);
+    assert.throws(() => workflow.backupWorkflowStatus(id), invalidOperation);
+    assert.throws(() => workflow.backupWorkflowDownload(id), invalidOperation);
+    assert.throws(() => exportBackupPair(root, id, seed, output), invalidOperation);
+    assert.deepEqual(fs.readdirSync(root), []);
+  }
+}));
+
+test('backup status and ZIP readers require real operation directories and private regular files', () => fixture(root => {
+  const id = 'b'.repeat(32);
+  const {operation, statusFile, zipFile, bytes} = persistReadyBackup(root, id);
+  const retained = path.join(root, 'retained-operation');
+  fs.renameSync(operation, retained);
+  fs.symlinkSync(retained, operation, 'dir');
+  const unsafeDirectory = error => error instanceof StorageError && error.code === 'unsafe-backup-directory';
+  assert.throws(() => workflow.backupWorkflowStatus(id), unsafeDirectory);
+  assert.throws(() => workflow.backupWorkflowDownload(id), unsafeDirectory);
+  assert(fs.lstatSync(operation).isSymbolicLink());
+  fs.unlinkSync(operation);
+  fs.renameSync(retained, operation);
+
+  for (const [file, read] of [
+    [statusFile, () => workflow.backupWorkflowStatus(id)],
+    [zipFile, () => workflow.backupWorkflowDownload(id)],
+  ]) {
+    const untouched = fs.readFileSync(file);
+    const regular = file + '.private';
+    fs.renameSync(file, regular);
+    fs.symlinkSync(regular, file);
+    assert.throws(read, {code: 'ELOOP'});
+    fs.unlinkSync(file);
+    fs.linkSync(regular, file);
+    const invalidFile = error => error instanceof StorageError && error.code === 'invalid-backup-file';
+    assert.throws(read, invalidFile);
+    fs.unlinkSync(file);
+    fs.renameSync(regular, file);
+    fs.chmodSync(file, 0o640);
+    assert.throws(read, invalidFile);
+    fs.chmodSync(file, 0o600);
+    assert.deepEqual(fs.readFileSync(file), untouched);
+  }
+  assert.equal(workflow.backupWorkflowStatus(id).state, 'ready');
+  assert.deepEqual(workflow.backupWorkflowDownload(id).bytes, bytes);
+}));
+
 test('ready exports cannot download until native helper cleanup is witnessed; ZIP tamper is rejected',()=>fixture(root=>{
   const id='a'.repeat(32),operation=native.directory(root,id);fs.mkdirSync(operation,{recursive:true});
   const { status, bytes } = readyFixture(id);
@@ -94,7 +182,6 @@ test('persisted latest operation is discoverable without the browser session, an
 
 test('the CLI and native reader export only a uniquely matching named Seed and ZIP', () => fixture(root => {
   const { readBackupPair, parseBackupPair, pairedSeedForRestore } = require('../../apps/bootstrapper/dist/modules/storage/backupPair');
-  const { exportBackupPair } = require('../../apps/bootstrapper/dist/modules/storage/backupExport');
   const { inventory } = require('../../apps/bootstrapper/dist/modules/storage/manifest');
   const seedRoot = path.join(root, 'seed');
   const snapshot = path.join(seedRoot, 'snapshots/chosen');
@@ -111,7 +198,7 @@ test('the CLI and native reader export only a uniquely matching named Seed and Z
   fs.writeFileSync(path.join(snapshot,'manifest.json'), manifest, { mode: 0o600 });
   fs.symlinkSync('snapshots/other', path.join(seedRoot, 'current'));
 
-  const id = '9'.repeat(32);
+  const id = '0'.repeat(31) + '9';
   const location = native.directory(root, id);
   fs.mkdirSync(location, { recursive: true });
   const { status, bytes } = readyFixture(id, { generation: 'chosen', manifestSha256: checksum(manifest), retention: 'managed' });

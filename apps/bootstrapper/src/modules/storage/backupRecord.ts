@@ -32,9 +32,12 @@ export interface BackupStatus {
 }
 export const sha256 = (bytes: string | Buffer) =>
   crypto.createHash('sha256').update(bytes).digest('hex');
-export function directory(state: string, id: string) {
-  requireValue(/^[a-f0-9]{32}$/.test(id), 'invalid-backup-operation');
-  return path.join(state, '.coordinated-backups', id);
+export function directory(state: string, id: unknown) {
+  requireValue(typeof id === 'string' && id.length === 32, 'invalid-backup-operation');
+  // Hex decoding may stop at an invalid digit. Only the exact canonical ID names a record.
+  const name = Buffer.from(id, 'hex').toString('hex');
+  requireValue(name === id, 'invalid-backup-operation');
+  return path.join(backupDirectory(state), name);
 }
 export function writeStatus(root: string, value: BackupStatus) {
   const pending = path.join(root, '.status-' + crypto.randomBytes(12).toString('hex'));
