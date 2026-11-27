@@ -6,6 +6,11 @@ import { parseProof } from '../release/evidence';
 import type { CandidateProof, Execute, PublicationContext, SourceIdentity } from '../release/types';
 
 export const firewallStage = 'firewall-native-private-ingress';
+export const firewallWebStages = {
+  https: 'firewall-candidate-https-dns-hairpin',
+  active: 'firewall-candidate-rules-active-through-ci',
+  cleanup: 'firewall-candidate-rules-cleanup',
+} as const;
 const checks = [
   'dualStack',
   'preDnat',
@@ -40,28 +45,40 @@ export function requireFirewallCandidate(
   execute: Execute,
   releaseVersion?: string,
 ): void {
+  const tracked = (marker: string) => {
+    const feature = execute('git', [
+      '--no-replace-objects',
+      '-C',
+      root,
+      'ls-tree',
+      '--full-tree',
+      source.sourceRevision,
+      '--',
+      marker,
+    ]).trim();
+
+    if (!feature) {
+      return false;
+    }
+
+    const entry = /^100644 blob [a-f0-9]{40}\t(.+)$/.exec(feature);
+    firewallRequire(entry?.[1] === marker, 'firewall-candidate-source-marker-invalid');
+    return true;
+  };
   const marker =
     (source.sourceLayout === 'system-monorepo-v2' ? 'apps/bootstrapper/' : '') +
     'src/modules/firewall/rules.ts';
-  const feature = execute('git', [
-    '--no-replace-objects',
-    '-C',
-    root,
-    'ls-tree',
-    '--full-tree',
-    source.sourceRevision,
-    '--',
-    marker,
-  ]).trim();
 
-  if (!feature) {
+  if (!tracked(marker)) {
     firewallRequire(releaseVersion !== '2.1.0', 'firewall-candidate-source-marker-required');
     return;
   }
 
-  const entry = /^100644 blob [a-f0-9]{40}\t(.+)$/.exec(feature);
-  firewallRequire(entry?.[1] === marker, 'firewall-candidate-source-marker-invalid');
-
+  const requireWeb = releaseVersion === '2.1.0' || tracked('tests/e2e/firewall-web.js');
+  const required: string[] = [
+    firewallStage,
+    ...(requireWeb ? Object.values(firewallWebStages) : []),
+  ];
   const linked = selected.guidedPreviewReceipt;
   const expected = linked?.runId ?? selected.runId;
   firewallRequire(/^[a-f0-9]{24}$/.test(expected), 'firewall-candidate-required-proof-unavailable');
@@ -75,6 +92,7 @@ export function requireFirewallCandidate(
     'firewall-candidate-required-proof-unavailable',
   );
   const original = parseProof(JSON.parse(fs.readFileSync(file, 'utf8')));
+  const verifiedStages = original.results.filter((stage) => required.includes(stage.name));
   const identityMatches = (proof: CandidateProof) =>
     proof.sourceRevision === source.sourceRevision &&
     proof.sourceTree === source.sourceTree &&
@@ -93,7 +111,8 @@ export function requireFirewallCandidate(
       original.runId === expected &&
       original.fullAcceptance === true &&
       original.results.every((stage) => stage.status === 'passed') &&
-      original.results.filter((stage) => stage.name === firewallStage).length === 1 &&
+      verifiedStages.length === required.length &&
+      verifiedStages.every((stage, index) => stage.name === required[index]) &&
       firewallReceipt(original.evidence.firewallNative),
     'firewall-candidate-required-proof-unavailable',
   );

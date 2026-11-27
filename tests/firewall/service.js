@@ -113,7 +113,7 @@ test('real CLI verification validates candidate policy without selecting any liv
 });
 
 test('release gate binds the proof to the exact committed source and accepted original run', (t) => {
-  const { requireFirewallCandidate, firewallStage } = require(source + 'proof');
+  const { requireFirewallCandidate, firewallStage, firewallWebStages } = require(source + 'proof');
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'firewall-proof-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8'}).trim();
@@ -168,6 +168,58 @@ test('release gate binds the proof to the exact committed source and accepted or
   save(origin,fixture);
   assert.doesNotThrow(()=>check());
   assert.doesNotThrow(()=>check(fixture));
+  const current=(proof=choice)=>requireFirewallCandidate(root,sourceIdentity,ci,proof,execute,'2.1.0');
+  assert.throws(()=>current(),/required-proof-unavailable/,
+    '2.1.0 requires the completed web-stage group even without a source marker');
+
+  const webMarker=path.join(root,'tests/e2e/firewall-web.js');
+  fs.mkdirSync(path.dirname(webMarker),{recursive:true});fs.writeFileSync(webMarker,'tracked web fixture');
+  git('add',webMarker);git('commit','--quiet','-m','Committed web fixture');
+  const refresh=()=>{
+    sourceIdentity.sourceRevision=git('rev-parse','HEAD');
+    ci.sourceRevision=sourceIdentity.sourceRevision;
+    Object.assign(fixture,sourceIdentity);
+    Object.assign(choice,sourceIdentity);
+  };
+  refresh();
+  const stages=Object.values(firewallWebStages).map(name=>({name,status:'passed'}));
+  const complete={...fixture,results:[...fixture.results,...stages]};
+  for(const stage of stages){
+    save(origin,{...complete,results:complete.results.filter(row=>row.name!==stage.name)});
+    assert.throws(()=>check(),/required-proof-unavailable/);
+    assert.throws(()=>current(),/required-proof-unavailable/);
+  }
+  save(origin,{...complete,results:[...complete.results,stages[0]]});
+  assert.throws(()=>current(),/required-proof-unavailable/);
+  save(origin,{...complete,results:[...fixture.results,...stages.slice().reverse()]});
+  assert.throws(()=>current(),/required-proof-unavailable/);
+  save(origin,{...complete,results:complete.results.map(row=>row===stages[1]?{...row,status:'failed'}:row)});
+  assert.throws(()=>current(),/required-proof-unavailable/);
+  save(origin,fixture);
+  assert.throws(()=>current({...choice,results:complete.results}),/required-proof-unavailable/,
+    'a restored receipt cannot supply missing evidence from the original run');
+  save(origin,{...complete,evidence:{...complete.evidence,recovery:{runId:other}}});
+  assert.throws(()=>current(),/required-proof-unavailable/);
+  save(origin,complete);
+  assert.throws(()=>current({...choice,guidedPreviewReceipt:{...fixture,
+    ciIdentity:{...fixture.ciIdentity,candidateJobId:4}}}),/required-proof-unavailable/);
+  assert.doesNotThrow(()=>check());
+  assert.doesNotThrow(()=>current());
+
+  git('rm',webMarker);git('commit','--quiet','-m','Remove web fixture');
+  refresh();
+  save(origin,fixture);
+  assert.doesNotThrow(()=>check());
+  assert.throws(()=>current(),/required-proof-unavailable/,
+    'removing the fixture cannot waive 2.1.0 acceptance');
+  save(origin,{...complete,...sourceIdentity});
+  assert.doesNotThrow(()=>current());
+
+  git('rm',marker);git('commit','--quiet','-m','Remove native firewall marker');
+  refresh();
+  save(origin,{...complete,...sourceIdentity});
+  assert.throws(()=>current(),/firewall-candidate-source-marker-required/,
+    '2.1.0 cannot lose its native source marker even with a complete receipt');
 });
 
 test('sudo without trustworthy SSH session details refuses a lockout-prone change',()=>{

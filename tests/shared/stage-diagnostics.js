@@ -40,6 +40,7 @@ const REASONS = new Set([
   'public-upgrade-service-exited',
   'candidate-overall-timeout',
   'candidate-cleanup-timeout',
+  'firewall-candidate-rules-cleanup-failed',
   'representative-migration-owned-restored-platform-required',
   'representative-migration-capacity-unverified',
   'representative-migration-capacity-below-floor',

@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { isIPv4 } = require('node:net');
 const { LABEL } = require('../shared/disposable-candidate');
+const { firewallWebStages } = require('../../apps/bootstrapper/dist/modules/firewall/proof');
 
 const objectId = /^[a-f0-9]{64}$/;
 const digest = /^sha256:[a-f0-9]{64}$/;
@@ -259,8 +260,10 @@ async function fixture(candidate, acme, continueCi) {
   };
 
   assert.deepEqual(await control('check'), { absent: true }, 'firewall-candidate-owner-invalid');
+  let failed = false;
+  let primary;
   try {
-    await candidate.stage('firewall-candidate-https-dns-hairpin', async () => {
+    await candidate.stage(firewallWebStages.https, async () => {
       assert.deepEqual(await control('install'), { present: true, translated: 0 });
       await check('controller');
       assert.deepEqual(await control('hairpin'), { translated: true });
@@ -269,21 +272,36 @@ async function fixture(candidate, acme, continueCi) {
       await check('container:' + runner.Id);
     });
     await continueCi();
-    await candidate.stage('firewall-candidate-rules-active-through-ci', async () => {
+    await candidate.stage(firewallWebStages.active, async () => {
       assert.deepEqual(await control('active'), { present: true });
     });
+  } catch (error) {
+    failed = true;
+    primary = error;
+    throw error;
   } finally {
-    await candidate.stage('firewall-candidate-rules-cleanup', async () => {
-      // On cancellation normal calls refuse work. The already guarded
-      // disposable owner cleanup destroys its whole private namespace.
-      const old = candidate.cleanupDeadline;
-      candidate.cleanupDeadline = candidate.now() + 30000;
-      try {
-        assert.deepEqual(await control('clean'), { absent: true }, 'firewall-candidate-rules-cleanup-failed');
-      } finally {
-        candidate.cleanupDeadline = old;
+    try {
+      await candidate.stage(firewallWebStages.cleanup, async () => {
+        // On cancellation normal calls refuse work. The already guarded
+        // disposable owner cleanup destroys its whole private namespace.
+        const old = candidate.cleanupDeadline;
+        candidate.cleanupDeadline = candidate.now() + 30000;
+        try {
+          assert.deepEqual(await control('clean'), { absent: true });
+        } catch (error) {
+          throw Error('firewall-candidate-rules-cleanup-failed', { cause: error });
+        } finally {
+          candidate.cleanupDeadline = old;
+        }
+      });
+    } catch (cleanup) {
+      if (failed) {
+        throw new AggregateError([primary, cleanup], 'firewall-candidate-and-cleanup-failed', {
+          cause: primary,
+        });
       }
-    });
+      throw cleanup;
+    }
   }
 }
 

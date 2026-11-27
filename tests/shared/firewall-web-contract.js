@@ -132,8 +132,38 @@ test('failed HTTPS stops the guided job and still verifies fixture cleanup', asy
   options.breakPeer = true;
   await assert.rejects(fixture(candidate, acme, () => assert.fail('must not run')), /fixture-https-refused/);
   assert.deepEqual(calls.slice(-2), ['firewall-candidate-rules-cleanup', 'clean']);
+});
+
+test('probe and guided CI failures remain primary when bounded cleanup also fails', async () => {
+  for (const phase of ['probe', 'guided CI']) {
+    const { candidate, acme, calls, options } = prepared();
+    options.breakPeer = phase === 'probe';
+    options.breakCleanup = true;
+    const guidedError = Error('fixture-guided-ci-refused');
+    await assert.rejects(fixture(candidate, acme, async () => { throw guidedError; }), error => {
+      assert(error instanceof AggregateError);
+      assert.equal(error.message, 'firewall-candidate-and-cleanup-failed');
+      assert.equal(error.errors.length, 2);
+      assert.equal(error.cause, error.errors[0]);
+      assert.equal(error.errors[0].message, phase === 'probe' ? 'fixture-https-refused' : guidedError.message);
+      if (phase === 'guided CI') assert.equal(error.errors[0], guidedError);
+      assert.equal(error.errors[1].message, 'firewall-candidate-rules-cleanup-failed');
+      assert.equal(error.errors[1].cause.message, 'fixture-cleanup-refused');
+      return true;
+    });
+    assert.deepEqual(calls.slice(-2), ['firewall-candidate-rules-cleanup', 'clean']);
+  }
+});
+
+test('cleanup failure fails a candidate after successful verification', async () => {
+  const { candidate, acme, options } = prepared();
   options.breakCleanup = true;
-  await assert.rejects(fixture(candidate, acme, () => assert.fail('must not run')), /fixture-cleanup-refused/);
+  await assert.rejects(fixture(candidate, acme, async () => {}), error => {
+    assert(!(error instanceof AggregateError));
+    assert.equal(error.message, 'firewall-candidate-rules-cleanup-failed');
+    assert.equal(error.cause.message, 'fixture-cleanup-refused');
+    return true;
+  });
 });
 
 test('probes reject a host-namespace mismatch before looking up DNS', async () => {
