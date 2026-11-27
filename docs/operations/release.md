@@ -81,3 +81,87 @@ adapter bounds response streams and strips credentials before following an
 allowlisted signed asset redirect. `tests/gitlab/publish-github-release.js` and
 `tests/gitlab/public-upgrade-release.js` exercise both historical and monorepo
 publication, interrupted drafts, privacy allowlists and native verifier roundtrips.
+
+## GitLab operational artifact retention
+
+The cleanup CLI can inventory and retire the source project's job artifacts and
+the per-attempt tags in its internal `successor` and `successor-wizard`
+registry repositories. Use the normal cleanup inventory and dry run to review
+the GitLab scopes, `artifacts` and `registry`. GitLab can report these scopes as
+disabled, read-only, or unknown while independent local cleanup still runs.
+GitLab job logs, public release assets, public registries, and repositories
+outside the selected project are outside this cleanup.
+
+Current comes from the public publisher's latest stable release. Cleanup checks
+the anonymous release listing and Git tag, the acceptance metadata checksum and
+the public upgrade provenance. It also reads the version and upgrade graph from
+the tracked cleanup checkout. The checkout, GitLab default-branch head, open
+merge request heads, supported predecessor release tags, and retained recovery
+dependencies remain protected. Missing or contradictory release evidence disables
+remote deletion.
+
+A job artifact is eligible only when the known job belongs to the selected
+project and the job and its pipeline are terminal. The retention window starts
+when the job finishes, including for failed or canceled diagnostics. Active
+jobs, unknown job types, protected or live refs and unfinished publication attempts
+remain protected. Release jobs that set `artifacts:name: system-operational-$CI_JOB_ID`
+and `expire_in: never` leave the archive lifecycle to this policy. GitLab's native
+expiration still applies to other artifacts. To retain a managed archive for
+investigation or recovery, record its job ID in the dependency file. Manually
+kept unmanaged archives are preserved.
+
+A registry tag is eligible only when its name identifies an exact terminal
+candidate attempt and that job's retained release manifest identifies the same
+registry digest. An unresolved tag or missing provenance preserves the tag. The
+candidate's archive stays until its internal aliases are gone so a partial
+cleanup can resume with the same evidence. Reevaluate the archive scope on a
+subsequent sweep after retiring registry tags. GitLab reports deleted tags
+separately from storage reclamation. Registry blob reclamation follows the
+instance's own garbage-collection configuration.
+
+### Protected maintenance setup
+
+1. Select the source project by its numeric GitLab ID and run from its reviewed
+   default-branch checkout. Provide `SYSTEM_CLEANUP_GITLAB_API` as the GitLab
+   HTTPS API base including `/api/v4`, and
+   `SYSTEM_CLEANUP_GITLAB_PROJECT_PATH` as its namespace and project, such as
+   `example/platform`.
+2. Set `GITHUB_RELEASE_REPOSITORY` to the public publisher's `owner/repository`.
+   Create a GitLab project access token with the project's Maintainer role and
+   `api` scope. Put it in a private regular file readable only by the cleanup
+   user and set `SYSTEM_CLEANUP_GITLAB_TOKEN_FILE` to the absolute file path.
+3. Set `SYSTEM_CLEANUP_RETAIN_FILE` to the absolute path of a second private
+   regular file. Record dependencies on internal images and CI receipts from
+   staged promotion, active environments, verified recovery checkpoints and
+   operator investigations. Use an empty array for a field only after reviewing
+   its dependencies. For example:
+
+   ```json
+   {
+     "format": "system-ci-retention-v1",
+     "projectId": 123,
+     "revisions": [],
+     "pipelineIds": [],
+     "jobIds": [],
+     "digests": []
+   }
+   ```
+
+   Use numeric pipeline and job IDs, full System commit IDs, and
+   `sha256:<digest>` image manifest digests. Maintain this file alongside the
+   corresponding recovery and promotion records. Keep the dependency file
+   synchronized with changes to those operations. Review the dry run before
+   starting manual deletion.
+4. In GitLab CI, expose the private file variables only to the
+   `cleanup:retention` job in the protected `operational-retention`
+   environment. Use an authorized default-branch push or scheduled job.
+   When configuring post-publication cleanup, start it after successful release
+   verification and completion of enabled publication jobs so the publisher's
+   new Current and its dependencies are visible. Restrict who can start
+   maintenance and update retained dependencies.
+
+Ordinary jobs use the native GitLab job token for read-only evidence. GitLab's
+fine-grained `READ_JOBS` project permission can make prior job states available
+for orphan reconciliation. GitLab versions and project settings can restrict
+that access. Missing access or job metadata leaves the outcome unknown. Use
+protected maintenance for resources that ordinary jobs cannot verify.
