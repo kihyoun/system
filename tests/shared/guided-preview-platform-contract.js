@@ -189,10 +189,10 @@ test('supplementary hashed trust preserves the exact public CA gate and supports
   const result=spawnSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=Owned fixture root',
     '-addext','basicConstraints=critical,CA:TRUE','-addext','subjectAltName=DNS:fixture.local','-keyout',key,'-out',certificate],{stdio:'ignore'});
   assert.equal(result.status,0);
-  const root=fs.readFileSync(certificate,'utf8'),bundle=fs.readFileSync(path.join(__dirname,'../../config/ca/cacert-2026-10-20.crt'),'utf8');
+  const root=fs.readFileSync(certificate,'utf8'),bundle=fs.readFileSync(path.join(__dirname,'../../infrastructure/ca/cacert-2026-10-20.crt'),'utf8');
   const hash=spawnSync('openssl',['x509','-subject_hash','-noout'],{input:root,encoding:'utf8'});
   assert.equal(hash.status,0);const subjectHash=hash.stdout.trim();
-  const publicBundleSha256=require('../../config/gitlab/security-release.json').jobCaBundleSha256;
+  const publicBundleSha256=require('../../infrastructure/gitlab/security-release.json').jobCaBundleSha256;
   const anchors=path.join(directory,'anchors'),empty=path.join(directory,'empty');fs.mkdirSync(anchors);fs.mkdirSync(empty);
   const canonical=path.join(anchors,'ca-certificates.crt');fs.writeFileSync(canonical,bundle);
   fs.symlinkSync('existing-unrelated-anchor.pem',path.join(anchors,subjectHash+'.0'));
@@ -203,7 +203,7 @@ test('supplementary hashed trust preserves the exact public CA gate and supports
   assert(!fs.existsSync(path.join(anchors,subjectHash+'.2')),'repeat installation retains the exact anchor');
   const server=require('node:https').createServer({cert:root,key:fs.readFileSync(key)},(_request,response)=>response.end('verified'));
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
-  const check=path.resolve(__dirname,'../../dist/modules/host-bootstrap/caVerification.service.js');
+  const check=path.resolve(__dirname,'../../apps/bootstrapper/dist/modules/host-bootstrap/caVerification.service.js');
   const program="const proof=new (require(process.argv[1]).CaVerificationService)().system(process.cwd());require('https').get({hostname:'fixture.local',port:Number(process.argv[2]),lookup:(_host,options,done)=>options.all?done(null,[{address:'127.0.0.1',family:4}]):done(null,'127.0.0.1',4)},response=>{response.resume();response.on('end',()=>process.stdout.write(JSON.stringify({...proof,status:response.statusCode})));}).on('error',error=>{process.stderr.write(error.code||'tls-failed');process.exitCode=1;});";
   const run=certDirectory=>new Promise(resolve=>{
     const env={...process.env,NODE_OPTIONS:'--use-openssl-ca',SSL_CERT_FILE:canonical,SSL_CERT_DIR:certDirectory};delete env.NODE_EXTRA_CA_CERTS;
@@ -242,14 +242,19 @@ test('additional ACME SANs stay within the disposable DNS namespace',()=>{
   assert(acme.issuanceDomains(['gitlab.candidate.test','wizard.candidate.test']).includes('gitlab.candidate.test'));
   for(const domains of [['live.example.com'],['*.candidate.test'],['127.0.0.1'],['https://gitlab.candidate.test']])assert.throws(()=>acme.issuanceDomains(domains),/owned-certificate-domains/);
 });
-test('binding proof validates shared source and stopped Beta identity without configuration disclosure',async t=>{
+for(const sourceLayout of ['system-monorepo-v1','system-monorepo-v2']) test('binding proof validates '+sourceLayout+' and stopped Beta identity without configuration disclosure',async t=>{
   const state=require('../../apps/bootstrapper/dist/modules/project-lifecycle/state'),binding=require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaBinding');
   const operation='a'.repeat(48),source='b'.repeat(40),image='sha256:'+'c'.repeat(64),hash=value=>require('crypto').createHash('sha256').update(value).digest('hex');
   const settings={review:{enabled:false},beta:{enabled:true,host:'beta.candidate.test'}};
   const stopped={...state.record({action:'deploy',kind:'beta',delivery:'system',projectId:7,pipelineId:20,jobId:40,sourceCommit:source,mrIid:0,operation},settings.beta.host,'registry.candidate.test/root/wizard@'+image),state:'stopped'};
   const environment={phase:'ready',managementMode:'system-monorepo',operation,controller:'system_bootstrapper_1',settings,systemSource:{id:7,path:'root/wizard',namespaceId:4,defaultBranch:'main'},deployments:{beta:{tombstone:stopped,lastPipelineId:20,stoppedThroughPipelineId:20}}};
   const receipt={repository:{id:7,namespaceId:4,path:'root/wizard',defaultBranch:'main'},wizardWorkflow:{environments:environment}};
-  const selected={version:2,sourceLayout:'system-monorepo-v1',mrIid:0,operation,projectId:7,projectPath:'root/wizard',namespaceId:4,defaultBranch:'main',pipelineId:20,candidateJobId:30,sourceCommit:source,wizardSourceTree:'d'.repeat(40),helperImage:image,wizardImageId:image,wizardImageRef:'registry.candidate.test/root/wizard@'+image,wizardProjectId:7,wizardProjectPath:'root/wizard',wizardDefaultBranch:'main',environmentHash:binding.environmentHash(environment)};
+  const spec={sourceLayout,sourceRevision:source,sourceTree:'e'.repeat(40),wizardSourceTree:'d'.repeat(40)};
+  if(sourceLayout==='system-monorepo-v2'){
+    environment.sourceLayout=sourceLayout;
+    Object.assign(environment.systemSource,spec);
+  }
+  const selected={version:2,sourceLayout,mrIid:0,operation,projectId:7,projectPath:'root/wizard',namespaceId:4,defaultBranch:'main',pipelineId:20,candidateJobId:30,sourceCommit:source,wizardSourceTree:'d'.repeat(40),helperImage:image,wizardImageId:image,wizardImageRef:'registry.candidate.test/root/wizard@'+image,wizardProjectId:7,wizardProjectPath:'root/wizard',wizardDefaultBranch:'main',environmentHash:binding.environmentHash(environment)};
   let current=receipt;
   const execute=async(_candidate,action,input)=>vm.runInNewContext('('+action.toString()+')',{require(name){
     if(name==='/system/dist/modules/project-workflow/projectWorkflow')return {readReceipt:()=>current};
@@ -257,8 +262,48 @@ test('binding proof validates shared source and stopped Beta identity without co
     if(name==='/system/dist/modules/project-lifecycle/state')return state;
     if(name==='fs')return {readFileSync:file=>file.endsWith('.system-beta.json')?JSON.stringify(selected):'retained configuration'};return require(name);
   }})(input);
-  const result=await fixture.bindingProof({}, {node:execute});assert.equal(result.projectId,7);assert.equal(result.receiptSha256,hash(JSON.stringify(receipt)));
+  const result=await fixture.bindingProof({spec}, {node:execute});assert.equal(result.projectId,7);assert.equal(result.receiptSha256,hash(JSON.stringify(receipt)));
   for(const mutate of [r=>r.wizardWorkflow.environments.deployments.beta.pending={},r=>r.wizardWorkflow.environments.deployments.beta.tombstone.operation='f'.repeat(48),r=>r.wizardWorkflow.environments.settings.review.enabled=true,r=>r.wizardWorkflow.environments.deployments.beta.lastPipelineId=0]){
-    current=JSON.parse(JSON.stringify(receipt));mutate(current);await assert.rejects(()=>fixture.bindingProof({}, {node:execute}));
+    current=JSON.parse(JSON.stringify(receipt));mutate(current);await assert.rejects(()=>fixture.bindingProof({spec}, {node:execute}));
   }
+  if(sourceLayout==='system-monorepo-v2'){
+    current=receipt;
+    selected.wizardSourceTree='f'.repeat(40);
+    await assert.rejects(()=>fixture.bindingProof({spec}, {node:execute}));
+  }
+});
+
+test('v2 installation verifies its packaged Wizard tree before recording the source',async()=>{
+  const f=platform();
+  const spec=f.candidate.spec;
+  spec.sourceLayout='system-monorepo-v2';
+  const expected={sourceLayout:spec.sourceLayout,sourceRevision:spec.sourceRevision,sourceTree:spec.sourceTree,wizardSourceTree:spec.wizardSourceTree};
+  const snapshot={...expected,cliArtifact:{sourceTree:spec.sourceTree}};
+  const fixtureNode=f.dependencies.node;
+  let verified=false;
+  f.dependencies.node=async(candidate,action,input)=>{
+    if(!action.toString().includes('snapshot.json'))return fixtureNode(candidate,action,input);
+    assert.deepEqual(input,expected);
+    vm.runInNewContext('('+action.toString()+')',{
+      require(name){
+        if(name==='fs')return {readFileSync:()=>JSON.stringify(snapshot)};
+        if(name.endsWith('/wizardSource.service'))return {validate:value=>value};
+        throw Error('unexpected fixture dependency');
+      },
+    })(JSON.parse(JSON.stringify(input)));
+    verified=true;
+  };
+  const inner=f.candidate.inner;
+  f.candidate.inner=(args,options)=>{
+    if(args.includes('/system/dist/modules/lifecycle/sourceInstallationEntry.js'))assert(verified);
+    return inner(args,options);
+  };
+  await fixture.prepare(f.candidate,f.authority,f.dependencies);
+  assert(verified);
+
+  verified=false;
+  f.calls.length=0;
+  snapshot.wizardSourceTree='f'.repeat(40);
+  await assert.rejects(fixture.prepare(f.candidate,f.authority,f.dependencies));
+  assert(!f.calls.some(call=>call.inner?.includes('/system/dist/modules/lifecycle/sourceInstallationEntry.js')));
 });

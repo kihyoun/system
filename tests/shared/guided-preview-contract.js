@@ -218,3 +218,41 @@ test('actual trace transports stream a bounded suffix from long jobs while other
 test('disposable fixture cannot be selected on an operator platform',()=>{
   assert.throws(()=>adapter.settings({id:'a'.repeat(24),spec:{operatorAcceptance:true,guidedPreviewAcceptance:true,guidedPreviewSettings:desired}}),/owned-disposable/);
 });
+
+test('candidate report and recovery retain complete recognized source identities',async()=>fixture(async root=>{
+  const {Candidate,recover}=require('./disposable-candidate');
+  const beta=require('./system-beta-evidence-fixture');
+  const profile=require('../../infrastructure/gitlab/security-release.json');
+  const digest=digit=>'sha256:'+digit.repeat(64);
+  const gitlabUpgrade={
+    fromImage:profile.fromImage,toImage:profile.toImage,migrationVerified:true,rollbackVerified:true,
+    registryVerified:true,checkpointVerified:true,runnerImage:profile.runner.toImage,
+    runnerImageId:digest('1'),runnerVersion:profile.runner.toVersion,helperImage:profile.runner.helperImage,
+    jobCaBundleSha256:profile.jobCaBundleSha256,securityTrustVerified:true,runnerUpgradeVerified:true,
+    runnerManagerIdentityPreserved:true,fromRunnerImageId:digest('2'),helperImageId:digest('3'),fromHelperImageId:digest('4'),
+  };
+  for(const sourceLayout of ['system-monorepo-v1','system-monorepo-v2']){
+    const guidedPreview=beta.proof(sourceLayout);
+    const {sourceCommit:sourceRevision,sourceTree,wizardSourceTree}=guidedPreview.candidate;
+    const spec={sourceLayout,sourceRevision,sourceTree,wizardSourceTree,fullAcceptance:true};
+    const guidedPreviewReceipt={
+      ...spec,format:'system-guided-preview-origin-v1',runId:'b'.repeat(24),
+      ciIdentity:{projectId:7,pipelineId:100,candidateJobId:200},results:beta.results,
+      images:{candidate:guidedPreview.candidate.helperImage,wizard:guidedPreview.candidate.wizardImageId,runner:digest('1')},
+      evidence:{guidedPreview,gitlabUpgrade,recovery:{runId:'a'.repeat(24),backupOnly:true,originalHostRemoved:true,guidedBindingRestored:true}},
+    };
+    const directory=path.join(root,sourceLayout);
+    Candidate.prototype.report.call({
+      id:'a'.repeat(24),results:[],resources:[],spec,guidedPreviewReceipt,evidence:{guidedPreview},
+    },directory);
+    const report=JSON.parse(fs.readFileSync(path.join(directory,'results.json'),'utf8'));
+    for(const key of ['sourceLayout','sourceRevision','sourceTree','wizardSourceTree'])assert.equal(report[key],spec[key]);
+    const restored=recover(report);
+    for(const key of ['sourceLayout','sourceRevision','sourceTree','wizardSourceTree'])assert.equal(restored.spec[key],spec[key]);
+    assert.equal(restored.evidence.guidedPreview.sourceLayout,sourceLayout);
+    assert.equal(restored.guidedPreviewReceipt.sourceLayout,sourceLayout);
+    assert.equal(restored.guidedPreviewReceipt.wizardSourceTree,wizardSourceTree);
+    assert.equal(recover({...report,sourceLayout:'unsupported'}).spec.sourceLayout,undefined);
+    assert.equal(recover({...report,wizardSourceTree:'mutable'}).spec.sourceLayout,undefined);
+  }
+}));

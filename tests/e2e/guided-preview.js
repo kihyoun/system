@@ -2,6 +2,7 @@
 const fs=require('node:fs'),path=require('node:path');
 const settingsContract=require('../../apps/bootstrapper/dist/modules/project-lifecycle/previewSettings');
 const environmentState=require('../../apps/bootstrapper/dist/modules/project-lifecycle/state');
+const sharedBundle=require('./shared-source-bundle');
 const evidenceContract=require('../../apps/bootstrapper/dist/modules/release/guidedPreviewEvidence');
 const platform=require('./guided-preview-platform');
 const {execute}=require('./system-beta-fixture-helper');
@@ -9,6 +10,7 @@ const {syncSession,waitForRegistration}=require('./wizard-registration');
 function requireValue(value,code){if(!value)throw Object.assign(Error(code),{noRetry:true});}
 function settings(candidate){
   requireValue(candidate.spec.fullAcceptance===true&&candidate.spec.guidedPreviewAcceptance===true&&/^[a-f0-9]{24}$/.test(candidate.id),'system-beta-owned-disposable-platform-required');
+  sharedBundle.sourceProof(candidate.spec);
   const value=settingsContract.settings(candidate.spec.guidedPreviewSettings);
   requireValue(value.version===2&&value.wizard.mode==='existing'&&!value.review.enabled&&value.beta.enabled,'system-beta-shared-source-settings-required');
   return value;
@@ -62,18 +64,11 @@ async function helper(candidate,binding,action,jobId,verifier){
 async function sharedSource(candidate,repository,token,desired){
   requireValue(repository.path===desired.namespace+'/'+desired.wizard.project,'system-beta-existing-shared-project-required');
   requireValue(typeof candidate.spec.sharedSourceBundle==='string'&&path.isAbsolute(candidate.spec.sharedSourceBundle),'system-beta-exact-source-bundle-required');
+  const proof=sharedBundle.sourceProof(candidate.spec);
   const branch='system-candidate-'+candidate.id,temporary='/tmp/system-beta-source-'+candidate.id;
   await candidate.inner(['exec','-i','system_bootstrapper_1','sh','-ec','umask 077; cat > "$1"','sh',temporary+'.bundle'],{inputFile:candidate.spec.sharedSourceBundle});
   try{
-    await platform.node(candidate,async function(input){
-      const fs=require('fs'),{spawnSync}=require('child_process');
-      const run=(args,env={})=>{const r=spawnSync('git',args,{env:{...process.env,...env},encoding:'utf8',timeout:180000,maxBuffer:1024*1024});if(r.error||r.status!==0)throw Error();return r.stdout.trim();};
-      run(['clone','--bare',input.temporary+'.bundle',input.temporary]);
-      if(run(['--git-dir',input.temporary,'rev-parse',input.source+'^{tree}'])!==input.tree||
-        run(['--git-dir',input.temporary,'rev-parse',input.source+':wizard'])!==input.wizardTree)throw Error();
-      run(['--git-dir',input.temporary,'push','-o','ci.skip',input.url,input.source+':refs/heads/'+input.branch],{
-        GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'http.extraHeader',GIT_CONFIG_VALUE_0:'Authorization: Basic '+Buffer.from('oauth2:'+input.token).toString('base64'),GIT_TERMINAL_PROMPT:'0'});
-    },{temporary,source:candidate.spec.sourceRevision,tree:candidate.spec.sourceTree,wizardTree:candidate.spec.wizardSourceTree,
+    await platform.node(candidate,sharedBundle.push,{temporary,...proof,
       url:candidate.gitlabUrl+'/'+repository.path+'.git',branch,token},{timeout:240000});
     await candidate.api('/projects/'+repository.id,token,'PUT',{default_branch:branch,ci_config_path:'.gitlab-ci.yml',only_allow_merge_if_pipeline_succeeds:true,only_allow_merge_if_all_discussions_are_resolved:true});
     await candidate.api('/projects/'+repository.id+'/protected_branches',token,'POST',{name:branch,push_access_level:40,merge_access_level:40});
@@ -101,18 +96,18 @@ async function publishImages(candidate,repository,token){
 }
 async function run(candidate){
   const desired=settings(candidate),sync=syncSession(candidate);
+  const {sourceLayout,sourceRevision,wizardSourceTree}=candidate.spec;
   const before=await candidate.stage('system-beta-production-baseline',async()=>{
     await waitForRegistration(candidate,sync);
     return production(candidate);
   });
-  const evidence={version:2,sourceLayout:'system-monorepo-v1',fixtureNamespace:'system-beta-contract-fixture-v1',
+  const evidence={version:2,sourceLayout,fixtureNamespace:'system-beta-contract-fixture-v1',
     acceptanceScope:'native-lifecycle-with-contract-verifier',productionMainSha256:before.mainSha256,productionImageId:before.runningImage};
   candidate.evidence.guidedPreview=evidence;
   let token,mintAttempted=false,mintConfirmed=false,binding,deployAttempted=false,repository,images,pipelineCount;
   const fixturePipelineId=candidate.spec.ciIdentity?.pipelineId,fixtureCandidateJobId=candidate.spec.ciIdentity?.candidateJobId;
   const fixtureDeployJobId=1000000001,fixtureStopJobId=1000000002;
-  requireValue([fixturePipelineId,fixtureCandidateJobId].every(value=>Number.isSafeInteger(value)&&value>0)&&
-    candidate.spec.sourceLayout==='system-monorepo-v1','system-beta-candidate-identities-required');
+  requireValue([fixturePipelineId,fixtureCandidateJobId].every(value=>Number.isSafeInteger(value)&&value>0),'system-beta-candidate-identities-required');
   const inventory=async()=>{const rows=await candidate.api('/projects/'+before.repository.id+'/pipelines?per_page=100',token);requireValue(Array.isArray(rows)&&rows.length<100&&rows.every(row=>Number.isSafeInteger(row.id)&&row.id>0)&&new Set(rows.map(row=>row.id)).size===rows.length,'system-beta-pipeline-inventory-required');return rows;};
   const pipelineIds=rows=>rows.map(row=>row.id).sort((a,b)=>a-b);
   const identity=row=>({projectId:row.projectId,pipelineId:row.pipelineId,jobId:row.jobId,mrIid:row.mrIid,sourceCommit:row.sourceCommit,
@@ -143,8 +138,12 @@ async function run(candidate){
     });
     await candidate.stage('system-beta-native-setup',async()=>{
       const plan=await sync('/projects/wizard/preview-setup/preflight',{settings:desired});
-      requireValue(plan.version===2&&plan.productionChanged===false&&plan.manualDeployment===true&&plan.source?.id===repository.id&&
-        plan.source.sourceRevision===candidate.spec.sourceRevision,'system-beta-native-preflight-mismatch');
+      const observed=plan.source;
+      const historicalPreflight=sourceLayout==='system-monorepo-v1'&&
+        observed?.sourceLayout===undefined&&observed?.wizardSourceTree===undefined;
+      requireValue(plan.version===2&&plan.productionChanged===false&&plan.manualDeployment===true&&observed?.id===repository.id&&
+        observed.sourceRevision===sourceRevision&&
+        (historicalPreflight||observed.sourceLayout===sourceLayout&&observed.wizardSourceTree===wizardSourceTree),'system-beta-native-preflight-mismatch');
       let job=await sync('/projects/wizard/preview-setup/apply',{settings:desired,previewHash:plan.previewHash});
       await candidate.wait(async()=>{if(job.state==='running')job=await sync('/projects/jobs/'+job.id);requireValue(job.state!=='failed','system-beta-native-setup-failed');return job.state!=='running';},180000);
       const status=await sync('/projects/wizard/preview-setup');
@@ -152,20 +151,25 @@ async function run(candidate){
       requireValue(JSON.stringify(pipelineIds(await inventory()))===JSON.stringify(pipelineCount),'system-beta-setup-started-build');
       const current=await production(candidate);unchanged(before,current);
       requireValue(current.environment?.managementMode==='system-monorepo'&&current.environment.settings.review.enabled===false,'system-beta-review-reservation-present');
+      if(sourceLayout==='system-monorepo-v2')requireValue(current.environment.sourceLayout===sourceLayout&&
+        current.environment.systemSource?.sourceRevision===sourceRevision&&current.environment.systemSource.sourceLayout===sourceLayout&&
+        current.environment.systemSource.wizardSourceTree===wizardSourceTree,'system-beta-native-preflight-mismatch');
       evidence.setup={projectId:repository.id,namespaceId:repository.namespaceId,sourceCommit:plan.source.sourceRevision,operation:status.operation,
         native:true,productionChanged:false,reviewEnabled:false,betaEnabled:true,noBuildStarted:true};
     });
     await candidate.stage('system-beta-contract-verifier',async()=>{evidence.verifier=await verifierContract(candidate);});
     await candidate.stage('system-beta-native-binding',async()=>{
       const input={operation:evidence.setup.operation,projectId:repository.id,projectPath:repository.path,namespaceId:repository.namespaceId,
-        defaultBranch:repository.defaultBranch,pipelineId:fixturePipelineId,candidateJobId:fixtureCandidateJobId,sourceCommit:candidate.spec.sourceRevision,
-        wizardSourceTree:candidate.spec.wizardSourceTree,helperImage:images.helper.id,wizardImageId:images.wizard.id,wizardImageRef:images.wizard.reference};
+        defaultBranch:repository.defaultBranch,pipelineId:fixturePipelineId,candidateJobId:fixtureCandidateJobId,sourceCommit:sourceRevision,
+        sourceLayout,wizardSourceTree,helperImage:images.helper.id,wizardImageId:images.wizard.id,wizardImageRef:images.wizard.reference};
       binding=await platform.node(candidate,async function(input){
         const fs=require('fs'),path=require('path'),os=require('os');const {main}=require('/system/dist/modules/project-lifecycle/systemBetaEntry');
         const root=fs.mkdtempSync(path.join(os.tmpdir(),'beta-binding-')),file=path.join(root,'input.json');
         try{fs.writeFileSync(file,JSON.stringify(input),{mode:0o600});const plan=await main(['plan',file]);await main(['apply',file,plan.planHash]);return plan.binding;}
         finally{fs.rmSync(root,{recursive:true,force:true});}
       },input);
+      requireValue(binding.sourceLayout===sourceLayout&&binding.sourceCommit===sourceRevision&&binding.wizardSourceTree===wizardSourceTree,
+        'system-beta-native-binding-identity-mismatch');
       evidence.beta={bindingVerified:true,fixtureDeployJobId,fixtureStopJobId};
     });
     try{

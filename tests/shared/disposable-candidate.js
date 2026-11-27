@@ -13,6 +13,16 @@ function ciIdentity(value) {
   const keys=['projectId','pipelineId','candidateJobId'];
   return value&&keys.every(key=>Number.isSafeInteger(value[key])&&value[key]>0)?Object.fromEntries(keys.map(key=>[key,value[key]])):undefined;
 }
+function retainedSource(value) {
+  if (value?.sourceLayout === undefined) return {};
+  try {
+    const {readSourceIdentity}=require('../../apps/bootstrapper/dist/modules/release/sourceIdentity');
+    const {sourceLayout,sourceTree,wizardSourceTree}=readSourceIdentity(value);
+    return {sourceLayout,sourceTree,wizardSourceTree};
+  } catch {
+    return {};
+  }
+}
 function exitDetails(error) {
   return {
     ...(Number.isInteger(error.exitCode)&&error.exitCode>0&&error.exitCode<=255?{exitCode:error.exitCode}:{}),
@@ -115,6 +125,7 @@ class Candidate {
   constructor(spec, options={}) {
     signature(spec.example);
     if(spec.sourceRevision!==undefined&&!/^[a-f0-9]{40}$/.test(spec.sourceRevision))throw Error('invalid-candidate-source-revision');
+    if(spec.sourceLayout!==undefined&&!retainedSource(spec).sourceLayout)throw Error('invalid-candidate-source-layout');
     if(spec.readinessMilliseconds!==undefined && (!Number.isInteger(spec.readinessMilliseconds) || spec.readinessMilliseconds<1000 || spec.readinessMilliseconds>1200000)) throw new Error('invalid-readiness-budget');
     if (!/^[a-z0-9./:_-]+@sha256:[a-f0-9]{64}$/.test(spec.daemonImage || '')) throw new Error('digest-pinned-daemon-required');
     const roles = options.cleanupOnly?['candidate']:['candidate','wizard','gitlab','runner','nginx'];
@@ -590,7 +601,7 @@ delivery-must-not-run:
     prepareReportDirectory(directory,io,platform);
     const safe={runId:this.id,startedAt:this.startedAt===undefined?undefined:new Date(this.startedAt).toISOString(),results:this.results,resources:this.resources,
       images:this.spec?.images ? Object.fromEntries(Object.entries(this.spec.images).map(([role,image])=>[role,image.id])) : undefined,
-      ...(this.spec?.sourceLayout==='system-monorepo-v1'?{sourceLayout:this.spec.sourceLayout,sourceTree:this.spec.sourceTree,wizardSourceTree:this.spec.wizardSourceTree}:{}),
+      ...retainedSource(this.spec),
       daemonImage:this.spec?.daemonImage,sourceRevision:this.spec?.sourceRevision,ciIdentity:ciIdentity(this.spec?.ciIdentity),guidedPreviewReceipt:this.guidedPreviewReceipt,evidence:this.evidence,fullAcceptance:this.spec?.fullAcceptance===true,
       acceptance:this.cleanupOnly?'private-daemon-cleanup-only':this.spec?.fullAcceptance===true?'explicit-private-platform-scenarios; see individual stage outcomes':'lifecycle-and-http-smoke-only'};
     atomicReplace(path.join(directory,'results.json'),JSON.stringify(safe,null,2),io,platform);
@@ -640,11 +651,17 @@ function recover(report,exec=docker) {
   if(report.evidence?.guidedPreview){const clean=require('../../apps/bootstrapper/dist/modules/release/guidedPreviewEvidence').sanitize(report.evidence.guidedPreview);if(clean)evidence.guidedPreview=clean;}
   if(report.evidence?.gitlabUpgrade){const clean=require('../e2e/gitlab-upgrade').sanitizeEvidence(report.evidence.gitlabUpgrade);if(clean)evidence.gitlabUpgrade=clean;}
   if(report.evidence?.gitlabUpgradeFailure){const clean=require('../e2e/public-upgrade').sanitizeGitlabFailure(report.evidence.gitlabUpgradeFailure);if(clean)evidence.gitlabUpgradeFailure=clean;}
+  let guidedPreviewReceipt;
+  if(report.guidedPreviewReceipt!==undefined){
+    const {createPublicationRuntime,readPublicationProfile}=require('../../apps/bootstrapper/dist/modules/release/publicationRuntime');
+    const profile=readPublicationProfile(path.resolve(__dirname,'../..'));
+    guidedPreviewReceipt=createPublicationRuntime(profile).evidence.sanitizeGuidedReceipt(report.guidedPreviewReceipt);
+  }
   Object.assign(instance,{id:report.runId,name,resources:report.resources,results,exec,cleanupOnly:report.acceptance==='private-daemon-cleanup-only',
     startedAt:typeof report.startedAt==='string'&&Number.isFinite(Date.parse(report.startedAt))?Date.parse(report.startedAt):undefined,
     evidence:Object.keys(evidence).length?evidence:undefined,
-    guidedPreviewReceipt:require('../../apps/bootstrapper/dist/modules/release/publicationRuntime').createPublicationRuntime(require('../../config/gitlab/security-release.json')).evidence.sanitizeGuidedReceipt(report.guidedPreviewReceipt),
-    spec:{images,...(report.sourceLayout==='system-monorepo-v1'?{sourceLayout:report.sourceLayout,sourceTree:/^[a-f0-9]{40}$/.test(report.sourceTree||'')?report.sourceTree:undefined,wizardSourceTree:/^[a-f0-9]{40}$/.test(report.wizardSourceTree||'')?report.wizardSourceTree:undefined}:{}),ciIdentity:ciIdentity(report.ciIdentity),sourceRevision:/^[a-f0-9]{40}$/.test(report.sourceRevision||'')?report.sourceRevision:undefined,daemonImage:/^[a-z0-9./:_-]+@sha256:[a-f0-9]{64}$/.test(report.daemonImage||'')?report.daemonImage:undefined,fullAcceptance:report.fullAcceptance===true}});
+    guidedPreviewReceipt,
+    spec:{images,...retainedSource(report),ciIdentity:ciIdentity(report.ciIdentity),sourceRevision:/^[a-f0-9]{40}$/.test(report.sourceRevision||'')?report.sourceRevision:undefined,daemonImage:/^[a-z0-9./:_-]+@sha256:[a-f0-9]{64}$/.test(report.daemonImage||'')?report.daemonImage:undefined,fullAcceptance:report.fullAcceptance===true}});
   return instance;
 }
 module.exports={Candidate,configuration,signature,configurationValues,recover,atomicReplace,LABEL};

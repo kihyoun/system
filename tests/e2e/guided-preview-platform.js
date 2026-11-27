@@ -1,6 +1,8 @@
 'use strict';
 // Configure the original owned disposable platform before taking the guided
 // baseline. Source CI bytes and TLS verification remain unchanged.
+const {isMonorepoSourceLayout}=require('../../apps/bootstrapper/dist/common/runtime/sourceLayout');
+const {readSourceIdentity,wizardImageRevision}=require('../../apps/bootstrapper/dist/modules/release/sourceIdentity');
 const {settings: desiredSettings}=require('../../apps/bootstrapper/dist/modules/project-lifecycle/previewSettings');
 const recovery=require('./recovery');
 const {ISSUANCE_CA,issuanceDomains}=require('./local-acme');
@@ -14,10 +16,12 @@ function requireValue(value,code){if(!value)throw Error(code);}
 function settings(candidate){
   const spec=candidate.spec;
   requireValue(spec.fullAcceptance===true&&spec.guidedPreviewAcceptance===true&&/^[a-f0-9]{24}$/.test(candidate.id),'guided-preview-owned-platform-required');
-  requireValue(['sourceRevision','sourceTree','wizardSourceTree'].every(key=>/^[a-f0-9]{40}$/.test(spec[key]||''))&&
-    ['candidate','wizard'].every(role=>/^sha256:[a-f0-9]{64}$/.test(spec.images?.[role]?.id||'')),'guided-preview-source-identities-required');
+  let source;
+  try{source=readSourceIdentity(spec);}
+  catch{throw Error('guided-preview-source-identities-required');}
+  requireValue(['candidate','wizard'].every(role=>/^sha256:[a-f0-9]{64}$/.test(spec.images?.[role]?.id||'')),'guided-preview-source-identities-required');
   const desired=desiredSettings(spec.guidedPreviewSettings);
-  requireValue(spec.sourceLayout==='system-monorepo-v1'&&desired.version===2&&!desired.review.enabled,'system-beta-shared-source-required');
+  requireValue(source.sourceLayout&&desired.version===2&&!desired.review.enabled,'system-beta-shared-source-required');
   for(const kind of ['beta'])requireValue(desired[kind].enabled&&desired[kind].host===HOSTS[kind]&&
     desired[kind].ssl===LEAF&&desired[kind].sslKey===KEY,'guided-preview-owned-tls-settings-required');
   return desired;
@@ -118,7 +122,10 @@ async function restoreTrust(candidate,dependencies={}){
   return candidate.stage('guided-preview-restored-public-trust',()=>installTrust(candidate,dependencies));
 }
 async function bindingProof(candidate,dependencies={}){
-  return (dependencies.node||node)(candidate,function(){
+  const spec=candidate.spec;
+  requireValue(spec?.sourceLayout===undefined||isMonorepoSourceLayout(spec.sourceLayout),'guided-preview-source-identities-required');
+  const source=spec?.sourceLayout==='system-monorepo-v2'?readSourceIdentity(spec):undefined;
+  return (dependencies.node||node)(candidate,function(input){
     const fs=require('fs'),crypto=require('crypto');
     const {readReceipt}=require('/system/dist/modules/project-workflow/projectWorkflow');
     const state=require('/system/dist/modules/project-lifecycle/state');
@@ -126,6 +133,15 @@ async function bindingProof(candidate,dependencies={}){
     const environment=receipt.wizardWorkflow?.environments;
     if(environment?.phase!=='ready'||environment.managementMode!=='system-monorepo'||environment.settings.review.enabled)throw Error();
     const slot=environment.deployments?.beta,stopped=slot?.tombstone;
+    if(input.source){
+      const bindingFile=file+'.system-beta.json';
+      const binding=require('/system/dist/modules/project-lifecycle/systemBetaBinding').validate(JSON.parse(fs.readFileSync(bindingFile,'utf8')),{receipt});
+      if(environment.sourceLayout!==input.source.sourceLayout||environment.systemSource?.sourceRevision!==input.source.sourceRevision||
+        environment.systemSource.sourceLayout!==input.source.sourceLayout||environment.systemSource.wizardSourceTree!==input.source.wizardSourceTree||
+        binding.sourceLayout!==input.source.sourceLayout||
+        binding.sourceCommit!==input.source.sourceRevision||binding.wizardSourceTree!==input.source.wizardSourceTree||
+        stopped?.sourceCommit!==input.source.sourceRevision)throw Error();
+    }
     if(!environment.settings.beta.enabled||slot.active||slot.pending||slot.retired?.length||stopped?.state!=='stopped'||
       stopped.projectId!==environment.systemSource?.id||stopped.operation!==environment.operation||stopped.kind!=='beta'||stopped.delivery!=='system'||
       stopped.host!==environment.settings.beta.host||!Number.isSafeInteger(slot.lastPipelineId)||slot.lastPipelineId<stopped.pipelineId||
@@ -134,7 +150,7 @@ async function bindingProof(candidate,dependencies={}){
     const sha=value=>crypto.createHash('sha256').update(value).digest('hex');
     if(fs.readFileSync(file,'utf8')!==text)throw Error();
     return {projectId:receipt.repository.id,operation:environment.operation,receiptSha256:sha(JSON.stringify(receipt)),settingsSha256:sha(JSON.stringify(environment.settings))};
-  },{});
+  },{source});
 }
 async function configureRunner(candidate){
   settings(candidate);
@@ -195,9 +211,19 @@ async function prepare(candidate,acme,dependencies={}){
       await candidate.wait(async()=>{try{const result=await probe(candidate,host,route,{},{certificate:ISSUANCE_CA});return result.status===200||host===HOSTS.sync&&result.status===404;}catch{return false;}},60000);
     }
   });
-  await candidate.stage('guided-preview-native-source-installation-record',()=>candidate.inner(['exec','system_bootstrapper_1','node',
-    '/system/dist/modules/lifecycle/sourceInstallationEntry.js','--controller',candidate.spec.images.candidate.id,'--wizard',candidate.spec.images.wizard.id,
-    '--source-revision',candidate.spec.sourceRevision,'--source-tree',candidate.spec.sourceTree,'--wizard-revision',candidate.spec.sourceRevision]));
+  await candidate.stage('guided-preview-native-source-installation-record',async()=>{
+    const source=readSourceIdentity(candidate.spec);
+    await execute(candidate,function(input){
+      const fs=require('fs');
+      const {validate}=require('/system/dist/modules/source-preparation/wizardSource.service');
+      const snapshot=validate(JSON.parse(fs.readFileSync('/system/assets/wizard-source/snapshot.json','utf8')));
+      if(snapshot.sourceRevision!==input.sourceRevision||snapshot.sourceLayout!==input.sourceLayout||
+        snapshot.wizardSourceTree!==input.wizardSourceTree||snapshot.cliArtifact&&snapshot.cliArtifact.sourceTree!==input.sourceTree)throw Error();
+    },source);
+    await candidate.inner(['exec','system_bootstrapper_1','node',
+      '/system/dist/modules/lifecycle/sourceInstallationEntry.js','--controller',candidate.spec.images.candidate.id,'--wizard',candidate.spec.images.wizard.id,
+      '--source-revision',source.sourceRevision,'--source-tree',source.sourceTree,'--wizard-revision',wizardImageRevision(source)]);
+  });
   return {acmeIdentity:candidate.guidedAcmeIdentity,trust:candidate.guidedTrust,domains};
 }
 module.exports={prepare,restoreTrust,installTrust,installAnchor,bindingProof,configureRunner,runnerTrust,settings,node,HOSTS,LEAF,KEY,TRUST,JOB_TRUST};

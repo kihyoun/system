@@ -8,6 +8,8 @@ const image='sha256:'+'a'.repeat(64),source='b'.repeat(40),operation='c'.repeat(
 function fixture(t,failPage=false,options={}){
   const repository={id:7,namespaceId:3,path:'root/wizard',defaultBranch:'main'},containers=new Map(),calls=[],stages=[];
   const runnerLogs=options.registrationLogs||'';
+  const sourceLayout=options.sourceLayout||'system-monorepo-v1',wizardSourceTree='1'.repeat(40);
+  const sourceIdentity={sourceLayout,wizardSourceTree,sourceRevision:source};
   let environment,binding,revoked=false,proofs=0,registrationReady=false,sourcePrepared=false,sourcePipelineReads=0;
   const pipelines=[{id:4,sha:'a'.repeat(40),ref:'main',source:'push',status:'skipped'}];
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'system-beta-native-'));
@@ -34,13 +36,18 @@ function fixture(t,failPage=false,options={}){
       }});
     }
     if(text.includes('beta-registry-'))return {helper:{id:image,reference:'registry.candidate.test:5050/root/wizard/successor@'+image},wizard:{id:image,reference:'registry.candidate.test:5050/root/wizard/successor-wizard@'+image}};
-    if(text.includes('beta-binding-')){binding={...input,version:2,sourceLayout:'system-monorepo-v1'};return binding;}
+    if(text.includes('beta-binding-')){assert.equal(input.sourceLayout,sourceLayout);binding={...input,version:2,...options.binding};return binding;}
     if(text.includes('existsSync'))return true;
-    if(text.includes("spawnSync('git'")){assert.equal(input.source,source);assert(text.includes("'ci.skip'"));sourcePrepared=true;return;}
+    if(text.includes("spawnSync('git'")){
+      assert.equal(input.source,source);assert(text.includes("'ci.skip'"));
+      assert.deepEqual(input.wizardPaths,['wizard','apps/wizard']);
+      assert.equal(input.wizardEntry,'040000 tree '+wizardSourceTree+'\t'+(sourceLayout==='system-monorepo-v2'?'apps/wizard':'wizard'));
+      sourcePrepared=true;return;
+    }
     throw Error('unhandled controller fixture '+text.slice(0,80));
   });
-  const candidate={id:'e'.repeat(24),spec:{fullAcceptance:true,guidedPreviewAcceptance:true,sourceLayout:'system-monorepo-v1',sharedSourceBundle:'/private/exact.bundle',
-    sourceRevision:source,sourceTree:'f'.repeat(40),wizardSourceTree:'1'.repeat(40),ciIdentity:{pipelineId:31,candidateJobId:32},images:{candidate:{id:image},wizard:{id:image}},
+  const candidate={id:'e'.repeat(24),spec:{fullAcceptance:true,guidedPreviewAcceptance:true,...sourceIdentity,sharedSourceBundle:'/private/exact.bundle',
+    sourceTree:'f'.repeat(40),ciIdentity:{pipelineId:31,candidateJobId:32},images:{candidate:{id:image},wizard:{id:image}},
     guidedPreviewSettings:{version:2,namespace:'root',wizard:{mode:'existing',project:'wizard',origin:''},review:{enabled:false,host:'',ssl:'',sslKey:''},beta:{enabled:true,host:'beta.candidate.test',ssl:'/ssl/fullchain.pem',sslKey:'/ssl/privkey.pem'}}},
     url:'https://sync.candidate.test',gitlabUrl:'https://gitlab.candidate.test',secrets:{user:'fixture',password:'private'},evidence:{},
     stage:async(name,action)=>{const row={name,status:'running'};stages.push(row);try{const value=await action();row.status='passed';return value;}catch(error){row.status='failed';throw error;}},
@@ -60,8 +67,9 @@ function fixture(t,failPage=false,options={}){
     request:async(url,requestOptions={})=>{let result;
       if(url.endsWith('/login'))result={accessToken:'fixture'};
       else if(url.endsWith('/status')){assert.equal(requestOptions.method,'GET');assert.equal(requestOptions.headers.Host,'sync.candidate.test');assert.equal(requestOptions.headers.Authorization,'Bearer fixture');calls.push({route:'/status'});result={status:statuses.length>1?statuses.shift():statuses[0]};registrationReady=result.status.defaultWizardSetupInProgress===false&&result.status.defaultWizardProject?.state==='registered';}
-      else if(url.endsWith('/preflight')){assert(pipelines.some(row=>row.id===5),'setup ran before the fixture source pipeline settled');calls.push({route:'/preflight'});result={version:2,productionChanged:false,manualDeployment:true,source:{id:7,sourceRevision:source},previewHash:'f'.repeat(64)};}
-      else if(url.endsWith('/apply')){environment={managementMode:'system-monorepo',operation,settings:{review:{...candidate.spec.guidedPreviewSettings.review,domainMode:2},beta:{...candidate.spec.guidedPreviewSettings.beta,domainMode:2}},deployments:{}};if(options.setupPipeline)pipelines.push({id:6,sha:source,ref:'system-candidate-'+candidate.id,source:'push',...options.setupPipeline});result={state:'complete'};}
+      else if(url.endsWith('/preflight')){assert(pipelines.some(row=>row.id===5),'setup ran before the fixture source pipeline settled');calls.push({route:'/preflight'});result={version:2,productionChanged:false,manualDeployment:true,source:{id:7,sourceRevision:source,...(sourceLayout==='system-monorepo-v2'?sourceIdentity:{}),...options.preflightSource},previewHash:'f'.repeat(64)};}
+      else if(url.endsWith('/apply')){environment={managementMode:'system-monorepo',operation,
+        ...(sourceLayout==='system-monorepo-v2'?{sourceLayout,systemSource:{id:7,...sourceIdentity}}:{}),settings:{review:{...candidate.spec.guidedPreviewSettings.review,domainMode:2},beta:{...candidate.spec.guidedPreviewSettings.beta,domainMode:2}},deployments:{}};if(options.setupPipeline)pipelines.push({id:6,sha:source,ref:'system-candidate-'+candidate.id,source:'push',...options.setupPipeline});result={state:'complete'};}
       else if(url.endsWith('/preview-setup'))result={version:2,phase:'ready',operation,productionChanged:false,manualDeployment:true};
       else if(url.endsWith('/api/v4/user'))return {status:revoked?401:200,body:''};
       else if(url==='https://beta.candidate.test/'){if(failPage)throw Error('fixture-page-failed');return {status:200,body:'<!doctype html><html></html>'};}
@@ -161,16 +169,53 @@ test('registered status cannot bypass missing, malformed or incomplete native pr
   });
 });
 
-test('shared registry recovery uses native binding and exact pushed image without minting pipeline evidence',async t=>{
+for(const sourceLayout of ['system-monorepo-v1','system-monorepo-v2']) test('shared registry recovery retains the exact '+sourceLayout+' binding',async t=>{
   const wizard='sha256:'+'d'.repeat(64),digest='sha256:'+'e'.repeat(64);
   const imageRef='registry.candidate.test:5050/root/wizard/successor-wizard@'+digest;
-  const descriptor={projectId:7,projectPath:'root/wizard',imageRef,imageId:wizard,sourceCommit:source};
-  t.mock.method(platform,'node',async()=>descriptor);
-  const candidate={id:'f'.repeat(24),spec:{sourceRevision:source,images:{wizard:{id:wizard},candidate:{id:image}}},
-    evidence:{guidedPreview:{version:2,sourceLayout:'system-monorepo-v1',setup:{native:true},beta:{containerRemoved:true,leaseReleased:true},candidate:{projectId:7,wizardRegistryDigest:digest}}},
+  const spec={sourceLayout,sourceRevision:source,sourceTree:'f'.repeat(40),wizardSourceTree:'1'.repeat(40),images:{wizard:{id:wizard},candidate:{id:image}}};
+  const selected={projectId:7,projectPath:'root/wizard',wizardImageRef:imageRef,wizardImageId:wizard,
+    sourceCommit:source,sourceLayout,wizardSourceTree:spec.wizardSourceTree};
+  t.mock.method(platform,'node',async(_candidate,action,input)=>vm.runInNewContext('('+action.toString()+')',{require(name){
+    if(name==='fs')return {readFileSync:()=>JSON.stringify(selected)};
+    if(name.endsWith('/projectWorkflow'))return {readReceipt:()=>({})};
+    if(name.endsWith('/systemBetaBinding'))return {validate:value=>value};
+    throw Error('Unexpected fixture dependency');
+  }})(input));
+  const candidate={id:'f'.repeat(24),spec,
+    evidence:{guidedPreview:{version:2,sourceLayout,setup:{native:true},beta:{containerRemoved:true,leaseReleased:true},
+      candidate:{projectId:7,sourceCommit:source,sourceTree:spec.sourceTree,wizardSourceTree:spec.wizardSourceTree,wizardRegistryDigest:digest}}},
     inner:async()=>JSON.stringify([{Id:wizard,RepoDigests:[imageRef],Config:{Labels:{'org.opencontainers.image.revision':source}}}])};
-  const result=await require('../e2e/wizard-pin-fixture').publish(candidate);
+  const publish=require('../e2e/wizard-pin-fixture').publish;
+  const result=await publish(candidate);
   assert.equal(result.kind,'shared-candidate-registry-v2');assert(!Object.hasOwn(result,'pipelineId'));
+  selected.wizardSourceTree='3'.repeat(40);
+  await assert.rejects(()=>publish(candidate),/owned-project-required/);
+  selected.wizardSourceTree=spec.wizardSourceTree;
   candidate.inner=async()=>JSON.stringify([{Id:wizard,RepoDigests:[imageRef],Config:{Labels:{'org.opencontainers.image.revision':'a'.repeat(40)}}}]);
-  await assert.rejects(()=>require('../e2e/wizard-pin-fixture').publish(candidate),/registry-identity-invalid/);
+  await assert.rejects(()=>publish(candidate),/registry-identity-invalid/);
+});
+
+test('nested System candidate provenance survives native Beta setup, binding and evidence',async t=>{
+  const sourceLayout='system-monorepo-v2';
+  const f=fixture(t,false,{sourceLayout});
+  const proof=await adapter.run(f.candidate);
+  evidence.validate(proof,f.stages);
+  assert.equal(proof.sourceLayout,sourceLayout);
+  assert.equal(proof.candidate.wizardSourceTree,f.candidate.spec.wizardSourceTree);
+  assert.equal(f.environment.systemSource.wizardSourceTree,f.candidate.spec.wizardSourceTree);
+  assert(f.revoked);
+});
+
+test('nested native preflight or binding cannot relabel or substitute the Wizard tree',async t=>{
+  const sourceLayout='system-monorepo-v2';
+  for(const [options,code] of [
+    [{preflightSource:{sourceLayout:'system-monorepo-v1'}},'system-beta-native-preflight-mismatch'],
+    [{preflightSource:{wizardSourceTree:'2'.repeat(40)}},'system-beta-native-preflight-mismatch'],
+    [{binding:{wizardSourceTree:'2'.repeat(40)}},'system-beta-native-binding-identity-mismatch'],
+  ]) await t.test(code+': '+Object.keys(options)[0],async t=>{
+    const f=fixture(t,false,{sourceLayout,...options});
+    await assert.rejects(()=>adapter.run(f.candidate),{message:code});
+    assert(!f.stages.some(row=>row.name==='system-beta-native-deploy'));
+    assert(f.revoked);
+  });
 });

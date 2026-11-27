@@ -77,14 +77,20 @@ async function nativeImage(candidate,owned,merge,token) {
 }
 async function sharedCandidate(candidate) {
   const evidence=candidate.evidence.guidedPreview;
-  if(evidence.version!==2||evidence.sourceLayout!=='system-monorepo-v1'||evidence.setup?.native!==true||
+  const {readSourceIdentity}=require('../../apps/bootstrapper/dist/modules/release/sourceIdentity');
+  const source=readSourceIdentity(candidate.spec);
+  if(evidence.version!==2||!source.sourceLayout||evidence.sourceLayout!==source.sourceLayout||
+    evidence.candidate?.sourceCommit!==source.sourceRevision||evidence.candidate?.sourceTree!==source.sourceTree||
+    evidence.candidate?.wizardSourceTree!==source.wizardSourceTree||evidence.setup?.native!==true||
     evidence.beta?.containerRemoved!==true||evidence.beta?.leaseReleased!==true)throw Error('private-wizard-owned-project-required');
-  const owned=await require('./guided-preview-platform').node(candidate,function(){
+  const owned=await require('./guided-preview-platform').node(candidate,function(input){
     const fs=require('fs');const {readReceipt}=require('/system/dist/modules/project-workflow/projectWorkflow');
     const receipt=readReceipt(fs.readFileSync('/state/.projects.env/.wizard.env','utf8'));
     const value=require('/system/dist/modules/project-lifecycle/systemBetaBinding').validate(JSON.parse(fs.readFileSync('/state/.projects.env/.wizard.env.system-beta.json','utf8')),{receipt});
+    if(value.sourceLayout!==input.sourceLayout||value.sourceCommit!==input.sourceRevision||
+      value.wizardSourceTree!==input.wizardSourceTree)throw Error('private-wizard-owned-project-required');
     return {projectId:value.projectId,projectPath:value.projectPath,imageRef:value.wizardImageRef,imageId:value.wizardImageId,sourceCommit:value.sourceCommit};
-  },{});
+  },source);
   const descriptor={kind:'shared-candidate-registry-v2',...owned,registryHost:'registry.candidate.test:5050',imageDigest:owned.imageRef.split('@')[1]};
   require('./recovery').privateWizardDescriptor(descriptor,candidate.spec);
   const image=JSON.parse(await candidate.inner(['image','inspect',descriptor.imageRef]))[0];

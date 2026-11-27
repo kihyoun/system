@@ -93,7 +93,7 @@ async function prepare(){
     snapshot.sourceRevision!==process.env.CI_COMMIT_SHA||trackedManifest.sourceLayout!==sourceLayout||
     trackedManifest.revision!==process.env.CI_COMMIT_SHA||trackedManifest.wizardSourceTree!==wizardSourceTree||
     trackedManifest.checksum!==checksum)throw Error('Exact candidate source tree required.');
-  const sharedSourceBundle=require('./shared-source-bundle').prepare(root,output,process.env.CI_COMMIT_SHA,sourceTree,wizardSourceTree);
+  const sharedSourceBundle=require('./shared-source-bundle').prepare(root,output,source);
   const guidedPreviewSettings=guidedSettings();
   const recoveryAcceptance=trackedManifest.files.includes(contextSourcePath(sourceLayout,'src/modules/storage/manifest.ts'));
   const privateWizardRecovery=privateWizardAcceptance(trackedManifest.files,undefined,sourceLayout);
