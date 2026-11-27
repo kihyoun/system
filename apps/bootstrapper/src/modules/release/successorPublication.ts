@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { requireFirewallCandidate } from '../firewall/proof';
 import { createEvidence } from './evidence';
 import { requireGuidedPublicUpgradeReceipt } from './publicUpgradeEvidence';
+import { requireQuickstartEvidence } from './quickstartEvidence';
 import { semver } from '../host/upgradeGraph';
 import { checkoutIdentity, imageId, record, wizardImageRevision } from './sourceIdentity';
 import type { Environment, Execute, SuccessorRelease } from './types';
@@ -60,6 +61,7 @@ export function publishSuccessor(
     }
 
     requireGuidedPublicUpgradeReceipt(version, proof);
+    requireQuickstartEvidence(root, source, ci, proof, version);
   }
 
   requireFirewallCandidate(root, source, ci, proof, execute, version);

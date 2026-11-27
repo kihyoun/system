@@ -1,8 +1,6 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { firewallRequire } from './address';
 import { firewallObject } from './policy';
-import { parseProof } from '../release/evidence';
+import { originalCandidateProof } from '../release/originalCandidateProof';
 import type { CandidateProof, Execute, PublicationContext, SourceIdentity } from '../release/types';
 
 export const firewallStage = 'firewall-native-private-ingress';
@@ -79,39 +77,11 @@ export function requireFirewallCandidate(
     firewallStage,
     ...(requireWeb ? Object.values(firewallWebStages) : []),
   ];
-  const linked = selected.guidedPreviewReceipt;
-  const expected = linked?.runId ?? selected.runId;
-  firewallRequire(/^[a-f0-9]{24}$/.test(expected), 'firewall-candidate-required-proof-unavailable');
-  const file = path.join(root, 'test-results/e2e', expected, 'results.json');
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  firewallRequire(
-    stat?.isFile() &&
-      !stat.isSymbolicLink() &&
-      stat.size <= 8 * 1024 ** 2 &&
-      fs.realpathSync(file) === file,
-    'firewall-candidate-required-proof-unavailable',
-  );
-  const original = parseProof(JSON.parse(fs.readFileSync(file, 'utf8')));
+  const original = originalCandidateProof(root, source, ci, selected);
+  firewallRequire(original, 'firewall-candidate-required-proof-unavailable');
   const verifiedStages = original.results.filter((stage) => required.includes(stage.name));
-  const identityMatches = (proof: CandidateProof) =>
-    proof.sourceRevision === source.sourceRevision &&
-    proof.sourceTree === source.sourceTree &&
-    proof.sourceLayout === source.sourceLayout &&
-    proof.wizardSourceTree === source.wizardSourceTree &&
-    proof.ciIdentity?.projectId === ci.projectId &&
-    proof.ciIdentity?.pipelineId === ci.pipelineId &&
-    proof.ciIdentity?.candidateJobId === ci.candidateJobId;
   firewallRequire(
-    identityMatches(selected) &&
-      identityMatches(original) &&
-      (!linked ||
-        (identityMatches(linked) &&
-          linked.evidence.recovery?.runId === selected.runId &&
-          original.evidence.recovery?.runId === selected.runId)) &&
-      original.runId === expected &&
-      original.fullAcceptance === true &&
-      original.results.every((stage) => stage.status === 'passed') &&
-      verifiedStages.length === required.length &&
+    verifiedStages.length === required.length &&
       verifiedStages.every((stage, index) => stage.name === required[index]) &&
       firewallReceipt(original.evidence.firewallNative),
     'firewall-candidate-required-proof-unavailable',

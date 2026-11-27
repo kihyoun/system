@@ -14,18 +14,8 @@ const bounded = (filename, limit) => {
 };
 
 function packageInput(root, source, version, identity) {
-  const {acceptedCliArtifact} = require('../../apps/bootstrapper/dist/modules/release/githubCliArtifact');
-  const {readNpmReceipt} = require('../../apps/bootstrapper/dist/modules/release/npmIdentity');
-  const directory = path.join(root, 'test-results/npm-package');
-  assert.equal(fs.realpathSync(directory), directory);
-  const receipt = readNpmReceipt(JSON.parse(bounded(path.join(directory, 'receipt.json'), 16384)));
-  assert.notEqual(receipt.packageJobId, identity.candidateJobId);
-  const archive = path.join(directory, receipt.filename);
-  acceptedCliArtifact(receipt, bounded(archive, maxPackageBytes), {
-    version, sourceRevision: source.sourceRevision, sourceTree: source.sourceTree,
-    pipelineId: identity.pipelineId, packageJobId: receipt.packageJobId,
-  });
-  return {archive, receipt};
+  const {candidateCliArtifact} = require('../../apps/bootstrapper/dist/modules/release/candidateCliArtifact');
+  return candidateCliArtifact(root, source, version, identity);
 }
 
 // This function runs with the unmodified released controller's Node and reader.
