@@ -1,0 +1,150 @@
+# Host firewall and security
+
+The accepted 2.1.0 installation provisions host protection before starting
+the platform. Establish access to the host console or retain an explicitly
+allowed SSH management source first. The provider's external firewall remains
+a separate boundary. No additional container capabilities are required by the
+installed Controller or Wizard.
+
+The default policy protects IPv4 and IPv6. TCP and UDP ports 80 and 443 are
+public. SSH ports 22 and 2222 accept TCP only from the operator's whitelist,
+which starts empty. A new TCP SYN or UDP flow to a closed port triggers a
+seven-day ban across unsolicited TCP and UDP traffic. A threshold above one
+uses a per-address token bucket over one minute. Closed-port traffic is still
+dropped before that threshold is reached.
+
+## Inspect and change policy
+
+Open **Firewall & Security** in the authenticated Wizard or run the host CLI.
+Both use the selected installation's policy and the same service. The Wizard
+uses a private Unix socket through Sync. Generation B can validate a full policy
+without access to Generation A's firewall.
+
+```bash
+sudo system-bootstrapper firewall status
+sudo system-bootstrapper firewall stats
+sudo system-bootstrapper firewall show
+system-bootstrapper firewall verify --file /absolute/policy.json
+sudo system-bootstrapper firewall set --file /absolute/settings.json
+sudo system-bootstrapper firewall apply
+```
+
+The full policy fields are `enabled`, `ipv4`, `ipv6`, `publicPorts`,
+`restrictedPorts`, `banSeconds`, `threshold` and `whitelist`.
+`set` takes a settings patch. Whitelist changes use the distinct commands
+below and take effect immediately. `reset` stages the aggressive defaults
+for review before `apply`. Changes that remove the current SSH route
+reported by the invoking session are refused. The Wizard also protects the
+public web administration ports and the last established whitelist entry.
+Use the host console to make an intentional change that removes those routes.
+
+```bash
+sudo system-bootstrapper firewall banned
+sudo system-bootstrapper firewall ban 192.0.2.20
+sudo system-bootstrapper firewall unban 192.0.2.20
+sudo system-bootstrapper firewall whitelist
+sudo system-bootstrapper firewall allow --network 198.51.100.0/27 --description "Office egress"
+sudo system-bootstrapper firewall edit --id ENTRY_ID --network 2001:db8:1::/64
+sudo system-bootstrapper firewall remove --id ENTRY_ID
+sudo system-bootstrapper firewall logs --kind automatic-ban --address 192.0.2.20
+sudo system-bootstrapper firewall logs --port 22 --follow
+```
+
+Use your actual trusted public address or CIDR. An administrative source can
+be allowed from the host console before starting the platform. When invoking
+an approved change through SSH, preserve the session's `SSH_CONNECTION`
+environment variable across the privilege boundary so the CLI can protect that
+path. Logs can also be filtered with ISO UTC timestamps using `--from` and
+`--to`. The Wizard has searchable and paginated ban and whitelist views.
+
+## Native enforcement and state
+
+The host owns an nftables table ahead of destination NAT and Docker port
+forwarding. It preserves established and related connections before checking
+any ban, accepts essential network-control traffic and preserves DHCP client
+replies. Source IP exemptions derived from the host's assigned addresses and
+configured public hostnames prevent a self-ban. Those exemptions do not grant
+SSH access. The same closed-port decision applies when a local source reaches
+one of the installation's public addresses through loopback or a container
+bridge. Review your DNS and NAT arrangement when adding a new public hostname.
+
+UFW retains unrelated rules and uses tagged allowances for the managed
+public and trusted SSH endpoints. An active firewalld service blocks changes
+until the operator resolves ownership. Other independently installed policies
+can still block connections they govern. A scoped Fail2Ban process observes
+SSH authentication failures. Its evidence and original expiries enter the same
+kernel ban sets as denied connections. GitLab SSH log monitoring activates when
+the supported local log appears. Missing GitLab logs do not disable packet
+protection or host SSH monitoring.
+
+The systemd units maintain enforcement without NestJS, the Wizard or Docker.
+Save the selected live storage's private `configuration/.firewall` directory
+when moving the installation; retain its root ownership and restrictive modes.
+Reuse that state when provisioning the replacement host. On reboot the
+checkpoint restores unexpired bans with their original deadlines. Adjusting ban
+duration affects future bans. The refresh timer and orderly shutdown provide
+checkpoints; an abrupt loss can discard changes made since the last successful
+checkpoint. Avoid relying on firewall state for authentication or recovery.
+
+Blocked packets are kernel counters. Unique blocked IPs are addresses observed
+in the rolling 24-hour set. Active bans count each address once, even if it
+appears in Fail2Ban and nftables. Historical ban events and unique historically
+banned IPs are separate counts. The kernel logs are rate limited and retained in
+a bounded event ledger. A saturated ledger or set can limit historical
+coverage without making a denied port public.
+
+A single unauthorized packet can reflect a mistaken destination or a forged
+source address, particularly for UDP or an isolated TCP SYN. An attacker can
+try to induce a ban against another address. Validate uplink anti-spoofing,
+whitelist only trusted management networks and choose a threshold and duration
+suited to the host. Provider filtering and independent access to the console
+remain useful controls.
+
+## Existing installations and recovery
+
+An existing host can provision the current units with
+`system-bootstrapper firewall install` after preparing the reviewed checkout
+and native host dependencies. An ambiguous pre-existing firewall is retained.
+The recognized legacy policy has a separate review and migration command.
+Run it from the host console if another management path is unavailable.
+
+```bash
+sudo system-bootstrapper firewall migration-plan > /absolute/private/firewall-plan.json
+sudo system-bootstrapper firewall migrate --file /absolute/private/firewall-plan.json
+```
+
+The plan fingerprints the supported legacy tables and the corresponding
+root-owned source and supervisor configuration. Review these exact files and
+jails before applying. A changed plan, an unknown table shape or a ban whose
+original deadline cannot be determined stops migration. The tool leaves
+unrelated tables and jails in place and archives the reviewed legacy rules file
+beside its original location. The managed policy remains separate from
+provider rules and the host SSH daemon configuration.
+
+A failed policy apply reinstates the previous working configuration where its
+ownership can be confirmed. Inspect `firewall status` and the scoped systemd
+journal if the result needs inspection. A failed host provisioning operation
+can leave `configuration/.firewall/provision-recovery.json` with the previous
+policy and service state. Use the host console to compare it against the
+running kernel table and exact named units before retrying. Save the journal
+with the operator's recovery records before deliberately clearing it after the
+native state is known. Never flush unrelated firewall tables.
+
+## Verification
+
+The ordinary unit tests exercise validation, typed CLI management and
+rollback. The candidate gate loads a test-only derivative of the candidate
+Controller into the existing disposable daemon with no network access and no
+host or Docker socket mounts. Its nested private kernel fixture verifies both
+IP families, pre-DNAT restrictions, DHCP replies, local access, trusted SSH and
+the original ban lifetime. A missing private namespace or failed check blocks
+publication. Run the same fixture locally after building the application on a
+Linux system with nftables, iproute2 and util-linux:
+
+```bash
+node --test tests/firewall/policy.js tests/firewall/service.js
+node tests/firewall/namespace.js
+```
+
+The namespace fixture refuses to program the firewall without separate user,
+network and mount namespaces. It uses only its private links and addresses.

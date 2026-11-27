@@ -802,7 +802,7 @@ This optional procedure changes an existing HTTPS installation to this layout:
 | Service | Host port | Intended inbound access |
 | --- | --- | --- |
 | Ubuntu administration | TCP 2222 | Only the trusted administrator's public source address |
-| GitLab SSH | TCP 22 | Public; GitLab authenticates repository users |
+| GitLab SSH | TCP 22 | Trusted sources on the managed firewall; GitLab authenticates repository users |
 | HTTP and HTTPS | TCP 80 and 443 | Public, as configured above |
 | Direct registry listener | `127.0.0.1:5050` | Loopback only; external registry clients use HTTPS 443 |
 
@@ -815,7 +815,10 @@ host `authorized_keys` and GitLab permissions are separate. The two SSH services
 also have separate host keys. Verify fingerprints independently instead of
 accepting an unexpected key after the port changes.
 
-The Bootstrapper does not configure the host's SSH daemon or firewalls. The
+The Bootstrapper preserves the host's SSH daemon configuration. On a managed
+installation, configure trusted sources in the [host firewall](operations/firewall.md)
+before testing a new SSH path. The provider firewall still needs its own rules.
+The
 following OS configuration examples use the locally assigned server IPv4
 `203.0.113.10` and trusted administrator source `198.51.100.25/32`; replace both.
 For a server behind NAT, bind an address actually assigned to the host and adapt
@@ -824,7 +827,7 @@ have provider-console recovery available throughout the change.
 
 #### Stage and test the new administrative listener
 
-First allow TCP 2222 from the trusted source in the provider firewall and UFW,
+For a host using an independently managed UFW policy, first allow TCP 2222 from the trusted source in the provider firewall and UFW,
 while retaining the rule for the working administrative port. Keep the existing
 80/443 rules. Use a default-deny incoming policy, with no broader allowance for
 2222. If UFW is inactive, allow the working SSH path **before** enabling it;

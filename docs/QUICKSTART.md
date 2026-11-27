@@ -64,8 +64,11 @@ exposing configured services or sending credentials over an untrusted network.
 Continue in the existing Wizard: configure your GitLab/registry/Wizard/Sync
 addresses and service ports, review storage and image choices, then Push. The
 configuration Push starts the configured platform. Choose a GitLab SSH bind port
-that leaves your administrative SSH service available; the installer does not
-rewrite SSH or firewall configuration.
+that leaves your administrative SSH service available. The installer preserves the
+SSH daemon configuration and installs the [managed host firewall](operations/firewall.md).
+The default firewall allows SSH only from explicitly trusted sources. Use a
+host console for initial provisioning, then add your trusted source before
+opening a new SSH session or tunnel.
 
 ## Existing installations and advanced setup
 

@@ -364,7 +364,7 @@ Dieses optionale Verfahren stellt eine bestehende HTTPS-Installation auf diesen 
 | Dienst | Host-Port | Vorgesehener eingehender Zugriff |
 | --- | --- | --- |
 | Ubuntu-Administration | TCP 2222 | Nur die vertrauenswürdige öffentliche Quelladresse des Administrators |
-| GitLab-SSH | TCP 22 | Öffentlich; GitLab authentifiziert Repository-Benutzer |
+| GitLab-SSH | TCP 22 | Vertrauenswürdige Quellen an der verwalteten Firewall; GitLab authentifiziert Repository-Benutzer |
 | HTTP und HTTPS | TCP 80 und 443 | Öffentlich wie oben konfiguriert |
 | Direkter Registry-Listener | `127.0.0.1:5050` | Nur Loopback; externe Registry-Clients verwenden HTTPS 443 |
 
@@ -377,8 +377,10 @@ Registrieren Sie öffentliche SSH-Schlüssel für Repositorys beim vorgesehenen 
 haben auch getrennte Host-Schlüssel. Prüfen Sie Fingerabdrücke unabhängig, statt
 nach den Portänderungen einen unerwarteten Schlüssel zu akzeptieren.
 
-Der Bootstrapper konfiguriert weder den SSH-Daemon noch die Firewalls des Hosts. Die
-folgenden Betriebssystembeispiele verwenden die lokal zugewiesene Server-IPv4
+Der Bootstrapper bewahrt die SSH-Daemon-Konfiguration des Hosts. Konfigurieren Sie auf einer
+verwalteten Installation vertrauenswürdige Quellen in der [Host-Firewall](operations/firewall.md),
+bevor Sie einen neuen SSH-Pfad prüfen. Die Anbieter-Firewall benötigt weiterhin eigene Regeln.
+Die folgenden Betriebssystembeispiele verwenden die lokal zugewiesene Server-IPv4
 `203.0.113.10` und die vertrauenswürdige Administratorquelle `198.51.100.25/32`; ersetzen Sie beide.
 Binden Sie bei einem Server hinter NAT eine tatsächlich dem Host zugewiesene Adresse und passen Sie
 die externen Weiterleitungsregeln an. Halten Sie die aktuelle authentifizierte Sitzung offen und
@@ -386,7 +388,7 @@ während der gesamten Änderung eine Wiederherstellung über die Anbieterkonsole
 
 #### Neuen Administrationslistener vorbereiten und testen
 
-Erlauben Sie zunächst TCP 2222 von der vertrauenswürdigen Quelle in Anbieter-Firewall und UFW,
+Wenn Sie UFW unabhängig verwalten, erlauben Sie zunächst TCP 2222 von der vertrauenswürdigen Quelle in Anbieter-Firewall und UFW,
 während die Regel für den funktionierenden Administrationsport erhalten bleibt. Behalten Sie die bestehenden
 80-/443-Regeln bei. Verwenden Sie eine standardmäßig ablehnende Eingangsrichtlinie ohne weiter gefasste Freigabe für
 2222. Ist UFW inaktiv, erlauben Sie den funktionierenden SSH-Weg, **bevor** Sie es aktivieren;

@@ -58,8 +58,11 @@ Anleitung für öffentliche Server, bevor Sie konfigurierte Dienste freigeben od
 Setzen Sie im vorhandenen Wizard fort: Konfigurieren Sie GitLab-/Registry-/Wizard-/Sync-
 Adressen und Dienstports, prüfen Sie Speicher und Image-Auswahl und führen Sie dann Push aus.
 Die Konfigurationsübertragung startet die konfigurierte Plattform. Wählen Sie einen GitLab-
-SSH-Bind-Port, der Ihren administrativen SSH-Dienst verfügbar hält; das Installationsprogramm
-schreibt weder SSH- noch Firewallkonfiguration um.
+SSH-Bind-Port, der Ihren administrativen SSH-Dienst verfügbar hält. Das Installationsprogramm
+bewahrt die SSH-Daemon-Konfiguration und installiert die [verwaltete Host-Firewall](operations/firewall.md).
+Die Standardrichtlinie erlaubt SSH nur von ausdrücklich vertrauenswürdigen Quellen. Verwenden
+Sie zur ersten Einrichtung die Host-Konsole und lassen Sie Ihre Quelle zu, bevor Sie eine
+neue SSH-Verbindung oder einen Tunnel öffnen.
 
 ## Vorhandene Installationen und erweiterte Einrichtung
 
