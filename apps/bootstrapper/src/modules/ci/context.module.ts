@@ -14,6 +14,11 @@ import { CodeqlContextService } from './codeqlContext.service';
     WizardBrowserContextService,
     CodeqlContextService,
   ],
-  exports: [ContextPreparationService, WizardBrowserContextService, CodeqlContextService],
+  exports: [
+    CommittedContextService,
+    ContextPreparationService,
+    WizardBrowserContextService,
+    CodeqlContextService,
+  ],
 })
 export class ContextModule {}

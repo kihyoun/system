@@ -26,17 +26,17 @@ services:
 variables:
   IMAGE_TAG: $CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG
   NODE_OPTIONS: --use-openssl-ca
-  SSL_CERT_FILE: "$CI_PROJECT_DIR/config/ca/cacert-2026-10-20.crt"
+  SSL_CERT_FILE: "$CI_PROJECT_DIR/infrastructure/ca/cacert-2026-10-20.crt"
   SSL_CERT_DIR: "$CI_PROJECT_DIR/.empty-ca-directory"
-  npm_config_cafile: "$CI_PROJECT_DIR/config/ca/cacert-2026-10-20.crt"
+  npm_config_cafile: "$CI_PROJECT_DIR/infrastructure/ca/cacert-2026-10-20.crt"
 
 default:
   before_script: &cli-bootstrap
-    - echo '796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe  config/ca/cacert-2026-10-20.crt' | sha256sum -c -
-    - npm ci --ignore-scripts --no-audit --no-fund
-    - npm run build
+    - echo '796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe  infrastructure/ca/cacert-2026-10-20.crt' | sha256sum -c -
+    - npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund
+    - npm --prefix apps/bootstrapper run build
     - mkdir -p .ci-cli-package
-    - npm pack --offline --ignore-scripts --pack-destination .ci-cli-package
+    - npm pack ./apps/bootstrapper --offline --ignore-scripts --pack-destination .ci-cli-package
     - npm install --offline --ignore-scripts --no-audit --no-fund --no-package-lock --prefix .ci-cli ./.ci-cli-package/systembootstrapper-cli-$(cat VERSION).tgz
     - export PATH="$CI_PROJECT_DIR/.ci-cli/node_modules/.bin:$PATH"
     - export SYSTEM_CLI_ARTIFACT="$CI_PROJECT_DIR/assets/cli-companion/systembootstrapper-cli-$(cat VERSION).tgz"
@@ -69,7 +69,7 @@ cache:
   paths:
     - .npm
     - cache/Cypress
-    - node_modules
+    - apps/bootstrapper/node_modules
 
 # GitLab 19.2+: any path outside this small documentation allowlist keeps all
 # runtime checks. Anchors include newlines safely; mixed/unknown changes run full.
@@ -136,7 +136,7 @@ renovate:discover:
   timeout: 45m
   variables:
     GIT_SUBMODULE_STRATEGY: none
-    RENOVATE_CONFIG_FILE: dist/modules/renovate/configEntry.js
+    RENOVATE_CONFIG_FILE: apps/bootstrapper/dist/modules/renovate/configEntry.js
     LOG_LEVEL: info
   script:
     - renovate-config-validator --strict --no-global renovate.json
@@ -186,8 +186,8 @@ test:npm-package:
   timeout: 50m
   allow_failure: false
   script:
-    - npm ci --ignore-scripts --no-audit --no-fund
-    - npm run build
+    - npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund
+    - npm --prefix apps/bootstrapper run build
     - node --test tests/operations/cli.test.cjs tests/operations/package.test.cjs
     - system-bootstrapper release package-cli
   artifacts:
@@ -292,8 +292,7 @@ test:candidate-image:
       junit: test-results/candidate-image/junit.xml
   rules: *runtime-rules
 
-# Browser coverage belongs to this same System candidate when the Wizard
-# gitlink is delivered without a separate Wizard pipeline.
+# Browser and standalone Wizard Dockerfile checks use the same committed Wizard tree.
 test:wizard-browser:
   before_script: *managed-runtime
   stage: test

@@ -22,12 +22,13 @@ export const runnerCacheName =
 const jobContainer =
   /^system-(documentation|codeql|tests|wizard-browser|candidate-check)-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/;
 const jobImage =
-  /^system-(codeql|component-tests|wizard-browser|candidate|platform-candidate|platform-wizard):ci-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/;
+  /^system-(codeql|component-tests|wizard-browser|wizard-standalone|candidate|platform-candidate|platform-wizard):ci-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/;
 
 const producerKinds: Record<string, string> = {
   tests: 'isolated',
   'component-tests': 'isolated',
   'wizard-browser': 'wizard-browser',
+  'wizard-standalone': 'wizard-browser',
   'candidate-check': 'candidate-image',
   candidate: 'candidate-image',
   'platform-candidate': 'platform',

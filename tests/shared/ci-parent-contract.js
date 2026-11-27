@@ -5,8 +5,8 @@ const os=require('node:os');
 const path=require('node:path');
 const {createHash}=require('node:crypto');
 const {containerId,containerRow}=require('./docker-cleanup-contract-fixture');
-const {ContainerCheckService}=require('../../dist/modules/ci/containerCheck.service');
-const {ManagedChildProcess}=require('../../dist/common/runtime/managedChild');
+const {ContainerCheckService}=require('../../apps/bootstrapper/dist/modules/ci/containerCheck.service');
+const {ManagedChildProcess}=require('../../apps/bootstrapper/dist/common/runtime/managedChild');
 function fixture(t, browser=false){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'container-check-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -14,6 +14,7 @@ function fixture(t, browser=false){
  fs.writeFileSync(path.join(context,'context.tar'),'archive');
  fs.writeFileSync(path.join(context,'sha256'),createHash('sha256').update('archive').digest('hex'));
  fs.writeFileSync(path.join(context,'revision'),'a'.repeat(40));
+ fs.writeFileSync(path.join(context,'manifest.json'),JSON.stringify({revision:'a'.repeat(40)}));
  return {root,env:{CI_SERVER_URL:'https://gitlab.example.test',CI_PROJECT_ID:'1',CI_JOB_ID:'2',CI_COMMIT_SHA:'a'.repeat(40)}};
 }
 test('isolated checks pass only component selection into a socket-free child',async t=>{
@@ -115,7 +116,7 @@ test('browser image retains reviewed trust and the full native browser suite',()
  const dockerfile=fs.readFileSync(path.join(__dirname,'../wizard-browser.Dockerfile'),'utf8');
  assert.ok(dockerfile.includes('playwright install-deps chromium')&&dockerfile.includes('playwright install chromium'));
  assert.ok(dockerfile.includes('ENV NODE_OPTIONS=--use-openssl-ca'));
- const bundle=dockerfile.indexOf('sha256sum -c -'),install=dockerfile.indexOf('RUN npm ci');
+ const bundle=dockerfile.indexOf('sha256sum -c -'),install=dockerfile.indexOf('RUN npm --prefix apps/bootstrapper ci');
  assert.ok(bundle>=0&&install>bundle,'reviewed CA validation must precede dependency installation');
  const dependencies=dockerfile.indexOf('playwright install-deps chromium');
  const refresh=dockerfile.indexOf('system-bootstrapper host-bootstrap refresh-ca --checkout /candidate',dependencies);
@@ -143,4 +144,27 @@ test('candidate image uses the same lifecycle and invokes typed runtime validati
  assert.equal(calls.some(c=>c.args[0]==='cp'),false);
  assert.equal(JSON.parse(fs.readFileSync(path.join(root,'test-results/candidate-image/image.json'))).revision,env.CI_COMMIT_SHA);
  assert.match(fs.readFileSync(path.join(root,'test-results/candidate-image/junit.xml'),'utf8'),/failures="0"/);
+});
+
+test('v2 Wizard browser job builds the standalone app from its verified archive in the same job',async t=>{
+ const {root,env}=fixture(t,true),calls=[];
+ fs.mkdirSync(path.join(root,'apps/bootstrapper'),{recursive:true});
+ fs.writeFileSync(path.join(root,'apps/bootstrapper/package.json'),'{}');
+ fs.writeFileSync(path.join(root,'.wizard-browser-context/manifest.json'),JSON.stringify({revision:env.CI_COMMIT_SHA,sourceLayout:'system-monorepo-v2'}));
+ const adapter={async run(binary,args,options){
+   calls.push({binary,args,options});
+   if(args[0]==='wait') return '0';
+   if(args[0]==='image'&&args[1]==='inspect') return 'sha256:'+'c'.repeat(64);
+   if(args[0]==='cp') fs.writeFileSync(path.join(root,'test-results/wizard-browser/junit.xml'),'<testsuite/>');
+   return '';
+ }};
+ await new ContainerCheckService(adapter).execute('wizard-browser',root,env,'run');
+ const builds=calls.filter(call=>call.args[0]==='build');
+ assert.equal(builds.length,2);
+ const standalone=builds[1];
+ assert(standalone.args.includes('system-wizard-standalone:ci-1-2'));
+ assert(standalone.args.at(-1).endsWith('/source/apps/wizard'));
+ assert.equal(standalone.args[standalone.args.indexOf('-f')+1],standalone.args.at(-1)+'/Dockerfile');
+ assert(calls.find(call=>call.binary==='tar').args[1].endsWith('/.wizard-browser-context/context.tar'));
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'test-results/wizard-browser/standalone-image.json'))).sourceLayout,'system-monorepo-v2');
 });

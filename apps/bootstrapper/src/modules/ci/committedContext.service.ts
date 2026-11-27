@@ -3,8 +3,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { contextProcess, type ContextProcess } from './contextProcess';
-import { snapshotPath } from './contextSelection';
+import { committedSourceLayout, snapshotPath } from './contextSelection';
 import { WizardSourceService, sourceMetadata } from '../source-preparation/wizardSource.service';
+import { sourceWizardPath, type MonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import type { SourceFile, SourceSnapshot } from '../project-lifecycle/upgradeTypes';
 export interface ContextEntry {
   mode: string;
@@ -87,11 +88,17 @@ export class CommittedContextService {
     }
   }
 
-  verifySourceSelection(entries: ContextEntry[], included: (name: string) => boolean): void {
+  verifySourceSelection(
+    entries: ContextEntry[],
+    included: (name: string) => boolean,
+    sourcePrefix = 'src/',
+  ): void {
     if (
       entries.some(
         (file) =>
-          file.name.startsWith('src/') && /\.[cm]?[jt]sx?$/.test(file.name) && !included(file.name),
+          file.name.startsWith(sourcePrefix) &&
+          /\.[cm]?[jt]sx?$/.test(file.name) &&
+          !included(file.name),
       )
     ) {
       throw Error('Shared source path conflicts with a private-data exclusion.');
@@ -121,6 +128,19 @@ export class CommittedContextService {
     reference = 'HEAD',
     wizardRoot?: string,
   ): void {
+    this.createArchive(root, files, archive, environment, reference, wizardRoot);
+    // Preserve the public Git modes even when the preparing operator uses a private umask.
+    this.process.run('tar', ['-xpf', archive, '-C', destination], { env: environment });
+  }
+
+  createArchive(
+    root: string,
+    files: ContextEntry[],
+    archive: string,
+    environment: NodeJS.ProcessEnv,
+    reference = 'HEAD',
+    wizardRoot?: string,
+  ): void {
     this.git(
       root,
       [
@@ -134,8 +154,6 @@ export class CommittedContextService {
       environment,
       wizardRoot,
     );
-    // Preserve the public Git modes even when the preparing operator uses a private umask.
-    this.process.run('tar', ['-xpf', archive, '-C', destination], { env: environment });
   }
 
   pack(
@@ -201,12 +219,17 @@ export class CommittedContextService {
       }
     }
 
-    return [snapshotPath, ...artifacts, ...this.stageWizard(directory, files)];
+    return [
+      snapshotPath,
+      ...artifacts,
+      ...this.stageWizard(directory, files, committedSourceLayout(snapshot.sourceLayout)),
+    ];
   }
 
-  stageWizard(directory: string, files: SourceFile[]): string[] {
+  stageWizard(directory: string, files: SourceFile[], layout?: MonorepoSourceLayout): string[] {
+    const wizard = sourceWizardPath(layout);
     return files.map((file) => {
-      const name = 'wizard/' + file.path;
+      const name = wizard + '/' + file.path;
       this.write(directory, name, Buffer.from(file.content, 'base64'), file.mode);
       return name;
     });

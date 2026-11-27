@@ -6,12 +6,19 @@ import { CandidateRuntimeService } from './candidateRuntime.service';
 import { ContainerCheckService } from './containerCheck.service';
 import { CodeqlParentService } from './codeqlParent.service';
 import { CodeqlService } from './codeql.service';
+import { ContextModule } from './context.module';
+import { CommittedContextService } from './committedContext.service';
 import { Module } from '@nestjs/common';
 import { PlatformCheckService } from './platform.service';
 @Module({
+  imports: [ContextModule],
   providers: [
     ImageCompatibilityService,
-    { provide: BootstrapperBuildService, useFactory: () => new BootstrapperBuildService() },
+    {
+      provide: BootstrapperBuildService,
+      inject: [CommittedContextService],
+      useFactory: (context: CommittedContextService) => new BootstrapperBuildService(context),
+    },
     { provide: CodeqlToolchainService, useFactory: () => new CodeqlToolchainService() },
     { provide: DocumentationCheckService, useFactory: () => new DocumentationCheckService() },
     { provide: CandidateRuntimeService, useFactory: () => new CandidateRuntimeService() },

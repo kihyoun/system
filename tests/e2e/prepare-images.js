@@ -4,13 +4,15 @@ const fs=require('fs');
 const path=require('path');
 const crypto=require('crypto');
 const {execFileSync}=require('child_process');
-const {validate}=require('../../dist/modules/source-preparation/wizardSource.service');
+const {validate}=require('../../apps/bootstrapper/dist/modules/source-preparation/wizardSource.service');
 const root=path.resolve(__dirname,'../..');
-const securityRelease=require('../../config/gitlab/security-release.json');
-const trust=require('../../dist/modules/host-bootstrap/caVerification.service');
-const {buildWithJobCache}=require('../../dist/modules/cleanup/buildCache');
-const {cleanupAuthority}=require('../../dist/modules/cleanup/authority');
-const {ManagedChildProcess}=require('../../dist/common/runtime/managedChild');
+const securityRelease=require('../../infrastructure/gitlab/security-release.json');
+const trust=require('../../apps/bootstrapper/dist/modules/host-bootstrap/caVerification.service');
+const {buildWithJobCache}=require('../../apps/bootstrapper/dist/modules/cleanup/buildCache');
+const {cleanupAuthority}=require('../../apps/bootstrapper/dist/modules/cleanup/authority');
+const {ManagedChildProcess}=require('../../apps/bootstrapper/dist/common/runtime/managedChild');
+const {contextSourcePath,controllerDockerfile}=require('../../apps/bootstrapper/dist/modules/ci/contextSelection');
+const {checkoutIdentity}=require('../../apps/bootstrapper/dist/modules/release/sourceIdentity');
 const defaults={
   daemon:'docker:29.9.2-dind@sha256:9e79b879b177fbd72c34376a3dd3d91747da5db49e1f560f76aea59561471977',
   gitlab:securityRelease.toImage,
@@ -39,22 +41,22 @@ function wizardDockerfile(files) {
   return dockerfiles[0].path;
 }
 function guidedSettings() {
-  return require('../../dist/modules/project-lifecycle/previewSettings').settings({
+  return require('../../apps/bootstrapper/dist/modules/project-lifecycle/previewSettings').settings({
     version:2,namespace:'root',wizard:{mode:'existing',project:'wizard'},
     review:{enabled:false,host:'',ssl:'',sslKey:''},
     beta:{enabled:true,host:'beta.candidate.test',ssl:'/ssl/live/recovery-fixture/fullchain.pem',sslKey:'/ssl/live/recovery-fixture/privkey.pem'}
   });
 }
 
-function privateWizardAcceptance(files,exists=filename=>fs.existsSync(path.join(root,filename))) {
-  const helpers=['src/modules/wizard-recovery/entry.ts','src/modules/wizard-recovery/wizardRecovery.service.ts','src/modules/wizard-recovery/registry.service.ts'];
+function privateWizardAcceptance(files,exists=filename=>fs.existsSync(path.join(root,filename)),layout) {
+  const helpers=['src/modules/wizard-recovery/entry.ts','src/modules/wizard-recovery/wizardRecovery.service.ts','src/modules/wizard-recovery/registry.service.ts'].map(filename=>contextSourcePath(layout,filename));
   if(!helpers.some(filename=>files.includes(filename)))return false;
   if(!helpers.every(filename=>files.includes(filename))||!exists("tests/e2e/recovery.js")||!exists("tests/e2e/wizard-pin-fixture.js"))throw Error("Private Wizard startup requires the complete private-registry recovery contract.");
   return true;
 }
-function acmeAcceptance(files,exists=filename=>fs.existsSync(path.join(root,filename))) {
+function acmeAcceptance(files,exists=filename=>fs.existsSync(path.join(root,filename)),layout) {
   const adapter=['tests/e2e/local-acme.js','tests/e2e/prepare-acme-images.js','tests/e2e/acme-fixture/pebble.minica.pem'];
-  const host=['src/modules/host-bootstrap/certificate.service.ts','src/modules/host-lifecycle/lifecycle.service.ts','tests/e2e/acme-host-runtime.js'];
+  const host=['src/modules/host-bootstrap/certificate.service.ts','src/modules/host-lifecycle/lifecycle.service.ts','tests/e2e/acme-host-runtime.js'].map(filename=>contextSourcePath(layout,filename));
   if(!adapter.some(exists))return false;
   if(!adapter.every(exists)||!host.every(filename=>files.includes(filename)))throw Error('ACME acceptance requires the complete pinned authority and fresh-source host contract.');
   return true;
@@ -80,16 +82,22 @@ async function prepare(){
   const manifest=path.join(root,'.candidate-context');
   if(fs.readFileSync(path.join(manifest,'revision'),'utf8').trim()!==process.env.CI_COMMIT_SHA)throw Error('Candidate context revision mismatch.');
   const archive=path.join(manifest,'context.tar');
-  if(crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex')!==fs.readFileSync(path.join(manifest,'sha256'),'utf8').trim())throw Error('Candidate context checksum mismatch.');
+  const checksum=fs.readFileSync(path.join(manifest,'sha256'),'utf8').trim();
+  if(crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex')!==checksum)throw Error('Candidate context checksum mismatch.');
   const trackedManifest=JSON.parse(fs.readFileSync(path.join(manifest,'manifest.json'),'utf8'));
-  const sourceTree=execFileSync('git',['rev-parse',process.env.CI_COMMIT_SHA+'^{tree}'],{encoding:'utf8'}).trim();
-  if(!/^[a-f0-9]{40}$/.test(sourceTree))throw Error('Exact candidate source tree required.');
-  const wizardSourceTree=execFileSync('git',['rev-parse',process.env.CI_COMMIT_SHA+':wizard'],{encoding:'utf8'}).trim();
+  const source=checkoutIdentity(root,process.env.CI_COMMIT_SHA,
+    (binary,args,options)=>execFileSync(binary,args,{...options,encoding:'utf8'}).trim());
+  const {sourceLayout,sourceTree,wizardSourceTree}=source;
+  const snapshot=validate(JSON.parse(fs.readFileSync(path.join(root,'assets/wizard-source/snapshot.json'),'utf8')));
+  if(!sourceLayout||snapshot.sourceLayout!==sourceLayout||snapshot.wizardSourceTree!==wizardSourceTree||
+    snapshot.sourceRevision!==process.env.CI_COMMIT_SHA||trackedManifest.sourceLayout!==sourceLayout||
+    trackedManifest.revision!==process.env.CI_COMMIT_SHA||trackedManifest.wizardSourceTree!==wizardSourceTree||
+    trackedManifest.checksum!==checksum)throw Error('Exact candidate source tree required.');
   const sharedSourceBundle=require('./shared-source-bundle').prepare(root,output,process.env.CI_COMMIT_SHA,sourceTree,wizardSourceTree);
   const guidedPreviewSettings=guidedSettings();
-  const recoveryAcceptance=trackedManifest.files.includes('src/modules/storage/manifest.ts');
-  const privateWizardRecovery=privateWizardAcceptance(trackedManifest.files);
-  const acmeRenewalAcceptance=acmeAcceptance(trackedManifest.files);
+  const recoveryAcceptance=trackedManifest.files.includes(contextSourcePath(sourceLayout,'src/modules/storage/manifest.ts'));
+  const privateWizardRecovery=privateWizardAcceptance(trackedManifest.files,undefined,sourceLayout);
+  const acmeRenewalAcceptance=acmeAcceptance(trackedManifest.files,undefined,sourceLayout);
   if(acmeRenewalAcceptance&&!recoveryAcceptance)throw Error('ACME acceptance requires marked Seed recovery.');
   if(privateWizardRecovery&&!recoveryAcceptance)throw Error('Private Wizard recovery requires marked Seed recovery.');
   if(recoveryAcceptance&&!fs.existsSync(path.join(__dirname,'recovery.js')))throw Error('Marked Seed requires the complete cold recovery adapter.');
@@ -107,18 +115,17 @@ async function prepare(){
   await build(['build','--provenance=false','--sbom=false',...ownerLabels,
     '--label','org.opencontainers.image.revision='+process.env.CI_COMMIT_SHA,
     '--label','org.system-bootstrapper.source-tree='+sourceTree,
-    '-f','containers/controller/Dockerfile','-t',tags.candidate,'-'],archive);
+    '-f',contextSourcePath(sourceLayout,controllerDockerfile),'-t',tags.candidate,'-'],archive);
   run(['run','--rm','--network','none','--memory','128m','--cpus','0.25',
     '--entrypoint','/usr/local/bin/node',tags.candidate,
     '/system/dist/modules/testing/publicUpgradeEntry.js','verify-host']);
   require('../bootstrapper/log-rotation-docker').run({helperImage:tags.candidate});
   run(['pull',defaults.nginx]);
   require('../persistence/http01-nginx-probe').run({helperImage:tags.candidate,nginxImage:defaults.nginx});
-  const snapshot=validate(JSON.parse(fs.readFileSync(path.join(root,'assets/wizard-source/snapshot.json'),'utf8')));
   const context=path.join(output,'wizard-context');fs.mkdirSync(context,{recursive:true});
   for(const file of snapshot.files){const name=path.join(context,file.path);fs.mkdirSync(path.dirname(name),{recursive:true});fs.writeFileSync(name,Buffer.from(file.content,'base64'),{mode:file.mode==='100755'?0o755:0o644});}
-  const recipes=require('../../dist/modules/project-lifecycle/buildRecipe.service');
-  const logo=fs.readFileSync(path.join(root,'config/system/.docker.env.example'),'utf8').slice(0,1184);
+  const recipes=require('../../apps/bootstrapper/dist/modules/project-lifecycle/buildRecipe.service');
+  const logo=fs.readFileSync(path.join(root,contextSourcePath(sourceLayout,'config/system/.docker.env.example')),'utf8').slice(0,1184);
   const recipe=recipes.forSource?recipes.forSource(logo,snapshot.sourceRevision):recipes.generate(logo);
   const buildFiles=recipe.files;
   const dockerfile=wizardDockerfile(buildFiles);
@@ -151,7 +158,7 @@ async function prepare(){
   const acmeImages=acmeRenewalAcceptance?require('./prepare-acme-images').prepare(output):undefined;
   if(acmeRenewalAcceptance)require('./local-acme').validate({acmeImages});
   const spec={sourceRevision:process.env.CI_COMMIT_SHA,sourceTree,wizardSourceRevision:snapshot.sourceRevision,
-    sourceLayout:'system-monorepo-v1',wizardSourceTree,sharedSourceBundle,ciIdentity:identity,
+    sourceLayout,wizardSourceTree,sharedSourceBundle,ciIdentity:identity,
     guidedPreviewAcceptance:true,guidedPreviewSettings,configurationExporter,recoveryAcceptance,privateWizardRecovery,acmeRenewalAcceptance,acmeImages,daemonImage:defaults.daemon,images:Object.fromEntries(Object.entries(images).filter(([role])=>!['helper','previousGitlab','previousRunner','previousHelper','proxy'].includes(role))),
     cleanupImages,publicUpgrade, supportImages:{...publicUpgrade.images,proxy:images.proxy,helper:images.helper,previousGitlab:images.previousGitlab,previousRunner:images.previousRunner,previousHelper:images.previousHelper},gitlabUpgradeAcceptance:true,fullAcceptance:true,readinessMilliseconds:600000};
   fs.writeFileSync(path.join(output,'spec.json'),JSON.stringify(spec,null,2)+'\n',{mode:0o600});

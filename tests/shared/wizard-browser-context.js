@@ -5,13 +5,14 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const {execFileSync} = require('child_process');
-const {publicPackagePayload} = require('../../dist/common/publicPayload');
-const {pack} = require('../../dist/modules/source-preparation/wizardSource.service');
-const {CommittedContextService} = require('../../dist/modules/ci/committedContext.service');
-const {NativeContextProcess} = require('../../dist/modules/ci/contextProcess');
-const {WizardSourceService} = require('../../dist/modules/source-preparation/wizardSource.service');
+const {sourceResourcePath}=require('../../apps/bootstrapper/dist/common/runtime/checkoutLayout');
+const {publicPackagePayload} = require('../../apps/bootstrapper/dist/common/publicPayload');
+const {pack} = require('../../apps/bootstrapper/dist/modules/source-preparation/wizardSource.service');
+const {CommittedContextService} = require('../../apps/bootstrapper/dist/modules/ci/committedContext.service');
+const {NativeContextProcess} = require('../../apps/bootstrapper/dist/modules/ci/contextProcess');
+const {WizardSourceService} = require('../../apps/bootstrapper/dist/modules/source-preparation/wizardSource.service');
 const committedContext = new CommittedContextService(new NativeContextProcess(), new WizardSourceService());
-const {WizardBrowserContextService} = require('../../dist/modules/ci/wizardBrowserContext.service');
+const {WizardBrowserContextService} = require('../../apps/bootstrapper/dist/modules/ci/wizardBrowserContext.service');
 const prepareWizardBrowser = root => new WizardBrowserContextService(committedContext).prepareWizardBrowser(root);
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wizard-browser-context-'));
 const selectors = {SYSTEM_SOURCE_GIT_DIR:process.env.SYSTEM_SOURCE_GIT_DIR, WIZARD_SOURCE_GIT_DIR:process.env.WIZARD_SOURCE_GIT_DIR};
@@ -31,14 +32,14 @@ try {
   write('tests/wizard-browser.Dockerfile', 'FROM scratch\n');
   write('.prettierrc','{}\n'); write('.prettierignore','node_modules\n');
   const trust = ['config/ca/cacert-2026-10-20.crt', 'config/ca/provenance.json'];
-  const trustContents = new Map(trust.map(name => [name, fs.readFileSync(path.join(__dirname, '../..', name))]));
+  const trustContents = new Map(trust.map(name => [name, fs.readFileSync(path.join(__dirname, '../..', sourceResourcePath(name)))]));
   for (const [name, content] of trustContents) write(name, content);
   write('config/ca/operator-private.pem', 'committed private CA must not enter');
   write('bootstrapper/unrelated-host-file', 'unrelated host file must not enter');
   for(const file of ['package.json','package-lock.json','tsconfig.json','src/modules/host-bootstrap/entry.ts'])write(file,'committed tooling');
   write('src/operator-private.pem','excluded');
   const buildInputs = [...new Set(['LICENSE', 'src/modules/project-ci/cliArtifact.ts', ...publicPackagePayload.filter(name=>!name.startsWith('wizard/')), ...runtimeNames.map(name => 'templates/project-bootstrap/wizard-build/typed-v6/runtime/'+name)])];
-  for (const name of buildInputs) write(name, fs.readFileSync(path.join(__dirname, '../..', name)));
+  for (const name of buildInputs) write(name, fs.readFileSync(path.join(__dirname, '../..', sourceResourcePath(name))));
   git(root, 'add', 'LICENSE', 'templates', 'containers');
   git(root, 'add', 'tests', 'config', 'src', 'bootstrapper', 'package.json', 'package-lock.json', 'tsconfig.json', '.prettierrc', '.prettierignore');
   git(root, 'update-index', '--add', '--cacheinfo', '160000,'+wizardRevision+',wizard'); git(root, 'commit', '-m', 'System');
@@ -53,7 +54,7 @@ try {
   assert.equal(read('tests/wizard-browser.Dockerfile').toString(), 'FROM scratch\n');
   assert.equal(read('src/modules/host-bootstrap/entry.ts').toString(),'committed tooling');
   assert(!result.files.includes('src/operator-private.pem'));
-  for (const name of buildInputs) assert(read(name).equals(fs.readFileSync(path.join(__dirname, '../..', name))), 'preserve browser generator input bytes: '+name);
+  for (const name of buildInputs) assert(read(name).equals(fs.readFileSync(path.join(__dirname, '../..', sourceResourcePath(name)))), 'preserve browser generator input bytes: '+name);
   for (const name of runtimeNames) assert(read('wizard/.system-bootstrapper/build-v2/runtime/'+name).equals(fs.readFileSync(path.join(__dirname, '../../templates/project-bootstrap/wizard-build/typed-v6/runtime', name))), 'verify pinned Wizard runtime bytes: '+name);
   assert.equal(read('wizard/tests/browser/public.spec.ts').toString(), 'native suite');
   assert(read('wizard/public/image.png').equals(binary));
@@ -88,4 +89,66 @@ try {
 } finally {
   fs.rmSync(root, {recursive:true, force:true});
   for (const [key, value] of Object.entries(selectors)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+}
+
+// This fixture retains the actual v2 paths in each archive instead of
+// reusing an old-shaped export with a new sourceLayout claim.
+{
+  const nested=fs.mkdtempSync(path.join(os.tmpdir(),'canonical-ci-context-'));
+  const source=path.resolve(__dirname,'../..');
+  const put=(name,value)=>{
+    const target=path.join(nested,name);fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,value);
+  };
+  try {
+    init(nested);
+    for(const name of [...publicPackagePayload,'LICENSE','README.md','.prettierrc','.prettierignore',
+      'tests/Dockerfile','tests/wizard-browser.Dockerfile','tests/codeql/Dockerfile']){
+      const physical=sourceResourcePath(name);
+      put(physical,fs.readFileSync(path.join(source,physical)));
+    }
+    for(const name of ['package.json','package-lock.json','tsconfig.json','src/cli/main.ts',
+      'src/common/publicPayload.ts','src/modules/ci/codeql.service.ts']){
+      put(sourceResourcePath(name),'committed fixture\n');
+    }
+    for(const [name,bytes] of Object.entries({'package.json':'{}','package-lock.json':'{}',
+      'Dockerfile':'FROM scratch\n','.gitlab-ci.yml':'stages: [test]\n','nginx/nginx.conf':'committed\n','playwright.config.ts':'public\n',
+      'tests/browser/public.spec.ts':'committed suite\n','src/index.tsx':'authored wizard\n',
+      'src/api/Helper.tsx':'public fixture\n','private.env':'never archived\n'})){
+      put('apps/wizard/'+name,bytes);
+    }
+    const typed='templates/project-bootstrap/wizard-build/typed-v6/runtime/';
+    const runtime=fs.readFileSync(path.join(source,typed,'project-ci.cjs'));
+    const license=fs.readFileSync(path.join(source,typed,'LICENSES.txt'));
+    for(const directory of ['apps/wizard/.gitlab/runtime/','apps/wizard/.system-bootstrapper/build-v2/runtime/']){
+      put(directory+'project-ci.cjs',runtime);put(directory+'LICENSES.txt',license);
+    }
+    put('apps/wizard/.gitlab/producer-v2.json',JSON.stringify({version:2,runtime:'.gitlab/runtime/project-ci.cjs',
+      runtimeSha256:crypto.createHash('sha256').update(runtime).digest('hex'),buildProfile:'node24-vite8-typed-v6'}));
+    git(nested,'add','.');git(nested,'commit','-m','Canonical source fixture');
+    const snapshot=pack(nested);
+    assert.equal(snapshot.sourceLayout,'system-monorepo-v2');
+    assert.equal(snapshot.wizardSourceTree,git(nested,'rev-parse','HEAD:apps/wizard'));
+    put('assets/wizard-source/snapshot.json',JSON.stringify(snapshot));
+    put('apps/wizard/tests/browser/public.spec.ts','dirty private suite\n');
+    const {ContextPreparationService}=require('../../apps/bootstrapper/dist/modules/ci/contextPreparation.service');
+    const {CodeqlContextService}=require('../../apps/bootstrapper/dist/modules/ci/codeqlContext.service');
+    const context=new ContextPreparationService(committedContext);
+    const prepared=[
+      ['.test-context',context.prepareContext(nested),'apps/bootstrapper/src/cli/main.ts'],
+      ['.candidate-context',context.prepareCandidate(nested),'apps/bootstrapper/Dockerfile.controller'],
+      ['.wizard-browser-context',prepareWizardBrowser(nested),'apps/wizard/Dockerfile'],
+      ['.codeql-context',new CodeqlContextService(committedContext).prepare(nested),'apps/wizard/src/index.tsx'],
+    ];
+    for(const [output,manifest,required] of prepared){
+      assert.equal(manifest.sourceLayout,'system-monorepo-v2');
+      assert.equal(manifest.wizardSourceTree,snapshot.wizardSourceTree);
+      assert(manifest.files.includes(required),required);
+      assert(manifest.files.includes('infrastructure/ca/cacert-2026-10-20.crt'));
+      assert.deepEqual(manifest.files.filter(name=>/^(?:src|wizard|config|containers)\//.test(name)||name.endsWith('private.env')),[],output);
+      const prefix=output==='.codeql-context'?'source/':'';
+      assert.equal(execFileSync('tar',['-xOf',path.join(nested,output,'context.tar'),prefix+'apps/wizard/tests/browser/public.spec.ts'],{encoding:'utf8'}),'committed suite\n');
+    }
+  } finally {
+    fs.rmSync(nested,{recursive:true,force:true});
+  }
 }

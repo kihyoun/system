@@ -8,6 +8,9 @@ import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
 import { dockerBuild } from './dockerBuild';
+import { contextSourcePath, controllerDockerfile } from './contextSelection';
+import { hasNestedSource } from '../../common/runtime/checkoutLayout';
+import { isMonorepoSourceLayout, sourceWizardPath } from '../../common/runtime/sourceLayout';
 
 type Check = 'isolated' | 'wizard-browser' | 'candidate-image';
 const components = [
@@ -55,6 +58,7 @@ export class ContainerCheckService {
     const candidate = kind === 'candidate-image';
     const resource = `system-${browser ? 'wizard-browser' : candidate ? 'candidate-check' : 'tests'}-${env.CI_PROJECT_ID}-${env.CI_JOB_ID}`;
     const image = `system-${browser ? 'wizard-browser' : candidate ? 'candidate' : 'component-tests'}:ci-${env.CI_PROJECT_ID}-${env.CI_JOB_ID}`;
+    const standaloneWizard = `system-wizard-standalone:ci-${env.CI_PROJECT_ID}-${env.CI_JOB_ID}`;
     const report = path.join(
       root,
       'test-results',
@@ -130,6 +134,9 @@ export class ContainerCheckService {
         await new DockerCleanupBackend(this.process).removeCurrentJobResources(root, env, [
           { scope: 'containers', name: resource },
           { scope: 'images', name: image },
+          ...(browser && hasNestedSource(root)
+            ? [{ scope: 'images' as const, name: standaloneWizard }]
+            : []),
         ]);
       } catch (error) {
         failure = error;
@@ -171,8 +178,37 @@ export class ContainerCheckService {
       throw Error('container-check-context-checksum-mismatch');
     }
 
+    const prepared: unknown = JSON.parse(
+      fs.readFileSync(path.join(context, 'manifest.json'), 'utf8'),
+    );
+
+    if (
+      !prepared ||
+      typeof prepared !== 'object' ||
+      !('revision' in prepared) ||
+      prepared.revision !== env.CI_COMMIT_SHA
+    ) {
+      throw Error('container-check-manifest-revision-mismatch');
+    }
+
+    const recordedLayout = 'sourceLayout' in prepared ? prepared.sourceLayout : undefined;
+    const layout = isMonorepoSourceLayout(recordedLayout) ? recordedLayout : undefined;
+
+    if (
+      (recordedLayout !== undefined && !layout) ||
+      hasNestedSource(root) !== (layout === 'system-monorepo-v2')
+    ) {
+      throw Error('container-check-context-layout-mismatch');
+    }
+
+    const standalone = browser && layout === 'system-monorepo-v2';
+
     // Refuse collisions before building or arming cleanup; existing resources are untouched.
-    if ((await list('container', resource)).trim() || (await list('image', image)).trim()) {
+    if (
+      (await list('container', resource)).trim() ||
+      (await list('image', image)).trim() ||
+      (standalone && (await list('image', standaloneWizard)).trim())
+    ) {
       throw Error('container-check-resource-already-exists');
     }
 
@@ -190,7 +226,7 @@ export class ContainerCheckService {
           browser
             ? 'tests/wizard-browser.Dockerfile'
             : candidate
-              ? 'containers/controller/Dockerfile'
+              ? contextSourcePath(layout, controllerDockerfile)
               : 'tests/Dockerfile',
           '-t',
           image,
@@ -199,6 +235,46 @@ export class ContainerCheckService {
         { cwd: root, env, timeout: null, inputFile: archive, signal },
         path.join(report, 'build.log'),
       );
+
+      if (standalone) {
+        const staged = path.join(config, 'source');
+        fs.mkdirSync(staged);
+        await this.process.run('tar', ['-xf', archive, '-C', staged], {
+          cwd: root,
+          env,
+          timeout: 60_000,
+          signal,
+        });
+        const wizard = path.join(staged, sourceWizardPath(layout));
+        await dockerBuild(
+          this.process,
+          [
+            'build',
+            ...labelArgs,
+            '--provenance=false',
+            '--sbom=false',
+            '-f',
+            path.join(wizard, 'Dockerfile'),
+            '-t',
+            standaloneWizard,
+            wizard,
+          ],
+          { cwd: root, env, timeout: null, signal },
+          path.join(report, 'standalone-build.log'),
+        );
+        const imageId = (
+          await run(['image', 'inspect', '--format', '{{.Id}}', standaloneWizard])
+        ).trim();
+
+        if (!/^sha256:[0-9a-f]{64}$/.test(imageId)) {
+          throw Error('standalone-wizard-image-id-invalid');
+        }
+
+        fs.writeFileSync(
+          path.join(report, 'standalone-image.json'),
+          JSON.stringify({ revision: env.CI_COMMIT_SHA, sourceLayout: layout, imageId }) + '\n',
+        );
+      }
 
       if (candidate) {
         const imageId = (await run(['image', 'inspect', '--format', '{{.Id}}', image])).trim();

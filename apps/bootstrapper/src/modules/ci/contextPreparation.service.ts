@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Injectable } from '@nestjs/common';
 import { CommittedContextService, contextHash } from './committedContext.service';
-import { includedTest, includedCandidate } from './contextSelection';
+import { contextSelection, controllerDockerfile } from './contextSelection';
 import { sourceMetadata } from '../source-preparation/wizardSource.service';
 export interface PreparedContext {
   revision: string;
@@ -31,15 +31,16 @@ export class ContextPreparationService {
     const root = path.resolve(directory),
       revision = this.context.git(root, ['rev-parse', 'HEAD'], environment).toString().trim(),
       snapshot = this.context.snapshot(root);
-    const included = kind === 'test' ? includedTest : includedCandidate,
+    const selection = contextSelection(snapshot.sourceLayout);
+    const included = kind === 'test' ? selection.includedTest : selection.includedCandidate,
       entries = this.context.entries(root, 'HEAD', environment);
-    this.context.verifySourceSelection(entries, included);
+    this.context.verifySourceSelection(entries, included, selection.bootstrapperSource);
     const files = entries.filter((file) => included(file.name));
     this.context.requireRegular(files, 'Context refuses links and nested submodules.');
 
     if (
-      !files.some((file) => file.name === 'package.json') ||
-      !files.some((file) => file.name === 'src/cli/main.ts')
+      !files.some((file) => file.name === selection.physical('package.json')) ||
+      !files.some((file) => file.name === selection.physical('src/cli/main.ts'))
     ) {
       throw Error('Committed shared runtime inputs are incomplete.');
     }
@@ -55,7 +56,7 @@ export class ContextPreparationService {
           : ['start.sh'];
 
       if (
-        !files.some((file) => file.name === 'containers/controller/Dockerfile') ||
+        !files.some((file) => file.name === selection.physical(controllerDockerfile)) ||
         !wizardInputs.every((name) => snapshot.files.some((file) => file.path === name))
       ) {
         throw Error('Incomplete full-System candidate source.');

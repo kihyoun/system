@@ -1,16 +1,14 @@
-import { publicPackagePayload } from '../../common/publicPayload';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Injectable } from '@nestjs/common';
 import { CommittedContextService, contextHash } from './committedContext.service';
-import { includedCandidate } from './contextSelection';
+import { committedSourceLayout, contextSelection } from './contextSelection';
 const runtimeInputs = ['project-ci.cjs', 'LICENSES.txt'];
 const systemInputs = [
   'tests/wizard-browser.Dockerfile',
   '.prettierrc',
   '.prettierignore',
   'LICENSE',
-  ...publicPackagePayload.filter((name) => !name.startsWith('wizard/')),
   ...runtimeInputs.map(
     (name) => 'templates/project-bootstrap/wizard-build/typed-v6/runtime/' + name,
   ),
@@ -22,13 +20,14 @@ export class WizardBrowserContextService {
   prepareWizardBrowser(directory: string, environment: NodeJS.ProcessEnv = process.env) {
     const root = path.resolve(directory),
       revision = this.context.git(root, ['rev-parse', 'HEAD'], environment).toString().trim();
+    const snapshot = this.context.snapshot(root);
+    const selection = contextSelection(snapshot.sourceLayout);
     const entry = this.context
-        .git(root, ['ls-tree', 'HEAD', 'wizard'], environment)
+        .git(root, ['ls-tree', 'HEAD', selection.wizard], environment)
         .toString()
         .trim(),
       pin = /^160000 commit ([a-f0-9]{40})\twizard$/.exec(entry),
-      tree = /^040000 tree ([a-f0-9]{40})\twizard$/.exec(entry);
-    const snapshot = this.context.snapshot(root);
+      tree = /^040000 tree ([a-f0-9]{40})\t(?:wizard|apps\/wizard)$/.exec(entry);
 
     if (
       snapshot.version >= 2
@@ -47,17 +46,25 @@ export class WizardBrowserContextService {
           }
         : { wizardRevision: snapshot.sourceRevision };
     const entries = this.context.entries(root, 'HEAD', environment);
-    this.context.verifySourceSelection(entries, includedCandidate);
+    this.context.verifySourceSelection(
+      entries,
+      selection.includedCandidate,
+      selection.bootstrapperSource,
+    );
     const operationInputs = entries
       .filter(
         (entry) =>
-          (/^src\/.*\.[cm]?ts$/.test(entry.name) ||
-            entry.name.startsWith('config/') ||
-            ['package.json', 'package-lock.json', 'tsconfig.json'].includes(entry.name)) &&
-          includedCandidate(entry.name),
+          selection.browserOperationInput(entry.name) && selection.includedCandidate(entry.name),
       )
       .map((entry) => entry.name);
-    const inputs = [...new Set([...systemInputs, ...operationInputs])];
+    const inputs = [
+      ...new Set([
+        ...systemInputs,
+        ...(snapshot.sourceLayout === 'system-monorepo-v2' ? ['README.md'] : []),
+        ...selection.committedPayload.filter((name) => !name.startsWith(selection.wizard + '/')),
+        ...operationInputs,
+      ]),
+    ];
     const committed = inputs.map((name) => {
       const entry = entries.find((entry) => entry.name === name);
 
@@ -75,7 +82,7 @@ export class WizardBrowserContextService {
         content: this.context.git(root, ['show', 'HEAD:' + name], environment),
       };
     });
-    const wizardRoot = snapshot.version >= 2 ? root : path.join(root, 'wizard'),
+    const wizardRoot = snapshot.version >= 2 ? root : path.join(root, selection.wizard),
       wizardRef = snapshot.version >= 2 ? tree![1] : pin![1];
     const wizardEntries = this.context.entries(root, wizardRef, environment, wizardRoot);
     for (const filename of snapshot.version === 3 ? [] : runtimeInputs) {
@@ -83,20 +90,28 @@ export class WizardBrowserContextService {
         entry = wizardEntries.find((entry) => entry.name === name);
 
       if (!entry) {
-        throw Error('Browser build input must be a committed regular file: wizard/' + name);
+        throw Error(
+          'Browser build input must be a committed regular file: ' + selection.wizard + '/' + name,
+        );
       }
 
       this.context.requireRegular(
         [entry],
-        'Browser build input must be a committed regular file: wizard/' + name,
+        'Browser build input must be a committed regular file: ' + selection.wizard + '/' + name,
       );
       committed.push({
-        name: 'wizard/' + name,
+        name: selection.wizard + '/' + name,
         mode: entry.mode,
         content: this.context.git(root, ['show', wizardRef + ':' + name], environment, wizardRoot),
       });
     }
-    for (const required of ['package.json', 'package-lock.json', 'playwright.config.ts']) {
+    const requiredInputs = ['package.json', 'package-lock.json', 'playwright.config.ts'];
+
+    if (snapshot.sourceLayout === 'system-monorepo-v2') {
+      requiredInputs.push('Dockerfile', 'nginx/nginx.conf');
+    }
+
+    for (const required of requiredInputs) {
       if (!snapshot.files.some((file) => file.path === required)) {
         throw Error('Incomplete Wizard browser inputs: ' + required);
       }
@@ -114,7 +129,11 @@ export class WizardBrowserContextService {
       }
       const files = [
           ...committed.map((file) => file.name),
-          ...this.context.stageWizard(temporary, snapshot.files),
+          ...this.context.stageWizard(
+            temporary,
+            snapshot.files,
+            committedSourceLayout(snapshot.sourceLayout),
+          ),
         ].sort(),
         archive = path.join(temporary, 'context.tar');
       this.context.pack(temporary, archive, files, environment);

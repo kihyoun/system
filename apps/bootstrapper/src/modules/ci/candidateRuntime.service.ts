@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { checkoutResource } from '../../common/runtime/checkoutLayout';
+import { sourceBootstrapperRoot } from '../../common/runtime/installationPaths';
 import { Injectable } from '@nestjs/common';
 import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
 
@@ -11,7 +13,7 @@ export class CandidateRuntimeService {
     const run = (binary: string, args: string[], cwd = root, inherit = true) =>
       this.process.run(binary, args, { cwd, env: environment, signal, timeout: null, inherit });
     for (const script of ['format:check', 'lint', 'check']) {
-      await run('npm', ['run', script]);
+      await run('npm', ['run', script], sourceBootstrapperRoot(root));
     }
     await this.checkToolchain(root, environment, signal);
     await run('docker', ['--version']);
@@ -24,7 +26,15 @@ export class CandidateRuntimeService {
     ]);
     await this.process.run(
       'docker',
-      ['compose', '-p', 'system', '-f', 'config/system/docker-compose.yml', 'config', '--quiet'],
+      [
+        'compose',
+        '-p',
+        'system',
+        '-f',
+        checkoutResource(root, 'config/system/docker-compose.yml'),
+        'config',
+        '--quiet',
+      ],
       {
         cwd: root,
         env: { ...environment, SEED_DIR: '/candidate/seed', PERSISTENT_DIR: '/candidate/platform' },

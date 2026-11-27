@@ -4,9 +4,9 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const crypto=require('node:crypto');
-const {CodeqlParentService}=require('../../dist/modules/ci/codeqlParent.service');
+const {CodeqlParentService}=require('../../apps/bootstrapper/dist/modules/ci/codeqlParent.service');
 const {containerId,imageId,containerRow,imageRow}=require('./docker-cleanup-contract-fixture');
-const {ProcessFailure}=require('../../dist/common/runtime/process');
+const {ProcessFailure}=require('../../apps/bootstrapper/dist/common/runtime/process');
 function fixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'codeql-parent-test-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

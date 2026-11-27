@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const YAML = require('../../node_modules/yaml');
+const YAML = require('../../apps/bootstrapper/node_modules/yaml');
 const root = path.resolve(__dirname, '../..');
 const text = fs.readFileSync(path.join(root, '.gitlab-ci.yml'));
 assert.equal(text[807], 36, 'Cube opening');
@@ -89,39 +89,39 @@ for (const [name, paths] of [
 ]) cases.push([name, paths, light]);
 for (const [name, paths] of [
   ['mixed changes', ['README.md', 'system/start.js']], ['unknown location', ['future-component/new-format.xyz']],
-  ['CI configuration', ['.gitlab-ci.yml']], ['CI helper', ['src/modules/ci/documentationPolicy.ts']], ['test guide', ['tests/README.md']],
-  ['infrastructure', ['containers/bootstrapper/Dockerfile', 'config/system/docker-compose.yml']], ['submodule configuration', ['.gitmodules']], ['Wizard tree', ['wizard']],
+  ['CI configuration', ['.gitlab-ci.yml']], ['CI helper', ['apps/bootstrapper/src/modules/ci/documentationPolicy.ts']], ['test guide', ['tests/README.md']],
+  ['infrastructure', ['apps/bootstrapper/Dockerfile.runtime', 'infrastructure/system/docker-compose.yml']], ['submodule configuration', ['.gitmodules']], ['Wizard tree', ['apps/wizard']],
   ['code within docs', ['docs/execute.sh']], ['newline root path', ['README.md\nsystem/start.js']], ['newline docs path', ['docs/guide\nexecute.md']],
   ['trailing newline', ['README.md\n']], ['case mismatch', ['readme.md']], ['suffixed guide', ['README.md.js']],
-  ['Wizard code', ['wizard/src/index.tsx']], ['operations code', ['src/cli/main.ts']],
+  ['Wizard code', ['wizard/src/index.tsx']], ['operations code', ['apps/bootstrapper/src/cli/main.ts']],
   ['rename code to docs', ['runtime.js', 'docs/moved.md']], ['rename docs to code', ['docs/moved.md', 'runtime.js']], ['runtime deletion', ['runtime.js']],
 ]) cases.push([name, paths, runtime]);
 cases.push(
   ['comparison limit', Array(50001).fill('README.md'), runtime],
   ['protected docs push', ['AGENTS.md'], [...light, 'deploy:github'], push],
-  ['protected runtime push', ['src/modules/lifecycle/lifecycle.service.ts'], [...runtime, ...beta, 'deploy:github'], push],
-  ['disabled mirror', ['src/modules/lifecycle/lifecycle.service.ts'], [...runtime, ...beta], {...push, GITHUB_BACKUP_ENABLED: 'false'}],
-  ['public image push', ['src/modules/lifecycle/lifecycle.service.ts'], [...runtime, ...beta, 'deploy:github', 'deploy:dockerhub'], hub],
+  ['protected runtime push', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], [...runtime, ...beta, 'deploy:github'], push],
+  ['disabled mirror', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], [...runtime, ...beta], {...push, GITHUB_BACKUP_ENABLED: 'false'}],
+  ['public image push', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], [...runtime, ...beta, 'deploy:github', 'deploy:dockerhub'], hub],
   ['docs cannot publish images', ['README.md'], [...light, 'deploy:github'], hub],
-  ['MR cannot publish', ['src/modules/lifecycle/lifecycle.service.ts'], runtime, {...baseline, DOCKERHUB_PUBLISH_ENABLED: 'true', CI_COMMIT_REF_PROTECTED: 'true'}],
+  ['MR cannot publish', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], runtime, {...baseline, DOCKERHUB_PUBLISH_ENABLED: 'true', CI_COMMIT_REF_PROTECTED: 'true'}],
   ['retired Review selector', ['wizard/src/index.tsx'], runtime, review],
   ['fork MR cannot deploy Beta', ['wizard/src/index.tsx'], runtime, {...review, CI_MERGE_REQUEST_SOURCE_PROJECT_ID: '43'}],
   ['Review selector cannot alter Beta', ['wizard/src/index.tsx'], [...runtime, ...beta, 'deploy:github'], {...push, SYSTEM_REVIEW_ENABLED: 'true'}],
-  ['unprotected push', ['src/modules/lifecycle/lifecycle.service.ts'], runtime, {...push, CI_COMMIT_REF_PROTECTED: 'false'}],
+  ['unprotected push', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], runtime, {...push, CI_COMMIT_REF_PROTECTED: 'false'}],
   ['unavailable comparison', ['README.md'], [...runtime, ...beta, 'deploy:github'], push, false],
-  ['feature push', ['src/modules/lifecycle/lifecycle.service.ts'], [], {...push, CI_COMMIT_BRANCH: 'feature'}],
-  ['nonversion tag', ['src/modules/lifecycle/lifecycle.service.ts'], [], {...push, CI_COMMIT_BRANCH: null, CI_COMMIT_TAG: 'v1'}],
+  ['feature push', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], [], {...push, CI_COMMIT_BRANCH: 'feature'}],
+  ['nonversion tag', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], [], {...push, CI_COMMIT_BRANCH: null, CI_COMMIT_TAG: 'v1'}],
   ['protected release tag', ['README.md'], [...runtime, 'deploy:dockerhub'], {...hub, CI_COMMIT_BRANCH: null, CI_COMMIT_TAG: 'v1.2.3'}],
   ['tag without publishing selector', ['README.md'], runtime, {...push, CI_COMMIT_BRANCH: null, CI_COMMIT_TAG: 'v1.2.3'}],
-  ['unprotected release tag', ['src/modules/lifecycle/lifecycle.service.ts'], [], {...hub, CI_COMMIT_BRANCH: null, CI_COMMIT_TAG: 'v1.2.3', CI_COMMIT_REF_PROTECTED: 'false'}],
+  ['unprotected release tag', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], [], {...hub, CI_COMMIT_BRANCH: null, CI_COMMIT_TAG: 'v1.2.3', CI_COMMIT_REF_PROTECTED: 'false'}],
   ['protected cleanup schedule', ['README.md'], ['cleanup:retention'], {...push, CI_PIPELINE_SOURCE:'schedule', SYSTEM_CLEANUP_MAINTENANCE:'true'}, false],
   ['unprotected cleanup schedule', ['README.md'], [], {...push, CI_PIPELINE_SOURCE:'schedule', SYSTEM_CLEANUP_MAINTENANCE:'true',CI_COMMIT_REF_PROTECTED:'false'}, false],
-  ['Renovate discovery alone', ['src/modules/lifecycle/lifecycle.service.ts'], ['renovate:discover'], renovate, false],
-  ['unprotected schedule', ['src/modules/lifecycle/lifecycle.service.ts'], [], {...renovate, CI_COMMIT_REF_PROTECTED: 'false'}, false],
-  ['MR cannot start bot', ['src/modules/lifecycle/lifecycle.service.ts'], runtime, {...baseline, RENOVATE_ENABLED: 'true'}],
-  ['accepted public metadata', ['src/modules/lifecycle/lifecycle.service.ts'], [...runtime, ...beta, 'deploy:github', 'deploy:dockerhub', 'deploy:github-release', 'cleanup:retention'], publication],
-  ['npm accepted release', ['src/cli/main.ts'], [...runtime, ...beta, 'deploy:github', 'deploy:dockerhub', 'deploy:github-release', 'deploy:npm', 'cleanup:retention'], {...publication, NPM_PUBLISH_ENABLED: 'true'}],
-  ['MR cannot publish npm', ['src/cli/main.ts'], runtime, {...baseline, NPM_PUBLISH_ENABLED: 'true', GITHUB_RELEASE_PUBLISH_ENABLED: 'true'}],
+  ['Renovate discovery alone', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], ['renovate:discover'], renovate, false],
+  ['unprotected schedule', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], [], {...renovate, CI_COMMIT_REF_PROTECTED: 'false'}, false],
+  ['MR cannot start bot', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], runtime, {...baseline, RENOVATE_ENABLED: 'true'}],
+  ['accepted public metadata', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], [...runtime, ...beta, 'deploy:github', 'deploy:dockerhub', 'deploy:github-release', 'cleanup:retention'], publication],
+  ['npm accepted release', ['apps/bootstrapper/src/cli/main.ts'], [...runtime, ...beta, 'deploy:github', 'deploy:dockerhub', 'deploy:github-release', 'deploy:npm', 'cleanup:retention'], {...publication, NPM_PUBLISH_ENABLED: 'true'}],
+  ['MR cannot publish npm', ['apps/bootstrapper/src/cli/main.ts'], runtime, {...baseline, NPM_PUBLISH_ENABLED: 'true', GITHUB_RELEASE_PUBLISH_ENABLED: 'true'}],
 );
 for (const source of ['web', 'api', 'trigger', 'pipeline', 'schedule']) cases.push([source + ' retains runtime gates', ['README.md'], runtime, {...push, CI_PIPELINE_SOURCE: source}, false]);
 for (const [name, paths, expected, environment, available] of cases) assert.deepEqual(select(paths, environment, available), [...expected].sort(), name);
@@ -134,11 +134,11 @@ for (const name of full) {
 }
 const equal = (name, fields) => { for (const [field, expected] of Object.entries(fields)) assert.deepEqual(jobs[name][field], expected, name + '.' + field); };
 const cliBootstrap = [
-  "echo '796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe  config/ca/cacert-2026-10-20.crt' | sha256sum -c -",
-  'npm ci --ignore-scripts --no-audit --no-fund',
-  'npm run build',
+  "echo '796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe  infrastructure/ca/cacert-2026-10-20.crt' | sha256sum -c -",
+  'npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund',
+  'npm --prefix apps/bootstrapper run build',
   'mkdir -p .ci-cli-package',
-  'npm pack --offline --ignore-scripts --pack-destination .ci-cli-package',
+  'npm pack ./apps/bootstrapper --offline --ignore-scripts --pack-destination .ci-cli-package',
   'npm install --offline --ignore-scripts --no-audit --no-fund --no-package-lock --prefix .ci-cli ./.ci-cli-package/systembootstrapper-cli-$(cat VERSION).tgz',
   'export PATH="$CI_PROJECT_DIR/.ci-cli/node_modules/.bin:$PATH"',
   'export SYSTEM_CLI_ARTIFACT="$CI_PROJECT_DIR/assets/cli-companion/systembootstrapper-cli-$(cat VERSION).tgz"',
@@ -164,7 +164,7 @@ equal('deploy:wizard-beta', {dependencies: ['test:platform-candidate']});
 equal('stop:wizard-beta', {dependencies: []});
 assert.equal(jobs['deploy:wizard-beta'].environment.on_stop, 'stop:wizard-beta');
 assert.equal(jobs['stop:wizard-beta'].environment.action, 'stop');
-const projectCI = fs.readFileSync(path.join(root, 'src/modules/project-lifecycle/environmentRecipe.service.ts'), 'utf8');
+const projectCI = fs.readFileSync(path.join(root, 'apps/bootstrapper/src/modules/project-lifecycle/environmentRecipe.service.ts'), 'utf8');
 assert(projectCI.includes("['review', 'beta']") && projectCI.includes('review/$CI_PROJECT_ID/mr-$CI_MERGE_REQUEST_IID'), 'Generic project Review and Beta remain available');
 equal('deploy:npm', {dependencies: ['test:npm-package', 'test:platform-candidate', 'deploy:dockerhub', 'deploy:github', 'deploy:github-release'], needs: undefined, allow_failure: false, interruptible: false, resource_group: 'npm-release'});
 for (const name of ['deploy:npm', 'deploy:dockerhub']) {

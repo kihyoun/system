@@ -1,5 +1,11 @@
 import { publicPackagePayload } from '../../common/publicPayload';
-const publicInputs = new Set<string>(publicPackagePayload);
+import { sourceResourcePath } from '../../common/runtime/checkoutLayout';
+import {
+  isMonorepoSourceLayout,
+  sourceWizardPath,
+  type MonorepoSourceLayout,
+} from '../../common/runtime/sourceLayout';
+
 export const snapshotPath = 'assets/wizard-source/snapshot.json';
 const credentialsSource = 'src/modules/mirror/credentials.service.ts';
 const initialTools = ['tools/quickstart/quickstart.sh', 'tools/gitlab/bootstrap-token.rb'];
@@ -16,108 +22,155 @@ const packageFiles = [
 ];
 const privateName =
   /(^|\/)(private\.env|\.docker\.env|\.env(?:\.[^/]+)?|credentials(?:\.[^/]+)?|bootstrapper\.json|bootstrapper\.zip|bootstrapper_initial_root_password)$/;
+const excludedTest = /(^|\/)(node_modules|dist|test-results|\.test-context|\.projects\.env)(\/|$)/;
+const excludedCandidate =
+  /(^|\/)(node_modules|dist|test-results|\.test-context|\.candidate-context|\.projects\.env|\.hosts|seed|ssl)(\/|$)/;
+const excludedCodeql =
+  /(^|\/)(node_modules|dist|test-results|\.test-context|\.candidate-context|\.codeql-context|\.projects\.env)(\/|$)/;
+export const runtimeDockerfile = 'containers/bootstrapper/Dockerfile';
+export const controllerDockerfile = 'containers/controller/Dockerfile';
+
+export function contextSourcePath(layout: MonorepoSourceLayout | undefined, name: string): string {
+  return layout === 'system-monorepo-v2' ? sourceResourcePath(name) : name;
+}
+
 function sourcePath(name: string): boolean {
   return (
     /^[A-Za-z0-9._/-]+$/.test(name) &&
     !name.split('/').some((part) => part === '..' || part === '.git')
   );
 }
-function publicFile(name: string, excluded: RegExp, publicTestCa = false): boolean {
+
+function publicFile(
+  name: string,
+  layout: MonorepoSourceLayout | undefined,
+  excluded: RegExp,
+  publicTestCa = false,
+): boolean {
   return (
     sourcePath(name) &&
     name !== snapshotPath &&
     !excluded.test(name) &&
-    (name === credentialsSource || !privateName.test(name)) &&
+    (name === contextSourcePath(layout, credentialsSource) || !privateName.test(name)) &&
     ((publicTestCa && name === 'tests/e2e/acme-fixture/pebble.minica.pem') ||
       !/\.(key|pem|p12|pfx)$/.test(name))
   );
 }
-export function includedTest(name: string): boolean {
-  if (!name.startsWith('wizard/') && publicInputs.has(name)) {
-    return true;
+
+export function committedSourceLayout(value: unknown): MonorepoSourceLayout | undefined {
+  if (value === undefined || isMonorepoSourceLayout(value)) {
+    return value;
   }
 
-  if (initialTools.includes(name)) {
-    return true;
-  }
-
-  if (
-    !publicFile(
-      name,
-      /(^|\/)(node_modules|dist|test-results|\.test-context|\.projects\.env)(\/|$)/,
-      true,
-    )
-  ) {
-    return false;
-  }
-
-  if (
-    /^docs\/[A-Za-z0-9_.\/-]+\.(?:md|png|jpg|jpeg|svg)$/.test(name) ||
-    [
-      'docs/wizard-docs-catalog.json',
-      'Prepare-Host.md',
-      'overview.png',
-      'gitlab-runner/README.md',
-      'bootstrapper/README.md',
-      'config/ca/cacert-2026-10-20.crt',
-      'config/ca/provenance.json',
-    ].includes(name)
-  ) {
-    return true;
-  }
-
-  return (
-    name.startsWith('src/') ||
-    ['config/', 'templates/', 'containers/', 'assets/', 'tests/'].some((prefix) =>
-      name.startsWith(prefix),
-    ) ||
-    packageFiles.includes(name) ||
-    ['renovate.json', '.gitlab-ci.yml', 'VERSION'].includes(name)
-  );
+  throw Error('Unsupported committed context source layout.');
 }
-export function includedCandidate(name: string): boolean {
-  if (!name.startsWith('wizard/') && publicInputs.has(name)) {
-    return true;
-  }
 
-  if (initialTools.includes(name)) {
-    return true;
-  }
-
-  if (
-    !publicFile(
-      name,
-      /(^|\/)(node_modules|dist|test-results|\.test-context|\.candidate-context|\.projects\.env|\.hosts|seed|ssl)(\/|$)/,
-    )
-  ) {
-    return false;
-  }
-
-  if (
-    !/^src\/modules\/configuration\/[^/]+\.ts$/.test(name) &&
-    /(^|\/)configuration(\/|$)/.test(name)
-  ) {
-    return false;
-  }
-
-  if (['tests/e2e/acme-host-runtime.js', 'tests/e2e/cleanup-native-fixture.js'].includes(name)) {
-    return true;
-  }
-
-  return (
-    ['src', 'config', 'templates', 'containers', 'assets'].includes(name.split('/')[0]) ||
-    packageFiles.includes(name) ||
-    name === '.dockerignore'
+export function contextSelection(layoutValue: unknown) {
+  const layout = committedSourceLayout(layoutValue);
+  const physical = (name: string) => contextSourcePath(layout, name);
+  const wizard = sourceWizardPath(layout);
+  const legacy = layout !== 'system-monorepo-v2';
+  const bootstrapperSource = physical('src/');
+  const committedPayload = publicPackagePayload.map(physical);
+  const nonWizardPayload = new Set(
+    committedPayload.filter((name) => !name.startsWith(wizard + '/')),
   );
-}
-export function includedCodeql(name: string): boolean {
-  if (!name.startsWith('wizard/') && publicInputs.has(name)) {
-    return true;
+  const tooling = new Set(initialTools.map(physical));
+  const controls = new Set(packageFiles.map(physical));
+
+  if (!legacy) {
+    controls.add('apps/bootstrapper/.prettierignore');
   }
 
-  return publicFile(
-    name,
-    /(^|\/)(node_modules|dist|test-results|\.test-context|\.candidate-context|\.codeql-context|\.projects\.env)(\/|$)/,
-    true,
-  );
+  const isConfiguration = (name: string) =>
+    legacy ? name.startsWith('config/') : name.startsWith('infrastructure/');
+  const isDockerfile = (name: string) =>
+    legacy
+      ? name.startsWith('containers/')
+      : [physical(runtimeDockerfile), physical(controllerDockerfile)].includes(name);
+  const operationInputs = (name: string) =>
+    name.startsWith(bootstrapperSource) || isConfiguration(name) || isDockerfile(name);
+  const includedTest = (name: string) => {
+    if (nonWizardPayload.has(name) || tooling.has(name)) {
+      return true;
+    }
+
+    if (!publicFile(name, layout, excludedTest, true)) {
+      return false;
+    }
+
+    return (
+      operationInputs(name) ||
+      ['templates/', 'assets/', 'tests/'].some((prefix) => name.startsWith(prefix)) ||
+      /^docs\/[A-Za-z0-9_.\/-]+\.(?:md|png|jpg|jpeg|svg)$/.test(name) ||
+      [
+        'docs/wizard-docs-catalog.json',
+        'Prepare-Host.md',
+        'overview.png',
+        'gitlab-runner/README.md',
+        'bootstrapper/README.md',
+        'renovate.json',
+        '.gitlab-ci.yml',
+      ].includes(name) ||
+      (!legacy && name === '.dockerignore') ||
+      controls.has(name)
+    );
+  };
+  const includedCandidate = (name: string) => {
+    if (nonWizardPayload.has(name) || tooling.has(name)) {
+      return true;
+    }
+
+    if (!publicFile(name, layout, excludedCandidate)) {
+      return false;
+    }
+
+    if (
+      !(
+        name.startsWith(bootstrapperSource + 'modules/configuration/') &&
+        /^[^/]+\.ts$/.test(name.slice((bootstrapperSource + 'modules/configuration/').length))
+      ) &&
+      /(^|\/)configuration(\/|$)/.test(name)
+    ) {
+      return false;
+    }
+
+    return (
+      operationInputs(name) ||
+      name.startsWith('templates/') ||
+      name.startsWith('assets/') ||
+      controls.has(name) ||
+      [
+        '.dockerignore',
+        'tests/e2e/acme-host-runtime.js',
+        'tests/e2e/cleanup-native-fixture.js',
+      ].includes(name)
+    );
+  };
+
+  return {
+    physical,
+    wizard,
+    bootstrapperSource,
+    committedPayload,
+    includedTest,
+    includedCandidate,
+    includedCodeql: (name: string) =>
+      nonWizardPayload.has(name) || publicFile(name, layout, excludedCodeql, true),
+    includedRuntime: (name: string) =>
+      committedPayload.includes(name) ||
+      [physical('wizard/LICENSE'), physical('wizard/README.md')].includes(name) ||
+      tooling.has(name) ||
+      (publicFile(name, layout, excludedCandidate) &&
+        (operationInputs(name) ||
+          controls.has(name) ||
+          name.startsWith('templates/') ||
+          name === '.dockerignore')),
+    browserOperationInput: (name: string) =>
+      (name.startsWith(bootstrapperSource) && /\.[cm]?ts$/.test(name)) ||
+      isConfiguration(name) ||
+      ['package.json', 'package-lock.json', 'tsconfig.json'].some(
+        (file) => physical(file) === name,
+      ),
+  };
 }

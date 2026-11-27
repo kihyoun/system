@@ -54,7 +54,7 @@ services:
       - gitlabData:/srv/gitlab/data
     build:
       context: ../..
-      dockerfile: containers/controller/Dockerfile
+      dockerfile: apps/bootstrapper/Dockerfile.controller
       # Uncomment following line to create a local System base Image
       # args:
       #   - IMAGE=bootstrapper_system
@@ -81,7 +81,7 @@ services:
     volumes:
       - wizardPublic:/usr/share/nginx/wizard-public:ro
     # build:
-    #   context: ../wizard
+    #   context: ../../apps/wizard
 
   gitlab:
     logging: *bounded-logging

@@ -1,9 +1,8 @@
-import { publicPackagePayload } from '../../common/publicPayload';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Injectable } from '@nestjs/common';
 import { CommittedContextService, contextHash } from './committedContext.service';
-import { includedCodeql } from './contextSelection';
+import { contextSelection } from './contextSelection';
 import { verifiedGeneratedArtifacts } from './generatedArtifactPolicy';
 @Injectable()
 export class CodeqlContextService {
@@ -13,17 +12,24 @@ export class CodeqlContextService {
     const root = path.resolve(directory),
       revision = this.context.git(root, ['rev-parse', 'HEAD'], environment).toString().trim(),
       snapshot = this.context.snapshot(root);
+    const selection = contextSelection(snapshot.sourceLayout);
+    const { includedCodeql, wizard: wizardPath, physical } = selection;
     const sourceEntries = this.context.entries(root, 'HEAD', environment);
-    this.context.verifySourceSelection(sourceEntries, includedCodeql);
+    this.context.verifySourceSelection(sourceEntries, includedCodeql, selection.bootstrapperSource);
     const entries = sourceEntries.filter(
       (entry) =>
-        entry.name !== 'wizard' && !entry.name.startsWith('wizard/') && includedCodeql(entry.name),
+        entry.name !== wizardPath &&
+        !entry.name.startsWith(wizardPath + '/') &&
+        includedCodeql(entry.name),
     );
     this.context.requireRegular(
       entries,
       'Static scan context refuses source links and nested submodules.',
     );
-    for (const required of ['tests/codeql/Dockerfile', 'src/modules/ci/codeql.service.ts']) {
+    for (const required of [
+      'tests/codeql/Dockerfile',
+      physical('src/modules/ci/codeql.service.ts'),
+    ]) {
       if (!entries.some((entry) => entry.name === required)) {
         throw Error('Committed CodeQL tooling is incomplete.');
       }
@@ -36,8 +42,8 @@ export class CodeqlContextService {
       fs.mkdirSync(source);
       this.context.archive(root, entries, archive, source, environment);
       // Historical managed recipes remain scan inputs at the exact public Wizard pin.
-      const shared = snapshot.sourceLayout === 'system-monorepo-v1',
-        wizard = shared ? root : path.join(root, 'wizard'),
+      const shared = snapshot.sourceLayout !== undefined,
+        wizard = shared ? root : path.join(root, wizardPath),
         wizardTree = shared ? snapshot.wizardSourceTree! : snapshot.sourceRevision;
       const wizardFiles = this.context
         .entries(root, wizardTree, environment, wizard)
@@ -46,24 +52,26 @@ export class CodeqlContextService {
         wizardFiles,
         'Static scan refuses Wizard links and nested submodules.',
       );
-      fs.mkdirSync(path.join(source, 'wizard'));
+      fs.mkdirSync(path.join(source, wizardPath), { recursive: true });
       this.context.archive(
         root,
         wizardFiles,
         path.join(temporary, 'wizard.tar'),
-        path.join(source, 'wizard'),
+        path.join(source, wizardPath),
         environment,
         wizardTree,
         wizard,
       );
       const committed = [
         ...entries,
-        ...wizardFiles.map((entry) => ({ ...entry, name: 'wizard/' + entry.name })),
+        ...wizardFiles.map((entry) => ({ ...entry, name: wizardPath + '/' + entry.name })),
       ];
       // The committed provider identifies the native package's exact payload contract.
       // Earlier source pins retain their own tooling without inventing new dependencies.
-      const toolingFiles = committed.some((entry) => entry.name === 'src/common/publicPayload.ts')
-        ? [...publicPackagePayload]
+      const toolingFiles = committed.some(
+        (entry) => entry.name === physical('src/common/publicPayload.ts'),
+      )
+        ? selection.committedPayload
         : [];
       // Preserve compiler dependencies outside the scanned tree before removing its exact artifacts.
       for (const name of toolingFiles) {
@@ -84,7 +92,7 @@ export class CodeqlContextService {
           entry.mode,
         );
       }
-      const excludedGenerated = verifiedGeneratedArtifacts(source, committed),
+      const excludedGenerated = verifiedGeneratedArtifacts(source, committed, wizardPath),
         excluded = new Set(excludedGenerated.map((entry) => entry.path));
       for (const name of excluded) {
         fs.unlinkSync(path.join(source, name));
