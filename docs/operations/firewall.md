@@ -188,6 +188,10 @@ node tests/firewall/namespace.js
 
 The namespace fixture refuses to program the firewall without separate user,
 network and mount namespaces. It uses only its private links and addresses.
+In the candidate receipt, `firewall-native-namespace-isolation-required` identifies
+a refused launcher or inherited namespace guard. The
+`firewall-native-namespace-creation-refused` reason identifies a confirmed
+`unshare` permission refusal while creating or mapping those namespaces.
 
 ### Reboot and successor verification
 

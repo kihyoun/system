@@ -40,19 +40,27 @@ function main() {
     const guard = ['--private', String(process.pid)];
     const descriptors=types.map((type)=>fs.openSync('/proc/self/ns/'+type,fs.constants.O_RDONLY));
     const child = spawn('unshare', ['--user','--map-root-user','--net','--mount','--fork',
-      process.execPath, __filename, ...guard], {stdio:['inherit','inherit','inherit',...descriptors]});
+      process.execPath, __filename, ...guard], {
+      stdio:['inherit','inherit','inherit',...descriptors], env:{...process.env,LC_ALL:'C'},
+    });
     descriptors.forEach((fd)=>fs.closeSync(fd));
     child.on('exit', (status) => { process.exitCode = status ?? 1; });
     child.on('error', (error) => {console.error(error.message);process.exitCode=1;});
     return;
   }
-  const parent=Number(process.argv[3]);
-  assert(launcherAncestor(parent),'firewall fixture requires its live launcher ancestor');
-  for (const [index,type] of types.entries()) {
-    const handle=fs.readlinkSync('/proc/self/fd/'+(index+3));
-    assert.match(handle,new RegExp('^'+type+':'));
-    assert.notEqual(namespace(type),handle,'nested firewall test requires private '+type);
-    if(type==='net')outsideNet=handle;
+  try {
+    const parent=Number(process.argv[3]);
+    assert(launcherAncestor(parent),'firewall fixture requires its live launcher ancestor');
+    for (const [index,type] of types.entries()) {
+      const handle=fs.readlinkSync('/proc/self/fd/'+(index+3));
+      assert.match(handle,new RegExp('^'+type+':'));
+      assert.notEqual(namespace(type),handle,'nested firewall test requires private '+type);
+      if(type==='net')outsideNet=handle;
+    }
+  } catch {
+    console.error('Firewall namespace fixture requires launcher and inherited namespace isolation.');
+    process.exitCode=1;
+    return;
   }
   verify().catch((error)=>{console.error(error);process.exitCode=1;});
 }

@@ -289,9 +289,12 @@ function nativeCandidate(t, stopAt, failure, deadline) {
     'org.system-bootstrapper.test-project': '1',
     'org.system-bootstrapper.test-job': '3',
   };
-  const step = (operation, response) => {
+  const step = (operation, response, options) => {
     calls.push(operation);
-    if (operation === stopAt) throw failure;
+    if (operation === stopAt) {
+      if (typeof failure === 'function') return failure(options);
+      throw failure;
+    }
     return response;
   };
   const docker = (args, options) => {
@@ -340,7 +343,7 @@ function nativeCandidate(t, stopAt, failure, deadline) {
             format: 'system-firewall-native-v1', dualStack: true, preDnat: true,
             repliesAndDhcp: true, selfExemption: true, originalBanExpiry: true,
             whitelistIsolation: true, localOriginBlocked: true, migrationRollback: true,
-          }));
+          }), options);
         }
         assert(args.at(-1).includes('module-smoke') && !args.slice(4).includes('-i'));
         assert.equal(options.input, undefined);
@@ -421,5 +424,63 @@ test('native firewall retains explicit ownership and verifier archive refusals',
   for (const verify of [run, runHost]) {
     await assert.rejects(verify({ ...candidate, id: 'foreign' }), { message: 'firewall-native-private-owner-required' });
     await assert.rejects(verify(candidate), { message: 'firewall-native-verification-image-required' });
+  }
+});
+
+const isolationRefusal = 'Firewall namespace fixture requires launcher and inherited namespace isolation.';
+const unshareRefusal = 'unshare: unshare failed: Operation not permitted';
+const uidMapRefusal = 'unshare: write failed /proc/self/uid_map: Operation not permitted';
+
+test('namespace fixture emits a fixed guard line for invalid ancestry and inherited isolation', () => {
+  const { spawnSync } = require('node:child_process');
+  const script = path.join(__dirname, '../firewall/namespace.js');
+  const descriptors = ['net', 'mnt', 'user'].map(type => fs.openSync('/proc/self/ns/' + type, 'r'));
+  try {
+    for (const parent of ['0', String(process.pid)]) {
+      const result = spawnSync(process.execPath, [script, '--private', parent], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe', ...descriptors], timeout: 5000,
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, '');
+      assert.equal(result.stderr, isolationRefusal + '\n');
+    }
+  } finally {
+    descriptors.forEach(descriptor => fs.closeSync(descriptor));
+  }
+});
+
+test('native namespace receipts classify only exact refusal lines from confirmed failures', async t => {
+  const options = [
+    [isolationRefusal, 'exit 1', 'firewall-native-namespace-isolation-required', { exitCode: 1 }],
+    [unshareRefusal, 'exit 1', 'firewall-native-namespace-creation-refused', { exitCode: 1 }],
+    [uidMapRefusal, 'exit 1', 'firewall-native-namespace-creation-refused', { exitCode: 1 }],
+    [unshareRefusal + ' (private detail)', 'exit 7', 'firewall-native-namespace-proof-failed', { exitCode: 7 }],
+    [unshareRefusal, 'exec sleep 2', 'firewall-native-namespace-proof-failed', { systemCode: 'ETIMEDOUT' }],
+    [uidMapRefusal, 'kill -TERM $$', 'firewall-native-namespace-proof-failed', {}],
+  ];
+  const previousPath = process.env.PATH;
+  try {
+    for (const [line, outcome, reason, exit] of options) {
+      const boundary = nativeOptions => execute(['exec'], { ...nativeOptions, timeout: 250 });
+      const { candidate, directory, calls } = nativeCandidate(t, 'namespace-proof', boundary);
+      const execute = new Candidate(candidate.spec).exec;
+      const secret = 'private-unshare-output';
+      fs.writeFileSync(path.join(directory, 'docker'),
+        '#!/bin/sh\nprintf "%s\\n" "' + line + '" "' + secret + '" >&2\n' + outcome + '\n', { mode: 0o755 });
+      process.env.PATH = directory + path.delimiter + previousPath;
+      await assert.rejects(scenario(candidate));
+      assert.deepEqual(calls, ingressOperations);
+      const json = fs.readFileSync(path.join(directory, 'results.json'), 'utf8');
+      assert(!json.includes(line) && !json.includes(secret));
+      const receipt = JSON.parse(json);
+      const stage = {
+        name: 'firewall-native-private-ingress', milliseconds: 0, status: 'failed', reason, ...exit,
+      };
+      assert.deepEqual(receipt.results.at(-1), stage);
+      assert.deepEqual(recover(receipt).results.at(-1), stage);
+    }
+  } finally {
+    process.env.PATH = previousPath;
   }
 });

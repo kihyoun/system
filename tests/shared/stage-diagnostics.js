@@ -53,6 +53,8 @@ const REASONS = new Set([
   'firewall-native-verifier-image-check-failed',
   'firewall-native-module-smoke-failed',
   'firewall-native-namespace-proof-failed',
+  'firewall-native-namespace-isolation-required',
+  'firewall-native-namespace-creation-refused',
   'firewall-native-host-reboot-failed',
   'firewall-native-private-owner-required',
   'firewall-native-verification-image-required',

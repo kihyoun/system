@@ -5,11 +5,17 @@ const path=require('node:path');
 const ownership='com.system-bootstrapper.test-run';
 const {firewallReceipt:sanitize,firewallHostReceipt:sanitizeHost}=require('../../apps/bootstrapper/dist/modules/firewall/proof');
 
+const namespaceFailureCodes={
+  'Firewall namespace fixture requires launcher and inherited namespace isolation.':'firewall-native-namespace-isolation-required',
+  'unshare: unshare failed: Operation not permitted':'firewall-native-namespace-creation-refused',
+  'unshare: write failed /proc/self/uid_map: Operation not permitted':'firewall-native-namespace-creation-refused',
+};
 const specificFailures=new Set([
   'canceled-or-overall-timeout','candidate-overall-timeout','candidate-cleanup-timeout',
   'firewall-native-private-owner-required','firewall-native-verification-image-required',
   'firewall-native-verification-image-mismatch','firewall-native-evidence-invalid',
   'firewall-host-reboot-evidence-invalid',
+  ...Object.values(namespaceFailureCodes),
 ]);
 
 async function operation(name,action) {
@@ -73,7 +79,7 @@ async function run(candidate) {
       '--cap-drop','ALL','--cap-add','SYS_ADMIN','--cap-add','NET_ADMIN','--cap-add','NET_BIND_SERVICE',
       '--security-opt','no-new-privileges','--security-opt','seccomp=unconfined',
       '--tmpfs','/tmp:rw,size=64m,mode=1777','--entrypoint','node',archive.id,
-      '/system/tests/firewall/namespace.js'],{timeout:90000,boundedTransport:true});
+      '/system/tests/firewall/namespace.js'],{timeout:90000,boundedTransport:true,failureCodes:namespaceFailureCodes});
     const receipt=sanitize(JSON.parse(output));
     assert(receipt,'firewall-native-evidence-invalid');
     return receipt;
