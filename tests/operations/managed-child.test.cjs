@@ -165,6 +165,8 @@ test('denied proc inspection stops the direct child and reports unconfirmed grou
     'group-identity-unavailable',
     'group-drain-unconfirmed',
   ]);
+  assert.equal(error.spawned, true);
+  assert.equal(error.terminationConfirmed(), false);
   assert.deepEqual(groupSignals, []);
   assert(!JSON.stringify([error, ...follow(operation).events]).includes('private'));
 });
@@ -173,6 +175,8 @@ test('spawn failure, native exit status and a signal have safe distinct terminal
   const { cwd, options, runner, start } = fixture(t);
   const missing = runner.start(path.join(cwd, 'private-executable'), ['private-args'], options);
   const missingFailure = await failure(missing, 'spawn-failure');
+  assert.equal(missingFailure.spawned, false);
+  assert.equal(missingFailure.terminationConfirmed(), true);
   assert.equal(missingFailure.uncertain, true);
   assert(!JSON.stringify(follow(missing).events).includes('private'));
 
@@ -180,6 +184,8 @@ test('spawn failure, native exit status and a signal have safe distinct terminal
     controlledFailureCodes: { refusal: 'safe-refusal' },
   });
   const refusedFailure = await failure(refused, 'nonzero-exit');
+  assert.equal(refusedFailure.spawned, true);
+  assert.equal(refusedFailure.terminationConfirmed(), true);
   assert.equal(refusedFailure.status, 9);
   assert.equal(refusedFailure.uncertain, false);
   assert.equal(refusedFailure.controlledCode, 'safe-refusal');

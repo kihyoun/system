@@ -79,6 +79,8 @@ export interface ManagedChildOperation {
 }
 
 export class ManagedChildFailure extends ProcessFailure {
+  readonly #ownedGroup?: OwnedProcessGroup;
+
   constructor(
     binary: string,
     status: number | null,
@@ -88,8 +90,27 @@ export class ManagedChildFailure extends ProcessFailure {
     readonly failureKind: ManagedChildFailureCause,
     readonly cleanupFailures: readonly ManagedChildCleanupFailure[],
     operation?: string,
+    readonly spawned = false,
+    ownedGroup?: OwnedProcessGroup,
   ) {
     super(binary, status, signal, uncertain, controlledCode, operation);
+    this.#ownedGroup = ownedGroup;
+  }
+
+  /** Recheck only the process group recorded at launch, without signalling it. */
+  terminationConfirmed(): boolean {
+    if (
+      !this.cleanupFailures.includes('group-drain-unconfirmed') &&
+      !this.cleanupFailures.includes('leader-exit-unconfirmed')
+    ) {
+      return true;
+    }
+
+    try {
+      return this.#ownedGroup?.active() === false;
+    } catch {
+      return false;
+    }
   }
 
   override diagnostic() {
@@ -541,6 +562,8 @@ class ChildExecution {
       this.cause ?? 'process-error',
       Object.freeze([...this.cleanupFailures]),
       this.operationName,
+      this.spawnObserved || this.child?.pid !== undefined,
+      this.group,
     );
   }
 
