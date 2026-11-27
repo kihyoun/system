@@ -274,14 +274,20 @@ export class CliSelfUpdateService {
       this.switchLink(state.active.target, pending.next.target);
       await this.probe(pending.next, signal);
     } catch (error) {
-      if (this.target() === pending.next.target) {
-        this.verify(state.active);
-        this.switchLink(pending.next.target, state.active.target);
-        await this.probe(state.active);
-      }
+      try {
+        if (this.target() === pending.next.target) {
+          this.verify(state.active);
+          this.switchLink(pending.next.target, state.active.target);
+          await this.probe(state.active);
+        }
 
-      requireValue(this.target() === state.active.target, 'cli-update-recovery-required');
-      this.write(state);
+        requireValue(this.target() === state.active.target, 'cli-update-recovery-required');
+        this.write(state);
+      } catch (recoveryError) {
+        throw new AggregateError([error, recoveryError], 'cli-update-recovery-required', {
+          cause: error,
+        });
+      }
       throw error;
     }
     const active: Selection = {
