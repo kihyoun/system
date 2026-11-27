@@ -274,7 +274,7 @@ variables alongside the normal GitHub mirror configuration:
 Use the Wizard repository's authorized publishing identity; a System deploy key
 does not imply access to another repository. The existing independently verified
 GitHub host-key file must also apply to that destination. The wrapper keeps the
-two identities separate and removes its private copies and SSH agent on exit.
+two identities separate and removes its private copies on exit.
 
 `system-bootstrapper wizard-source-publish` reads the exact historical gitlink from the protected
 System default-branch push, obtains it from the same-instance canonical Wizard

@@ -148,7 +148,7 @@ Der Helfer ruft die vollständige Quellabstammung ab und vervollständigt dabei
 auch flache CI-Clones. Der Runner benötigt deshalb Lesezugriff auf das
 Primärsystem und Schreibzugriff auf die zugeordnete Sicherung. Er verändert
 weder `origin` noch Checkout oder lokale Branches. Temporäre Referenzen unter
-`refs/system-backup/` werden bei normalem Beenden und Signalen entfernt.
+`refs/system-backup/` entfernt der Helfer, sobald das Ende des lokalen Git-Transports bestätigt ist.
 Diese Arbeitsreferenzen sind ersetzbar; auf den Zielbranch wird niemals ein
 Force-Push angewandt.
 
@@ -167,15 +167,16 @@ Jeder Aufruf überträgt **denselben gemergten Commit** mit einem normalen Git-P
 
 Push deaktiviert ausdrücklich geerbtes `push.followTags`; ausschließlich der
 konfigurierte Branch wird übertragen. Jeder Fetch/Push läuft unter der
-Node-Transportgrenze mit einem Echtzeitlimit. Unter Unix besitzt er eine
-Prozessgruppe, sendet TERM und nach zwei Sekunden KILL, auch wenn der
-Gruppenleiter zuerst beendet wurde. Unter Windows adressiert der Offline-Test
-mit `taskkill` ausschließlich seine eigene aufgezeichnete Kind-PID bzw. deren
-Prozessbaum. Ein Abbruch verwendet dieselbe Prozessbaumbereinigung. Der CI-Job
-muss als äußere Sicherheitsgrenze ein endliches Job-Zeitlimit mit
-Runner-Prozessbereinigung behalten. Ein Zeitlimitfehler gibt die Checkout-Sperre
-frei; ein nicht abfangbares Beenden von Host oder Prozess erfordert weiterhin
-die unten beschriebene Prüfung des unterbrochenen Eigentümers.
+Node-Transportgrenze mit einem Echtzeitlimit. Unter Linux sendet die gemeinsame
+Prozesssteuerung bei Abbruch oder Fristablauf TERM an die eigene Prozessgruppe.
+Falls erforderlich, sendet sie nach zwei Sekunden KILL und prüft auch dann das
+Ende der gesamten Gruppe, wenn der Gruppenleiter schon beendet ist. Andere
+Unix-Systeme verwenden die Signale ihrer Prozessgruppen. Der Windows-Offlinetest
+verwendet `taskkill` für die aufgezeichnete Kind-PID und deren Prozessbaum.
+Der CI-Job behält ein endliches Zeitlimit und die Prozessbereinigung des
+Runners. Bleibt das Ende des lokalen Transports unter Linux unbestätigt,
+unterbindet der Helfer weitere Versuche und erhält die Checkout-Sperre und
+die temporären Referenzen zur Prüfung.
 
 Eine lokale Checkout-Sperre weist überlappende Aufrufe mit derselben
 Git-Objektdatenbank ab. Ein nicht abfangbares Beenden kann diese Sperre
@@ -195,12 +196,11 @@ verwendet BatchMode mit strenger Hostschlüsselprüfung. Der Job muss geprüfte
 `known_hosts` vorab bereitstellen; unbekannte Schlüssel führen zum Fehler
 statt zu einer Rückfrage oder Umgehung der Prüfung. Der Kernhelfer liest keine
 Variable mit privatem Schlüssel, gibt keine Remote-URL aus und installiert keine
-Zugangsdaten. Der CI-Wrapper liest den ausgewählten privaten Schlüssel und
-startet einen eigenen temporären SSH-Agenten. Diese Einrichtung muss
-geschützte/maskierte Zugangsdaten und geprüfte Hostschlüssel verwenden;
-aktivieren Sie kein CI-Debug-Tracing und geben Sie in umgebenden Befehlen keine
-Geheimnisse aus. Behalten Sie die vorhandene geschützte Identität
-`GITHUB_SSH_PRIVATE_KEY` bei, sofern keine gesonderte Autorisierung vorliegt.
+Zugangsdaten. Der CI-Wrapper legt private temporäre Kopien der ausgewählten
+Identität und der geprüften Hostschlüssel an und entfernt sie anschließend.
+Verwenden Sie geschützte Zugangsdaten und geprüfte Hostschlüssel. Lassen Sie
+CI-Debug-Tracing deaktiviert und halten Sie Zugangsdaten aus den umgebenden
+Befehlen heraus.
 
 ## In die ausgewählte CI-Konfiguration integrieren
 
@@ -321,7 +321,7 @@ Verwenden Sie die autorisierte Publikationsidentität des Wizard-Repositorys;
 ein System-Deploy-Key bedeutet keinen Zugriff auf ein anderes Repository.
 Die vorhandene unabhängig geprüfte GitHub-Hostschlüsseldatei muss auch für
 dieses Ziel gelten. Der Wrapper hält die beiden Identitäten getrennt und
-entfernt seine privaten Kopien und den SSH-Agenten beim Beenden.
+entfernt beim Beenden seine privaten Kopien.
 
 `system-bootstrapper wizard-source-publish` liest den exakten Gitlink aus dem geschützten
 System-Standardbranch-Push, beschafft ihn aus der kanonischen Wizard-Quelle
