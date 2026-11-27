@@ -14,6 +14,7 @@ const KEY='/ssl/live/recovery-fixture/privkey.pem';
 const PRIVATE_MARKER='/opt/system-bootstrapper/private-recovery-proof';
 const WIZARD_ALIAS='alias.candidate.test';
 const ALIAS_ROUTE='/canonical%20wizard/nested?one=1&two=a%2Fb&one=2';
+const COORDINATED_ZIP='/tmp/recovery-coordinated.zip';
 // These are source-owned public lines; raw paths, credentials and upstream
 // output are never attached to errors or copied into acceptance reports.
 const HARVEST_FAILURE_CODES={
@@ -99,21 +100,25 @@ async function node(candidate, action, input, options={}) {
     "let text='';process.stdin.on('data',x=>text+=x);process.stdin.on('end',async()=>{try{const input=JSON.parse(text);const updateConfiguration=("+updateConfiguration.toString()+");await ("+action.toString()+")(input);}catch{process.exitCode=1;}});"],
   {...options,input:JSON.stringify(input)});
 }
-async function syncFetch(candidate,connection,{waitForReady=false}={}) {
-  const send=(route,options)=>connection?tlsProbe(candidate,'sync.candidate.test',route,options,connection):candidate.request(candidate.url+route,options);
-  const request=(route,options)=>waitForReady?readyResponse(candidate,()=>send(route,options)):send(route,options);
+async function syncSession(candidate,connection,waitForReady=false,probe=tlsProbe) {
+  const send=(route,options,settings)=>connection?probe(candidate,'sync.candidate.test',route,options,{...connection,...settings}):candidate.request(candidate.url+route,options);
+  const request=(route,options,settings)=>waitForReady?readyResponse(candidate,()=>send(route,options,settings)):send(route,options,settings);
   const login=await request('/login',{method:'POST',headers:{Host:'sync.candidate.test','Content-Type':'application/json'},
     body:JSON.stringify({username:candidate.secrets.user,password:candidate.secrets.password})});
   if(login.status!==200) throw Error('recovery-sync-login-failed');
   const token=JSON.parse(login.body).accessToken;
   const headers={Host:'sync.candidate.test',Authorization:'Bearer '+token};
-  const main=await request('/config/main',{headers});
+  return (route,options={},settings)=>request(route,{...options,headers},settings);
+}
+async function syncFetch(candidate,connection,{waitForReady=false}={}) {
+  const request=await syncSession(candidate,connection,waitForReady);
+  const main=await request('/config/main');
   if(main.status!==200) throw Error('recovery-fetch-failed');
-  const projects=await request('/config/projects',{headers});
+  const projects=await request('/config/projects');
   if(projects.status!==200) throw Error('recovery-fetch-failed');
   const result={main:JSON.parse(main.body),projects:JSON.parse(projects.body)};
   if(candidate.spec?.guidedPreviewAcceptance===true&&!candidate.spec.restore){
-    const preview=await request('/projects/wizard/preview-setup',{headers});
+    const preview=await request('/projects/wizard/preview-setup');
     if(preview.status!==200)throw Error('recovery-preview-intent-fetch-failed');
     result.previewSetup=require('../../dist/modules/project-lifecycle/previewSettings').settings(JSON.parse(preview.body).settings);
   }
@@ -260,6 +265,7 @@ async function capture(original,dependencies={}) {
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'system-recovery-'));
   fs.chmodSync(directory,0o700);
   const inputs={directory,configArchive:path.join(directory,'bootstrapper.zip'),seedArchive:path.join(directory,'seed.tgz'),base:BASE,seed:SEED};
+  const connection=dependencies.acme?{certificate:require('./local-acme').ISSUANCE_CA}:{};
   try {
     await original.stage('recovery-record-service-identity',async()=>{
       inputs.expected=await recordIdentity(original);
@@ -316,7 +322,6 @@ async function capture(original,dependencies={}) {
       inputs.expected.wizardAliases=WIZARD_ALIAS;
       if(dependencies.acme)inputs.expected.acme=guided?original.guidedAcmeIdentity:await dependencies.acme.issue(original);
       else await original.inner(['exec','-w','/system','system_bootstrapper_1','node','/system/dist/modules/projects-routing/entry.js','routing','reload','/system','/templates']);
-      const connection=dependencies.acme?{certificate:require('./local-acme').ISSUANCE_CA}:{};
       await verifyAliasLifecycle(original,connection,'original');
       await require('./application-routing').setup(original,connection);
       inputs.expected.applicationAliases=true;
@@ -325,11 +330,10 @@ async function capture(original,dependencies={}) {
       const fetched=await syncFetch(original,connection);
       await node(original,function(input){require('fs').writeFileSync('/tmp/recovery-fetch.json',JSON.stringify(input),{mode:0o600});},fetched);
       await transferToController(original,exporter(original.spec),'/tmp/export-configuration.cjs');
-      // Exercise the installed coordinated-backup exporter through the existing
-      // native Fetch/ZIP/recovery acceptance flow.
+      // Preserve the authenticated Fetch and configuration-only ZIP checks.
       await original.inner(['exec','system_bootstrapper_1','node','/opt/system-bootstrapper/export-configuration.cjs','/tmp/recovery-fetch.json','/tmp/bootstrapper.zip']);
       // Exercise the actual authenticated Fetch -> Wizard ZIP, including the
-      // metadata subsequently consumed by the unchanged native restore path.
+      // observation metadata and saved image selections.
       await node(original,function(input){
         const assert=require('node:assert/strict'),{execFileSync}=require('node:child_process');
         require('/system/dist/modules/storage/configuration').validateBackup('/tmp/bootstrapper.zip');
@@ -352,7 +356,6 @@ async function capture(original,dependencies={}) {
       },{observation:fetched.main.recoveryObservation,controller:original.spec.images.candidate.id,
         ...(guided?{expectedSavedController:original.spec.images.candidate.id}:{}),
         wizard:inputs.expected.privateWizard?.imageRef||'systembootstrapper/wizard'});
-      await fromController(original,'/tmp/bootstrapper.zip',inputs.configArchive);
     });
     await original.stage('storage-local-live-and-missing-backup',async()=>{
       await storage.verifyLocalLive(original,'/candidate-data/platform');
@@ -361,22 +364,77 @@ async function capture(original,dependencies={}) {
     await storage.attach(original);
     await original.stage('storage-global-live-lease',()=>storage.refuseLockedLive(original));
     await original.inner(['exec','system_bootstrapper_1','sh','-ec','printf storage-seed-fixture > /srv/gitlab/config/.storage-acceptance-proof']);
-    await original.stage('recovery-completed-cold-seed',()=>captureSeed(original,inputs));
+    await original.stage('recovery-completed-cold-seed',()=>captureSeed(original,inputs,connection));
     return inputs;
   } catch(error) {fs.rmSync(directory,{recursive:true,force:true});throw error;}
 }
 
-async function captureSeed(original,inputs) {
+async function captureSeed(original,inputs,connection={},dependencies={}) {
   const step=(name,action,allowedReasons)=>checkpoint(original,'recovery-seed-'+name,action,allowedReasons);
   await step('runner-stop',()=>original.inner(['exec','-w','/system','system_bootstrapper_1','node','/system/dist/modules/lifecycle/entry.js','runner-stop','/system']));
-  await step('harvest',()=>original.inner(['exec','-w','/system','system_bootstrapper_1','node','/system/dist/modules/storage/entry.js','launch','harvest'],
-    {timeout:180000,failureCodes:HARVEST_FAILURE_CODES}),Object.values(HARVEST_FAILURE_CODES));
+  const {request,operation}=await step('observer-disconnect',async()=>{
+    const request=await syncSession(original,connection,false,dependencies.tlsProbe);
+    const response=await request('/command/backup',{method:'POST'},{disconnectBackup:true});
+    if(response.status!==202||response.disconnected!==true||!backupStatusIs(response.working,response.working?.id,'working'))throw Error();
+    return {request,operation:response.working.id};
+  });
+  const route='/backup/'+operation;
+  const status=await step('harvest',async()=>{
+    let current;
+    await original.wait(async()=>{
+      const response=await request(route);
+      try {
+        if(response.status!==200)throw Error();
+        current=JSON.parse(response.body);
+        if(backupStatusIs(current,operation,'working'))return false;
+        if(!backupStatusIs(current,operation,'ready')||current.phase!=='awaiting-download'||
+          !Number.isFinite(Date.parse(current.helperCompletedAt))||!Number.isFinite(Date.parse(current.completedAt))||
+          Date.parse(current.helperCompletedAt)<Date.parse(current.completedAt)||current.configuration?.status!=='ready'||
+          !/^[a-f0-9]{64}$/.test(current.configuration.sha256||'')||current.seed?.status!=='completed')throw Error(HARVEST_FAILURE_CODES[current?.error]);
+        return true;
+      } catch(error) {
+        const known=Object.values(HARVEST_FAILURE_CODES).includes(error?.message);
+        throw Object.assign(Error(known?error.message:'recovery-seed-harvest-failed'),{noRetry:true});
+      }
+    },original.deadline-original.now());
+    return current;
+  },Object.values(HARVEST_FAILURE_CODES));
   const current=await step('manifest-current',async()=>{
     const current=await original.inner(['run','--rm','--network','none','--read-only',
       '--env','GITLAB_IMAGE=candidate-gitlab:under-test','--mount','type=bind,src='+SEED+',dst=/seed,readonly',
       '--entrypoint','node','system-candidate:under-test','/system/dist/modules/storage/manifestEntry.js','current','/seed']);
-    if(!/^\/seed\/snapshots\/[A-Za-z0-9.-]+$/.test(current))throw Error('completed-snapshot-required');
+    if(!/^\/seed\/snapshots\/[A-Za-z0-9][A-Za-z0-9.-]*$/.test(current))throw Error('completed-snapshot-required');
     return current;
+  });
+  await step('pair',async()=>{
+    const generation=current.slice('/seed/snapshots/'.length);
+    if(await original.call(['exec',original.daemon,'ls','-1A',SEED+'/snapshots'])!==generation)throw Error();
+    const manifestPath=SEED+'/snapshots/'+generation+'/manifest.json';
+    const manifestChecksum=await original.call(['exec',original.daemon,'sha256sum',manifestPath]);
+    if(!/^[a-f0-9]{64}$/.test(status.seed.manifestSha256||'')||
+      manifestChecksum!==status.seed.manifestSha256+'  '+manifestPath||status.seed.generation!==generation||
+      status.seed.manifest!=='snapshots/'+generation+'/manifest.json'||status.seed.location!==SEED+'/snapshots/'+generation)throw Error();
+    const download=await request(route+'/download',{},{backupOutput:COORDINATED_ZIP});
+    if(download.status!==200||download.sha256!==status.configuration.sha256)throw Error();
+    await (dependencies.node||node)(original,function(input){
+      const assert=require('node:assert/strict'),fs=require('node:fs'),{execFileSync}=require('node:child_process');
+      const directory='/state/.coordinated-backups';
+      assert.deepEqual(fs.readdirSync(directory),[input.status.id]);
+      assert.deepEqual(JSON.parse(fs.readFileSync(directory+'/'+input.status.id+'/status.json','utf8')),input.status);
+      require('/system/dist/modules/storage/configuration').validateBackup(input.filename);
+      const read=name=>execFileSync('unzip',['-p',input.filename,name],{encoding:'utf8',maxBuffer:5000000});
+      const archive=JSON.parse(read('recovery.json')),backup=JSON.parse(read('bootstrapper.json'));
+      assert.deepEqual(backup.recovery,archive);
+      assert.equal(archive.seed.format,'system-backup-pair-v1');
+      assert.equal(archive.seed.status,'matched-completed-seed');
+      assert.equal(archive.seed.verified,true);
+      assert.equal(archive.seed.operation,input.status.id);
+      for(const key of ['generation','manifest','manifestSha256','completedAt','gitlabImage','gitlabImageId']){
+        assert.equal(archive.seed[key],input.status.seed[key]);
+      }
+    },{status,filename:COORDINATED_ZIP});
+    await fromController(original,COORDINATED_ZIP,inputs.configArchive);
+    if(hashFile(inputs.configArchive)!==status.configuration.sha256)throw Error();
   });
   await step('archive',async()=>{
     await original.call(['exec',original.daemon,'tar','-czf','-','-C',SEED,'current',current.slice('/seed/'.length)],{outputFile:inputs.seedArchive,timeout:180000});
@@ -384,6 +442,12 @@ async function captureSeed(original,inputs) {
     inputs.configHash=hashFile(inputs.configArchive);
     inputs.seedHash=hashFile(inputs.seedArchive);
   });
+  original.evidence.backupObserverDisconnectVerified=true;
+}
+
+function backupStatusIs(status,id,state) {
+  return typeof id==='string'&&/^[a-f0-9]{32}$/.test(id)&&status?.id===id&&
+    status.format==='system-coordinated-backup-v1'&&status.state===state;
 }
 
 async function bootstrapRestore(candidate,dependencies={}) {
@@ -462,24 +526,62 @@ async function routingProbe(candidate,host,route,options={},connection={}) {
   if(!/^\d+\.\d+\.\d+\.\d+$/.test(gateway))throw Error('missing-private-gateway');
   const raw=await node(candidate,async function(input){
     const transport=require(input.tls?'https':'http'),fs=require('fs');
+    const directory='/state/.coordinated-backups';
+    const operations=()=>fs.existsSync(directory)?fs.readdirSync(directory):[];
+    if(input.disconnectBackup&&operations().length!==0)throw Error();
     const response=await new Promise((resolve,reject)=>{
+      let disconnecting=false;
       const request=transport.request({hostname:input.host,port:input.port,path:input.route,
         lookup:(_host,options,done)=>options.all?done(null,[{address:input.gateway,family:4}]):done(null,input.gateway,4),
         ...(input.tls?{servername:input.host,ca:fs.readFileSync(input.certificate),rejectUnauthorized:true}:{}),
+        ...(input.disconnectBackup?{agent:false}:{}),
         method:input.options.method||'GET',headers:input.options.headers||{},timeout:input.timeoutMilliseconds},response=>{
+        if(input.disconnectBackup&&response.statusCode===202){
+          // Leave the response body unread, then observe the durable operation
+          // after the deliberately destroyed transport has closed.
+          const socket=response.socket;
+          if(socket.destroyed){reject(Error());return;}
+          disconnecting=true;
+          response.on('error',()=>{});
+          socket.once('close',()=>{
+            try {
+              const ids=operations();
+              if(ids.length!==1||!/^[a-f0-9]{32}$/.test(ids[0]))throw Error();
+              const working=JSON.parse(fs.readFileSync(directory+'/'+ids[0]+'/status.json','utf8'));
+              if(working.id!==ids[0])throw Error();
+              resolve({status:202,disconnected:true,working});
+            } catch(error){reject(error);}
+          });
+          request.destroy();
+          return;
+        }
         const serial=input.tls?response.socket.getPeerCertificate().serialNumber:undefined;
         const trace=(input.options.method||'GET')==='GET'&&/^\/api\/v4\/projects\/[1-9][0-9]*\/jobs\/[1-9][0-9]*\/trace$/.test(input.route);
+        const saveBackup=input.backupOutput&&response.statusCode===200;
+        const limit=saveBackup?50*1024*1024:524288;
         const chunks=[];let size=0;response.on('data',chunk=>{
           if(trace){chunks.splice(0,chunks.length,Buffer.from(Buffer.concat([...chunks,chunk]).subarray(-65536)));return;}
-          size+=chunk.length;if(size>524288){request.destroy();reject(Error());}else chunks.push(chunk);
+          size+=chunk.length;if(size>limit){request.destroy();reject(Error());}else chunks.push(chunk);
         });
-        response.on('end',()=>resolve({status:response.statusCode,headers:response.headers,body:Buffer.concat(chunks).toString('utf8'),serial}));
+        response.on('error',reject);
+        response.on('end',()=>{
+          const bytes=Buffer.concat(chunks);
+          if(saveBackup){
+            try {
+              fs.writeFileSync(input.backupOutput,bytes,{mode:0o600,flag:'wx'});
+              resolve({status:200,sha256:require('node:crypto').createHash('sha256').update(bytes).digest('hex')});
+            } catch(error){reject(error);}
+          } else resolve({status:response.statusCode,headers:response.headers,body:bytes.toString('utf8'),serial});
+        });
       });
-      request.on('error',reject);request.on('timeout',()=>request.destroy(Error()));
+      request.on('error',error=>{if(!disconnecting)reject(error);});
+      request.on('timeout',()=>request.destroy(Error()));
       request.end(input.options.body);
     });
     process.stdout.write(JSON.stringify(response));
-  },{host,gateway,route,options,tls:connection.tls!==false,certificate:connection.certificate||LEAF,port:connection.port||(connection.tls===false?80:443),timeoutMilliseconds},{timeout:timeoutMilliseconds+10000});
+  },{host,gateway,route,options,tls:connection.tls!==false,certificate:connection.certificate||LEAF,port:connection.port||(connection.tls===false?80:443),timeoutMilliseconds,
+    ...(connection.disconnectBackup?{disconnectBackup:true}:{}),...(connection.backupOutput?{backupOutput:connection.backupOutput}:{})},
+  {timeout:timeoutMilliseconds+10000,...(connection.disconnectBackup||connection.backupOutput?{boundedTransport:true}:{})});
   return JSON.parse(raw);
 }
 async function tlsProbe(candidate,host,route,options={},connection={}) {

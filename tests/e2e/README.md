@@ -268,9 +268,21 @@ branch and draft MR with a discussion and reply; the default branch is unchanged
 and its small fixture commit skips CI. Without local ACME it creates a
 synthetic TLS certificate and account/renewal layout; with that phase it uses a
 real fixture-issued certificate. It fetches saved main/project configuration
-through the authenticated API, exports it through the Wizard model, and runs the real controlled
-cold Harvest. Only that ZIP and the completed marked Seed leave the original owned
-DinD daemon. Binary transfers use file descriptors and checksums use bounded buffers.
+through the authenticated API and verifies a configuration-only export through the
+Wizard model inside the original daemon.
+
+The original candidate submits one authenticated coordinated Backup request.
+The `recovery-seed-observer-disconnect` stage closes the client's TLS socket after
+HTTP 202 headers and reads the durable operation journal once the socket has closed.
+The stage requires the journal to show the operation still working. A separate
+connection reads that operation by ID through helper completion. The
+`recovery-seed-pair` stage checks that exactly one operation and one Seed were
+created and verifies that the downloaded ZIP, durable status and current Seed
+manifest describe the same backup. The report records
+`evidence.backupObserverDisconnectVerified` after this proof and archive capture.
+Only the paired ZIP and the completed marked Seed leave the original owned DinD
+daemon as recovery inputs. Binary transfers use file descriptors and checksums
+use bounded buffers.
 Private archives have mode 0600 beneath a mode-0700 temporary directory; they never
 enter public CI artifacts or reports.
 

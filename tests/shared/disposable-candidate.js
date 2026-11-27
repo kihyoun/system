@@ -598,6 +598,7 @@ function recover(report,exec=docker) {
   const images=Object.fromEntries(Object.entries(report.images||{}).filter(([role,id])=>
     ['candidate','wizard','gitlab','runner','nginx'].includes(role)&&/^sha256:[a-f0-9]{64}$/.test(id)).map(([role,id])=>[role,{id}]));
   const evidence={};
+  if(report.evidence?.backupObserverDisconnectVerified===true)evidence.backupObserverDisconnectVerified=true;
   for(const key of ['projectId','pipelineId','failurePipelineId']) if(Number.isInteger(report.evidence?.[key])&&report.evidence[key]>0)evidence[key]=report.evidence[key];
   if(['success','failed','skipped','canceled'].includes(report.evidence?.pipelineStatus))evidence.pipelineStatus=report.evidence.pipelineStatus;
   if(Array.isArray(report.evidence?.jobs)) evidence.jobs=report.evidence.jobs.filter(job=>

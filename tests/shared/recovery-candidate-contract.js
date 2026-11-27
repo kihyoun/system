@@ -207,18 +207,30 @@ test('exporter requires exact artifact hash and refuses symlink inputs',t=>{
 });
 
 
-test('actual TLS probe validates its CA, SNI and host using Node 24 DNS lookup semantics',async t=>{
+test('actual TLS probe validates its CA, SNI and host and can close before reading the backup response',async t=>{
   const https=require('node:https');
   const {execFileSync,spawn}=require('node:child_process');
   const input=fixture(t),cert=path.join(input.directory,'cert.pem'),key=path.join(input.directory,'key.pem');
   const foreignCert=path.join(input.directory,'foreign.pem'),foreignKey=path.join(input.directory,'foreign.key');
+  const journal=path.join(input.directory,'coordinated-backups'),id='a'.repeat(32);
+  const status={id,format:'system-coordinated-backup-v1',state:'working'};
+  let submitted=0;
+  const clientClosed=Promise.withResolvers();
   for(const [certificate,privateKey]of [[cert,key],[foreignCert,foreignKey]]){
     execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=wizard.candidate.test',
       '-addext','subjectAltName=DNS:wizard.candidate.test,DNS:'+recovery.WIZARD_ALIAS,'-keyout',privateKey,'-out',certificate],{stdio:'ignore'});
   }
   const server=https.createServer({cert:fs.readFileSync(cert),key:fs.readFileSync(key)},(req,res)=>{
     const host=req.headers.host.split(':')[0];assert.equal(req.socket.servername,host);
-    if(host===recovery.WIZARD_ALIAS){assert.equal(req.url,recovery.ALIAS_ROUTE);res.writeHead(308,{Location:'https://wizard.candidate.test'+recovery.ALIAS_ROUTE});res.end();}
+    if(req.url==='/command/backup'){
+      assert.equal(req.method,'POST');
+      submitted++;
+      fs.mkdirSync(path.join(journal,id),{recursive:true});
+      fs.writeFileSync(path.join(journal,id,'status.json'),JSON.stringify(status));
+      res.on('close',()=>clientClosed.resolve(res.writableEnded));
+      res.writeHead(202);res.flushHeaders();
+    }
+    else if(host===recovery.WIZARD_ALIAS){assert.equal(req.url,recovery.ALIAS_ROUTE);res.writeHead(308,{Location:'https://wizard.candidate.test'+recovery.ALIAS_ROUTE});res.end();}
     else {assert.equal(host,'wizard.candidate.test');res.end('verified synthetic TLS');}
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -226,7 +238,9 @@ test('actual TLS probe validates its CA, SNI and host using Node 24 DNS lookup s
   const candidate={inner:async(args,options)=>{
     if(args[0]==='inspect')return JSON.stringify({bridge:{Gateway:'127.0.0.1'}});
     return new Promise((resolve,reject)=>{
-      const child=spawn(process.execPath,['-e',args.at(-1)],{stdio:['pipe','pipe','pipe']});let output='';
+      // The test process sees the fixture journal inside its own temporary directory.
+      const script=args.at(-1).replace("'/state/.coordinated-backups'",JSON.stringify(journal));
+      const child=spawn(process.execPath,['-e',script],{stdio:['pipe','pipe','pipe']});let output='';
       child.stdout.on('data',chunk=>output+=chunk);child.stderr.resume();child.on('error',reject);
       child.on('close',code=>code===0?resolve(output):reject(Error('verified-tls-rejected')));
       child.stdin.end(options.input);
@@ -240,6 +254,11 @@ test('actual TLS probe validates its CA, SNI and host using Node 24 DNS lookup s
   assert.equal(alias.status,308);assert.equal(alias.headers.location,'https://wizard.candidate.test'+recovery.ALIAS_ROUTE);assert.equal(alias.serial,response.serial);
   await assert.rejects(()=>recovery.tlsProbe(candidate,'wrong.candidate.test','/',{},connection),/tls-rejected/);
   await assert.rejects(()=>recovery.tlsProbe(candidate,'wizard.candidate.test','/',{},{...connection,certificate:foreignCert}),/tls-rejected/);
+  const disconnected=await recovery.tlsProbe(candidate,'wizard.candidate.test','/command/backup',
+    {method:'POST'},{...connection,disconnectBackup:true});
+  assert.deepEqual(disconnected,{status:202,disconnected:true,working:status});
+  assert.equal(await clientClosed.promise,false,'the peer saw the close before it wrote the response body');
+  assert.equal(submitted,1);
 });
 
 test('HTTP routing probe preserves the raw path/query and response Location without following redirects',async t=>{
@@ -777,29 +796,81 @@ test('restored configuration Fetch rejects missing or invalid application data a
 
 function coldSeedFixture(t,failure){
   const input=fixture(t),events=[],stages=[];
-  const candidate={daemon:'owned-daemon',results:stages,now:()=>0,checkpoint:()=>{},stage:require('./disposable-candidate').Candidate.prototype.stage,
+  const id='a'.repeat(32),generation='completed-fixture',route='/backup/'+id;
+  const manifest='snapshots/'+generation+'/manifest.json',manifestSha256='b'.repeat(64);
+  const status={id,format:'system-coordinated-backup-v1',state:'ready',phase:'awaiting-download',
+    completedAt:'2026-10-01T00:00:00Z',helperCompletedAt:'2026-10-01T00:01:00Z',
+    configuration:{status:'ready',sha256:input.configHash},
+    seed:{status:'completed',generation,manifest,manifestSha256,location:recovery.SEED+'/snapshots/'+generation}};
+  const working={id,format:status.format,state:'working'};
+  const record=step=>{
+    events.push(step);
+    if(step===failure?.step)throw Object.assign(Error(failure.message||'private-upstream-error'),failure.metadata);
+  };
+  const candidate={daemon:'owned-daemon',deadline:200000,results:stages,evidence:{},now:()=>0,checkpoint:()=>{},
+    secrets:{user:'oracle-user',password:'private-oracle-password'},stage:require('./disposable-candidate').Candidate.prototype.stage,
+    wait:async(check,budget)=>{
+      assert.equal(budget,200000);
+      assert.equal(await check(),false);
+      assert.equal(await check(),true);
+    },
     inner:async(args,options)=>{
-      const kind=args.includes('runner-stop')?'runner-stop':args.includes('harvest')?'harvest':'manifest-current';events.push(kind);
-      if(kind==='harvest')assert.deepEqual(options.failureCodes,recovery.HARVEST_FAILURE_CODES);
-      if(kind===failure?.step)throw Object.assign(Error(failure.message||'private-upstream-error'),failure.metadata);
-      return kind==='manifest-current'?'/seed/snapshots/completed-fixture':'';
-    },call:async(args,options)=>{events.push('archive');assert.equal(options.outputFile,input.seedArchive);if(failure?.step==='archive')throw Object.assign(Error('private-upstream-error'),failure.metadata);return '';}};
-  return {input,candidate,events,stages};
+      if(args.includes('runner-stop')){record('runner-stop');return '';}
+      if(args[0]==='run'){record('manifest-current');return '/seed/snapshots/'+generation;}
+      assert.deepEqual(args,['exec','system_bootstrapper_1','cat','/tmp/recovery-coordinated.zip']);
+      assert.equal(options.outputFile,input.configArchive);
+      record('zip-transfer');
+    },
+    call:async(args,options)=>{
+      assert.deepEqual(args.slice(0,2),['exec','owned-daemon']);
+      if(args[2]==='ls'){record('snapshot-count');return generation;}
+      if(args[2]==='sha256sum'){record('manifest-checksum');return manifestSha256+'  '+recovery.SEED+'/'+manifest;}
+      record('archive');assert.equal(options.outputFile,input.seedArchive);
+    }};
+  let reads=0;
+  const dependencies={tlsProbe:async(_candidate,host,request,options,connection)=>{
+    assert.equal(host,'sync.candidate.test');
+    if(request==='/login'){
+      record('login');
+      return {status:200,body:JSON.stringify({accessToken:'private-fixture-token'})};
+    }
+    assert.equal(options.headers.Authorization,'Bearer private-fixture-token');
+    if(request==='/command/backup'){
+      assert.equal(options.method,'POST');assert.equal(connection.disconnectBackup,true);
+      record('observer-disconnect');
+      return {status:202,disconnected:true,working};
+    }
+    assert.equal(options.method,undefined);
+    if(request===route){
+      record('harvest');
+      return {status:200,body:JSON.stringify(reads++===0?working:status)};
+    }
+    assert.equal(request,route+'/download');assert.equal(connection.backupOutput,'/tmp/recovery-coordinated.zip');
+    record('download');
+    return {status:200,sha256:input.configHash};
+  },node:async(_candidate,_action,details)=>{
+    record('durable-status-and-pair');
+    assert.deepEqual(details,{status,filename:'/tmp/recovery-coordinated.zip'});
+  }};
+  return {input,candidate,events,stages,dependencies,status,working};
 }
-test('cold Seed capture journals runner stop, actual Harvest, completed manifest and binary archive independently',async t=>{
-  const f=coldSeedFixture(t);await recovery.captureSeed(f.candidate,f.input);
-  assert.deepEqual(f.events,['runner-stop','harvest','manifest-current','archive']);
-  assert.deepEqual(f.stages.map(stage=>stage.name),f.events.map(name=>'recovery-seed-'+name));
+test('cold Seed capture submits one authenticated backup, reconnects by journal ID and verifies the pair before archiving',async t=>{
+  const f=coldSeedFixture(t);await recovery.captureSeed(f.candidate,f.input,{},f.dependencies);
+  assert.deepEqual(f.events,['runner-stop','login','observer-disconnect','harvest','harvest','manifest-current',
+    'snapshot-count','manifest-checksum','download','durable-status-and-pair','zip-transfer','archive']);
+  assert.deepEqual(f.stages.map(stage=>stage.name),['runner-stop','observer-disconnect','harvest','manifest-current','pair','archive'].map(name=>'recovery-seed-'+name));
   assert(f.stages.every(stage=>stage.status==='passed'));
   assert.equal(f.input.configHash,recovery.hashFile(f.input.configArchive));assert.equal(f.input.seedHash,recovery.hashFile(f.input.seedArchive));
+  assert.deepEqual(f.candidate.evidence,{backupObserverDisconnectVerified:true});
+  assert(!JSON.stringify([f.stages,f.candidate.evidence]).includes('private-'));
 });
 test('the fresh readonly manifest helper preserves the harvested image check without inheriting controller environment',async t=>{
-  const f=coldSeedFixture(t),seed=path.join(f.input.directory,'seed'),snapshot=path.join(seed,'snapshots/completed');
+  const f=coldSeedFixture(t),seed=path.join(f.input.directory,'seed'),snapshot=path.join(seed,'snapshots',f.status.seed.generation);
   for(const directory of ['srv','ssl','letsencrypt'])fs.mkdirSync(path.join(snapshot,directory),{recursive:true});
   const manifest=require('../../dist/modules/storage/manifest').create(snapshot);
   manifest.gitlabImage='candidate-gitlab:under-test';
   fs.writeFileSync(path.join(snapshot,'manifest.json'),JSON.stringify(manifest));
-  fs.symlinkSync('snapshots/completed',path.join(seed,'current'));
+  fs.symlinkSync('snapshots/'+f.status.seed.generation,path.join(seed,'current'));
   const env={...process.env};delete env.GITLAB_IMAGE;
   const execute=environment=>require('child_process').spawnSync(process.execPath,
     [path.join(__dirname,'../../dist/modules/storage/manifestEntry.js'),'current',seed],{env:environment,encoding:'utf8'});
@@ -815,18 +886,37 @@ test('the fresh readonly manifest helper preserves the harvested image check wit
     assert.equal(env.GITLAB_IMAGE,manifest.gitlabImage);
     return actual.stdout.trim().replace(seed,'/seed');
   };
-  await recovery.captureSeed(f.candidate,f.input);
+  await recovery.captureSeed(f.candidate,f.input,{},f.dependencies);
 });
 test('cold Seed failures identify each command and do not attempt later operations',async t=>{
-  const order=['runner-stop','harvest','manifest-current','archive'];
-  for(const step of order){
+  const order=['runner-stop','login','observer-disconnect','harvest','harvest','manifest-current',
+    'snapshot-count','manifest-checksum','download','durable-status-and-pair','zip-transfer','archive'];
+  for(const [step,stage]of [['runner-stop','runner-stop'],['observer-disconnect','observer-disconnect'],['harvest','harvest'],
+    ['manifest-current','manifest-current'],['download','pair'],['archive','archive']]){
     const f=coldSeedFixture(t,{step,metadata:{exitCode:23,systemCode:'ETIMEDOUT'}});
-    await assert.rejects(()=>recovery.captureSeed(f.candidate,f.input),error=>{
-      assert.equal(error.message,'recovery-seed-'+step+'-failed');assert.equal(error.exitCode,23);assert.equal(error.systemCode,'ETIMEDOUT');return true;
+    await assert.rejects(()=>recovery.captureSeed(f.candidate,f.input,{},f.dependencies),error=>{
+      assert.equal(error.message,'recovery-seed-'+stage+'-failed');assert.equal(error.exitCode,23);assert.equal(error.systemCode,'ETIMEDOUT');return true;
     });
     assert.deepEqual(f.events,order.slice(0,order.indexOf(step)+1));
     assert.equal(f.stages.at(-1).exitCode,23);assert.equal(f.stages.at(-1).systemCode,'ETIMEDOUT');
     assert(!JSON.stringify(f.stages).includes('private-upstream-error'));
+    assert.deepEqual(f.candidate.evidence,{});
+  }
+});
+test('cold Seed evidence requires an in-progress disconnect, the same completed operation, one snapshot and a matching ZIP',async t=>{
+  for(const [stage,inject]of [
+    ['observer-disconnect',f=>{f.working.state='ready';}],
+    ['harvest',f=>{f.status.id='f'.repeat(32);}],
+    ['harvest',f=>{delete f.status.helperCompletedAt;}],
+    ['pair',f=>{const call=f.candidate.call;f.candidate.call=(args,options)=>args[2]==='ls'?'completed-fixture\nother-generation':call(args,options);}],
+    ['pair',f=>{f.status.seed.manifestSha256='c'.repeat(64);}],
+    ['pair',f=>{f.status.configuration.sha256='d'.repeat(64);}],
+  ]){
+    const f=coldSeedFixture(t);inject(f);
+    await assert.rejects(()=>recovery.captureSeed(f.candidate,f.input,{},f.dependencies),{message:'recovery-seed-'+stage+'-failed'});
+    assert.equal(f.events.filter(event=>event==='observer-disconnect').length,1);
+    assert(!f.events.includes('archive'));
+    assert.deepEqual(f.candidate.evidence,{});
   }
 });
 test('fixed Harvest failure codes identify internal phases without exposing arbitrary output',async t=>{
@@ -837,9 +927,11 @@ test('fixed Harvest failure codes identify internal phases without exposing arbi
     if(line.startsWith('Harvest phase failed: '))assert(script.includes("phase = '"+line.slice('Harvest phase failed: '.length,-1)+"'"));
     // Historical shell messages remain accepted for older saved diagnostics.
     else if(!line.includes(' ')&&line!=='storage-operation-busy')assert(script.includes(line));
-    const f=coldSeedFixture(t,{step:'harvest',message:code,metadata:{exitCode:1}});
-    await assert.rejects(()=>recovery.captureSeed(f.candidate,f.input),{message:code});
-    assert.equal(f.stages.at(-1).reason,code);assert.deepEqual(f.events,['runner-stop','harvest']);
+    const f=coldSeedFixture(t);
+    f.status.state='failed';f.status.error=line;
+    await assert.rejects(()=>recovery.captureSeed(f.candidate,f.input,{},f.dependencies),{message:code});
+    assert.equal(f.stages.at(-1).reason,code);
+    assert.deepEqual(f.events,['runner-stop','login','observer-disconnect','harvest','harvest']);
   }
 });
 
