@@ -161,6 +161,68 @@ and protected job configuration.
 
 ## Upgrade and rollback
 
+### Guided native upgrade
+
+Use the reviewed target checkout and its prepared host runtime. Choose the next
+supported transition from the installed official release. The guide resolves the
+published release and recovery evidence, plans the declared GitLab prerequisite
+when required, and records the exact inputs in a private directory under
+`PERSISTENT_DIR/recovery/guided-upgrades`. Select new ZIP filenames on the
+configured Seed filesystem and reserve a maintenance window.
+
+```sh
+sudo system-bootstrapper upgrade guided \
+  --checkout "$PWD" --persistence-env /etc/system-bootstrapper/persistence.env \
+  --plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/next-release \
+  --target TARGET_VERSION --backup-file /mnt/backup/configuration-before.zip \
+  --post-backup-file /mnt/backup/configuration-after.zip
+```
+
+Review the returned plan and its `confirmPlanSha256`. Apply only that approved
+transition. A GitLab migration first creates and verifies a protected
+configuration-and-Seed pair. It then retains and verifies the independent
+GitLab cold rollback checkpoint. Once the new GitLab runtime is verified, the
+guide computes the paired controller/Wizard plan against that runtime. The
+paired updater retains its own matching pair and previous images. Leave space
+for the second ZIP and its paired Seed.
+
+```sh
+sudo system-bootstrapper upgrade guided --operation apply \
+  --checkout "$PWD" --persistence-env /etc/system-bootstrapper/persistence.env \
+  --plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/next-release \
+  --confirm-plan REVIEWED_PLAN_SHA256
+```
+
+The guide uses the installed GitLab automation authority initialized by
+`gitlab-credentials`. It obtains a short-lived `read_api` credential for instance
+readiness and data checks. The owner of the automation account needs instance
+read visibility for runner managers and the sampled records. The guide keeps
+only issuance and revocation evidence on disk and verifies revocation when
+the read scope ends. [GitLab access-token scopes](https://docs.gitlab.com/security/tokens/access_token_scopes/)
+
+Use the same checkout, persistence selector and plan directory with
+`--operation status` to inspect progress after an interruption. For a credential
+receipt still marked requested or issued, use `--operation recover-credential`
+and provide the approved plan hash if planning had completed. A lost response
+requires exact GitLab ownership and revocation evidence before another temporary
+credential can be issued. If the guide stopped before producing a plan, inspect
+its retained directory and select a new directory for a fresh plan.
+
+Use `--operation recover-paired` with the approved plan hash to restore the
+controller/Wizard boundary. It preserves the already-migrated GitLab database.
+Once the paired boundary is settled, use `--operation recover-gitlab` with the
+approved plan hash and `--confirm-checkpoint CHECKPOINT_SHA256` to apply the
+independently verified cold rollback. The GitLab recovery restores the cold
+data before starting its previous image. Keep both checkpoints available.
+
+After runtime verification, the result reports the upgrade and post-upgrade
+backup independently. Omit `--post-backup-file` in the plan to defer the backup,
+or create or retry it later with `--operation backup`, the approved plan hash
+and a new `--post-backup-file`. A failed backup leaves the verified release
+result intact. Inspect any unconfirmed backup operation before retrying.
+
+### Earlier release procedures
+
 Publication never upgrades an existing installation. Quickstart remains the
 fresh-install path; rerunning it or pulling Git is not an upgrade. The Wizard
 Docs release chapter provides manual installed-version and target-version

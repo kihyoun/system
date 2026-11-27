@@ -110,6 +110,11 @@ after revalidation. The checkpoint fixtures take the production filesystem lease
 against temporary live roots. The host-migration fixtures supply controlled mount
 and Docker observations.
 
+`guided-upgrade.test.cjs` checks the compiled host module, approved direct
+transitions, protected pre-migration backup, separate rollback boundaries,
+post-upgrade backup retry and temporary credential reconciliation. Its release,
+GitLab and backup ports are controlled fixtures.
+
 The manifest is authoritative for exact check names, prerequisites and budgets.
 Tests use temporary files, synthetic Git repositories, fake Rails/Docker/API
 transports and isolated HTTP processes. A fixture passing does not establish

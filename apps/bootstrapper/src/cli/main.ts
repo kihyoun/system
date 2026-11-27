@@ -233,6 +233,7 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
         '  lifecycle / storage Run shared controller and storage operations\n' +
         '  storage reconcile   Review and update host storage selectors after migration\n' +
         '  storage checkpoints Inspect and explicitly retire an obsolete checkpoint\n' +
+        '  upgrade guided      Plan, verify and recover an official release upgrade\n' +
         '  configuration       Apply verified configuration through shared services\n' +
         '  projects-routing    Validate and apply owned routing\n' +
         '  project-environments / system-beta / wizard-production\n' +
@@ -290,8 +291,13 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
       const { pairedControllerMain } = await import('../modules/host/pairedControllerEntry.js');
       await pairedControllerMain([...args.slice(1)]);
     } else if (args[0] === 'upgrade') {
-      const { publicUpgradeMain } = await import('../modules/host/publicUpgradeEntry.js');
-      await publicUpgradeMain([...args.slice(1)]);
+      if (args[1] === 'guided') {
+        const { guidedUpgradeMain } = await import('../modules/host/guidedUpgradeEntry.js');
+        await guidedUpgradeMain([...args.slice(2)]);
+      } else {
+        const { publicUpgradeMain } = await import('../modules/host/publicUpgradeEntry.js');
+        await publicUpgradeMain([...args.slice(1)]);
+      }
     } else {
       const { recoveryMain } = await import('../modules/host/recoveryEntry.js');
       await recoveryMain([...args.slice(1)]);
