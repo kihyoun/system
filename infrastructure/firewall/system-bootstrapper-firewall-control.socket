@@ -1,8 +1,7 @@
 # Managed by System Bootstrapper firewall v1
 [Unit]
 Description=Private System Bootstrapper firewall administration socket
-Requires=system-bootstrapper-firewall.service
-After=system-bootstrapper-firewall.service
+# The activated control service waits for firewall enforcement.
 RequiresMountsFor=@STATE@
 
 [Socket]
