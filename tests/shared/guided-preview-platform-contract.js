@@ -243,7 +243,7 @@ test('additional ACME SANs stay within the disposable DNS namespace',()=>{
   for(const domains of [['live.example.com'],['*.candidate.test'],['127.0.0.1'],['https://gitlab.candidate.test']])assert.throws(()=>acme.issuanceDomains(domains),/owned-certificate-domains/);
 });
 test('binding proof validates shared source and stopped Beta identity without configuration disclosure',async t=>{
-  const state=require('../../dist/modules/project-lifecycle/state'),binding=require('../../dist/modules/project-lifecycle/systemBetaBinding');
+  const state=require('../../apps/bootstrapper/dist/modules/project-lifecycle/state'),binding=require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaBinding');
   const operation='a'.repeat(48),source='b'.repeat(40),image='sha256:'+'c'.repeat(64),hash=value=>require('crypto').createHash('sha256').update(value).digest('hex');
   const settings={review:{enabled:false},beta:{enabled:true,host:'beta.candidate.test'}};
   const stopped={...state.record({action:'deploy',kind:'beta',delivery:'system',projectId:7,pipelineId:20,jobId:40,sourceCommit:source,mrIid:0,operation},settings.beta.host,'registry.candidate.test/root/wizard@'+image),state:'stopped'};

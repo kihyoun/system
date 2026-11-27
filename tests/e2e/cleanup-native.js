@@ -25,7 +25,7 @@ const failureCodes=Object.fromEntries([
   .map(step=>['cleanup-native-proof-'+step,'cleanup-native-proof-'+step]));
 
 function references(){
-  return {node:nodeImage,buildkit:require('../../dist/modules/project-ci/deliveryPolicy').buildkitImage};
+  return {node:nodeImage,buildkit:require('../../apps/bootstrapper/dist/modules/project-ci/deliveryPolicy').buildkitImage};
 }
 
 function pinnedReference(reference){

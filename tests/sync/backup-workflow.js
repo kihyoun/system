@@ -5,8 +5,8 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const crypto=require('node:crypto');
-const workflow=require('../../dist/api/operations/coordinatedBackupWorkflow');
-const native=require('../../dist/modules/storage/coordinatedBackup');
+const workflow=require('../../apps/bootstrapper/dist/api/operations/coordinatedBackupWorkflow');
+const native=require('../../apps/bootstrapper/dist/modules/storage/coordinatedBackup');
 async function fixture(run) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'sync-backup-'));
   const previous=process.env.SYSTEM_CONFIG_DIR;process.env.SYSTEM_CONFIG_DIR=root;

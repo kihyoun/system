@@ -7,7 +7,7 @@ const {spawnSync} = require('node:child_process');
 const {test} = require('node:test');
 
 const script = path.resolve(__dirname, '../../dist/modules/configuration/entry.js');
-const {WizardPublicSettingsService} = require('../../dist/modules/lifecycle/publicSettings.service');
+const {WizardPublicSettingsService} = require('../../apps/bootstrapper/dist/modules/lifecycle/publicSettings.service');
 const publicService = new WizardPublicSettingsService();
 const publish = publicService.publish.bind(publicService);
 // Small stored ZIP fixtures keep this acceptance test independent of Python or
@@ -158,8 +158,8 @@ test('ZIP Push validates aliases against its complete new project set before any
 test('uncertain import subprocess completion retains shared barriers and does not rewrite saved input', t => {
   const f=fixture(t,{'.docker.env':'replacement'});
   fs.writeFileSync(path.join(f.state,'.docker.env'),'previous');
-  const {ConfigurationService}=require('../../dist/modules/configuration/configuration.service');
-  const {ProcessFailure}=require('../../dist/common/runtime/process');
+  const {ConfigurationService}=require('../../apps/bootstrapper/dist/modules/configuration/configuration.service');
+  const {ProcessFailure}=require('../../apps/bootstrapper/dist/common/runtime/process');
   const service=new ConfigurationService({run(){throw new ProcessFailure('unzip',null,'SIGTERM',true);}},{run(){throw Error('routing must not run');}});
   assert.throws(()=>service.push({root:f.root,state:f.state,archive:path.join(f.root,'bootstrapper.zip')}),ProcessFailure);
   assert(fs.existsSync(path.join(f.state,'.storage-operation-lock/startup-owner.json')));

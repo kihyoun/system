@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 const crypto=require('node:crypto');
-const {validateNpmPublication:validate}=require('../../dist/modules/release');
+const {validateNpmPublication:validate}=require('../../apps/bootstrapper/dist/modules/release');
 const bytes=Buffer.from('accepted package fixture');
 const revision='a'.repeat(40),tree='b'.repeat(40);
 const env={GITLAB_CI:'true',NPM_PUBLISH_ENABLED:'true',CI_COMMIT_REF_PROTECTED:'true',CI_PIPELINE_SOURCE:'push',CI_COMMIT_BRANCH:'master',CI_DEFAULT_BRANCH:'master',CI_COMMIT_SHA:revision,CI_PIPELINE_ID:'42'};
@@ -17,9 +17,9 @@ console.log('PASS: npm release binds protected source, accepted version, exact p
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const {NpmPublicationService,ReleaseModule}=require('../../dist/modules/release');
+const {NpmPublicationService,ReleaseModule}=require('../../apps/bootstrapper/dist/modules/release');
 const {NestFactory}=require('../../node_modules/@nestjs/core');
-const {publicPackagePayload}=require('../../dist/common/publicPayload');
+const {publicPackagePayload}=require('../../apps/bootstrapper/dist/common/publicPayload');
 for(const value of [null,[],{...receipt,pipelineId:NaN},{...receipt,pipelineId:9007199254740992},{...receipt,version:'02.0.0'},{...receipt,sourceRevision:'invalid'}])assert.throws(()=>validate(value,metadata,env,bytes));
 assert.throws(()=>validate(receipt,metadata,{...env,CI_DEFAULT_BRANCH:undefined,CI_COMMIT_BRANCH:undefined},bytes));
 async function scenario(change={}){

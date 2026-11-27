@@ -4,8 +4,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const {spawnSync} = require('child_process');
-const {WizardSourcePublicationService,isolatedEnvironment}=require('../../dist/modules/mirror/wizardSourcePublication.service');
-const {NativeMirrorPort}=require('../../dist/modules/mirror/ports');
+const {WizardSourcePublicationService,isolatedEnvironment}=require('../../apps/bootstrapper/dist/modules/mirror/wizardSourcePublication.service');
+const {NativeMirrorPort}=require('../../apps/bootstrapper/dist/modules/mirror/ports');
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'wizard-source-publication-test-'));
 const base = {...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'Fixture', GIT_COMMITTER_NAME: 'Fixture',

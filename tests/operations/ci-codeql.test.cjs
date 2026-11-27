@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const {CodeqlService}=require('../../dist/modules/ci/codeql.service');
+const {CodeqlService}=require('../../apps/bootstrapper/dist/modules/ci/codeql.service');
 function fixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'codeql-service-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

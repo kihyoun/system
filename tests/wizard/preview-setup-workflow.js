@@ -6,8 +6,8 @@ const path = require('path');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'system-beta-setup-'));
 process.env.SYSTEM_CONFIG_DIR = root;
 process.env.SYSTEM_WIZARD_ENVIRONMENT_IMAGE = 'sha256:' + 'f'.repeat(64);
-const bootstrap = require('../../dist/modules/project-workflow/projectWorkflow');
-const logo = require('../../dist/common/configurationSignature').default.textLogo;
+const bootstrap = require('../../apps/bootstrapper/dist/modules/project-workflow/projectWorkflow');
+const logo = require('../../apps/bootstrapper/dist/common/configurationSignature').default.textLogo;
 const config = path.join(root, '.projects.env/.wizard.env'), main = path.join(root, '.docker.env');
 fs.mkdirSync(path.dirname(config));
 const receipt = {defaultProject: true, template: 'wizard', state: 'complete', operation: '1'.repeat(48), namespaceId: 1,
@@ -29,7 +29,7 @@ bootstrap.rails = async input => {
   assert.equal(input.sourceLayout, 'system-monorepo-v1');
   return {namespaceId: 1, projects: missingSource ? [] : [{id: sourceId, path: 'team/system', namespaceId: 1, defaultBranch: 'main', sourceRevision: 'a'.repeat(40)}]};
 };
-const nativeSetup = require('../../dist/modules/project-workflow/previewSetup');
+const nativeSetup = require('../../apps/bootstrapper/dist/modules/project-workflow/previewSetup');
 const setup = {...nativeSetup, preflightPreviewSetup: input => nativeSetup.preflightPreviewSetup(input, preflightEnvironment), applyPreviewSetup: input => nativeSetup.applyPreviewSetup(input, preflightEnvironment)};
 const wait = async job => {while (job.state === 'running') await new Promise(resolve => setTimeout(resolve, 5)); return job;};
 (async () => {

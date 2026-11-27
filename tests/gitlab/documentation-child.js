@@ -1,9 +1,9 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {execFileSync}=require('node:child_process');
-const {DocumentationCheckService}=require('../../dist/modules/ci/documentation.service');
+const {DocumentationCheckService}=require('../../apps/bootstrapper/dist/modules/ci/documentation.service');
 const {containerId,containerRow}=require('../shared/docker-cleanup-contract-fixture');
-const {ManagedChildProcess}=require('../../dist/common/runtime/managedChild');
+const {ManagedChildProcess}=require('../../apps/bootstrapper/dist/common/runtime/managedChild');
 function fixture(t,directory=os.tmpdir()){
  const root=fs.mkdtempSync(path.join(directory,'documentation-native-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

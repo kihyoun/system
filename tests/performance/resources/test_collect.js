@@ -1,9 +1,9 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {ResourceCollectorService,quantity,pair,number,summary,role,runnerSettings}=require('../../../dist/modules/resources/collector.service');
-const {ObservationProcess,ObservationFailure}=require('../../../dist/modules/resources/process');
-const {ResourceBenchmarkService,inputManifest}=require('../../../dist/modules/resources/benchmark.service');
-const {WindowsResourceService}=require('../../../dist/modules/resources/windows.service');
+const {ResourceCollectorService,quantity,pair,number,summary,role,runnerSettings}=require('../../../apps/bootstrapper/dist/modules/resources/collector.service');
+const {ObservationProcess,ObservationFailure}=require('../../../apps/bootstrapper/dist/modules/resources/process');
+const {ResourceBenchmarkService,inputManifest}=require('../../../apps/bootstrapper/dist/modules/resources/benchmark.service');
+const {WindowsResourceService}=require('../../../apps/bootstrapper/dist/modules/resources/windows.service');
 const root=path.resolve(__dirname,'../../..');
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function directory(t){const value=fs.mkdtempSync(path.join(os.tmpdir(),'resources-offline-'));t.after(()=>fs.rmSync(value,{recursive:true,force:true}));return value;}
@@ -19,7 +19,7 @@ class FixtureCollector extends ResourceCollectorService{
  }
 }
 test('passive metrics retain sanitized schema, inventory bounds, literal units and incomplete coverage',async()=>{
- const {NestFactory}=require('../../../node_modules/@nestjs/core'),{ResourcesModule}=require('../../../dist/modules/resources/resources.module');
+ const {NestFactory}=require('../../../node_modules/@nestjs/core'),{ResourcesModule}=require('../../../apps/bootstrapper/dist/modules/resources/resources.module');
  const app=await NestFactory.createApplicationContext(ResourcesModule,{logger:false});assert(app.get(ResourceCollectorService));await app.close();
  assert.equal(quantity('1.5GiB'),1610612736);assert.deepEqual(pair('1kB / 2KiB'),[1000,2048]);
  for(const value of ['NaN','Infinity','-1','SECRET','0x10',null,{},'']){assert.equal(number(value),null);assert.equal(quantity(value),null);}

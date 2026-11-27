@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('assert');
-const {withRunnerToken: withToken} = require('../../dist/modules/lifecycle/runner.service');
+const {withRunnerToken: withToken} = require('../../apps/bootstrapper/dist/modules/lifecycle/runner.service');
 const signature = require('fs').readFileSync(require('path').join(__dirname, '../../config/system/.docker.env.example'), 'utf8');
 const updated = withToken(signature, 'glrt-example_token-123');
 assert.strictEqual(updated.slice(0, 1184), signature.slice(0, 1184));
@@ -14,8 +14,8 @@ async function durableRequests() {
   const fs = require('fs');
   const path = require('path');
   const os = require('os');
-  const {GitlabRunnerRequestService} = require('../../dist/modules/gitlab-provision/runnerRequest.service');
-  const {GitlabLockExecService} = require('../../dist/modules/gitlab-provision/lockExec.service');
+  const {GitlabRunnerRequestService} = require('../../apps/bootstrapper/dist/modules/gitlab-provision/runnerRequest.service');
+  const {GitlabLockExecService} = require('../../apps/bootstrapper/dist/modules/gitlab-provision/lockExec.service');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-request-'));
   const parent = path.join(directory, 'system-bootstrapper-auth');
   fs.mkdirSync(parent, {mode: 0o700});
@@ -84,7 +84,7 @@ durableRequests().then(() => console.log('Runner requests retain exact exec iden
 
 async function credentials() {
   const fs=require('fs'), path=require('path'), os=require('os');
-  const {GitlabRunnerCredentialService}=require('../../dist/modules/gitlab-provision/runnerCredential.service');
+  const {GitlabRunnerCredentialService}=require('../../apps/bootstrapper/dist/modules/gitlab-provision/runnerCredential.service');
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'runner-credential-'));
   let stored, runner, calls=[], requests=0, cleanup=0, execProof={running:false,exitCode:0};
   const authority={context:{checkout:root,containerId:'a'.repeat(64)},configDirectory:root,credential:{token:'glpat-admin'}};
@@ -138,8 +138,8 @@ credentials().then(()=>console.log('Runner credentials preserve owned manager ID
 
 function startupReconciliation() {
   const fs=require('fs'),os=require('os'),path=require('path'),{spawnSync}=require('child_process');
-  const {startupBegin}=require('../../dist/modules/storage/lease');
-  const {attachRunnerStartup,runnerStartupRecovery}=require('../../dist/modules/lifecycle/runnerStartup');
+  const {startupBegin}=require('../../apps/bootstrapper/dist/modules/storage/lease');
+  const {attachRunnerStartup,runnerStartupRecovery}=require('../../apps/bootstrapper/dist/modules/lifecycle/runnerStartup');
   const state=fs.mkdtempSync(path.join(os.tmpdir(),'runner-startup-'));
   try {
     const operation=startupBegin(state,process.pid);

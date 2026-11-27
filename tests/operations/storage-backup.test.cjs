@@ -4,10 +4,10 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const core=require('../../dist/modules/storage/coordinatedBackup');
-const normalizePreview=require('../../dist/common/runtime/previewSettings').normalizePreview;
+const core=require('../../apps/bootstrapper/dist/modules/storage/coordinatedBackup');
+const normalizePreview=require('../../apps/bootstrapper/dist/common/runtime/previewSettings').normalizePreview;
 const backup={...core,capture: state=>core.capture(state,normalizePreview),runWorkflow: options=>core.runWorkflow({...options,normalizePreview})};
-const seedOperation=require('../../dist/modules/storage/lease');
+const seedOperation=require('../../apps/bootstrapper/dist/modules/storage/lease');
 const logo=fs.readFileSync(path.join(__dirname,'../../src/common/configurationSignature.ts'),'utf8').match(/return `([\s\S]*?)`;/)[1];
 const helperName='system-storage-harvest-'+'a'.repeat(24);
 function fixture(run) {

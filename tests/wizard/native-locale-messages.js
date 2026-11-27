@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-const {validate} = require('../../dist/modules/source-preparation/wizardSource.service');
+const {validate} = require('../../apps/bootstrapper/dist/modules/source-preparation/wizardSource.service');
 const root = path.resolve(__dirname, '../..');
 const cataloguePath = 'src/i18n/nativeOperationMessages.ts';
 const args = process.argv.slice(2);

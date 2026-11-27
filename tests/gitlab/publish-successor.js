@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const runtime=require('../../dist/modules/release');
+const runtime=require('../../apps/bootstrapper/dist/modules/release');
 const authority=runtime.createPublicationRuntime(runtime.readPublicationProfile(path.resolve(__dirname,'../..')));
 const {context,validateEvidence,candidates}=authority.evidence;
 const publish=(env,root,execute=authority.execute)=>runtime.publishSuccessor(authority.evidence,execute,env,root);

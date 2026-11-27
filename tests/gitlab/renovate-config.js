@@ -60,8 +60,8 @@ console.log('PASS: explicit repository allowlist, approval safety policy and sup
 // Consolidated former Python discovery checks use the same native service as CLI.
 (async () => {
   await require('./renovate-setup-fixture')();
-  const {RenovateVerificationService} = require('../../dist/modules/renovate/verification.service');
-  const {RenovateModule} = require('../../dist/modules/renovate/renovate.module');
+  const {RenovateVerificationService} = require('../../apps/bootstrapper/dist/modules/renovate/verification.service');
+  const {RenovateModule} = require('../../apps/bootstrapper/dist/modules/renovate/renovate.module');
   const {NestFactory} = require('../../node_modules/@nestjs/core');
   const app = await NestFactory.createApplicationContext(RenovateModule, {logger:false});
   try {

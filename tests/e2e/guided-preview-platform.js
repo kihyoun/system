@@ -1,7 +1,7 @@
 'use strict';
 // Configure the original owned disposable platform before taking the guided
 // baseline. Source CI bytes and TLS verification remain unchanged.
-const {settings: desiredSettings}=require('../../dist/modules/project-lifecycle/previewSettings');
+const {settings: desiredSettings}=require('../../apps/bootstrapper/dist/modules/project-lifecycle/previewSettings');
 const recovery=require('./recovery');
 const {ISSUANCE_CA,issuanceDomains}=require('./local-acme');
 const {runnerCapacity}=require('./guided-preview-runner-capacity');

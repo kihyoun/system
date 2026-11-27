@@ -1,8 +1,8 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
-const settingsContract=require('../../dist/modules/project-lifecycle/previewSettings');
-const environmentState=require('../../dist/modules/project-lifecycle/state');
-const evidenceContract=require('../../dist/modules/release/guidedPreviewEvidence');
+const settingsContract=require('../../apps/bootstrapper/dist/modules/project-lifecycle/previewSettings');
+const environmentState=require('../../apps/bootstrapper/dist/modules/project-lifecycle/state');
+const evidenceContract=require('../../apps/bootstrapper/dist/modules/release/guidedPreviewEvidence');
 const platform=require('./guided-preview-platform');
 const {execute}=require('./system-beta-fixture-helper');
 const {syncSession,waitForRegistration}=require('./wizard-registration');

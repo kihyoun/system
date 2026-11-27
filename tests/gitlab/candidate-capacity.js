@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('assert/strict');
-const {assess, limits} = require('../../dist/modules/ci/candidateCapacity');
+const {assess, limits} = require('../../apps/bootstrapper/dist/modules/ci/candidateCapacity');
 const memory = gib => `MemTotal: 99999999 kB\nMemAvailable: ${gib * 1024 ** 2} kB\n`;
 const disk = gib => ({bavail: BigInt(gib * 1024 ** 2), bsize: 1024n});
 

@@ -56,13 +56,13 @@ test('explicit recovery commands require source and image before any native comm
     const result=run(args); assert.equal(result.status,1); assert.equal(result.stdout,'');
     assert.match(result.stderr,/explicit-host-checkout-required|accepted-controller-image-required/);
   }
-  const {parseHostArguments}=require('../../dist/cli/main.js');
+  const {parseHostArguments}=require('../../apps/bootstrapper/dist/cli/main.js');
   assert.deepEqual(parseHostArguments(['restore','--checkout','/source','--image','pin','--check-only','--configuration-backup','/backup.zip']),{
     checkout:'/source',image:'pin',persistenceEnv:'/etc/system-bootstrapper/persistence.env',configurationBackup:'/backup.zip',checkOnly:true,forward:[]
   });
   assert.throws(()=>parseHostArguments(['harvest','--image','one','--image','two']),/duplicate-option/);
   for (const action of ['controller-update','upgrade','recovery','promote','gitlab-upgrade']) {
-    const {resolveHostArguments}=require('../../dist/cli/main.js');await assert.rejects(resolveHostArguments([action],async()=>{throw Error('cli-installation-required');}),/cli-installation-required/);
+    const {resolveHostArguments}=require('../../apps/bootstrapper/dist/cli/main.js');await assert.rejects(resolveHostArguments([action],async()=>{throw Error('cli-installation-required');}),/cli-installation-required/);
     const invalid=run([action,'--checkout','/source','--force']);assert.equal(invalid.status,1);assert.equal(invalid.stdout,'');assert.match(invalid.stderr,/operation-failed/);
   }
 });
@@ -121,7 +121,7 @@ function installationFixture(t, runtimeOnly = false) {
   const paths = {binding: path.join(privateDirectory, 'cli-installation.json'), command: path.join(commandDirectory, 'system-bootstrapper'), packageRoot, nodeExecutable};
   const calls = [];
   const host = {rootUser: () => true, source(directory) {calls.push(directory); assert([checkout,packageRoot].includes(directory)); return source;}};
-  const {CliInstallationService} = require('../../dist/modules/host-bootstrap/cliInstallation.service');
+  const {CliInstallationService} = require('../../apps/bootstrapper/dist/modules/host-bootstrap/cliInstallation.service');
   const service = new CliInstallationService(host, paths);
   return {root, runtime, packageRoot, checkout, data, persistenceEnv, source, controller, paths, calls, host, service, main, receipt};
 }
@@ -160,7 +160,7 @@ test('installed npm command works in fresh and sudo-style sessions while host se
     assert.deepEqual(f.service.resolve(), {checkout: f.checkout, persistenceEnv: f.persistenceEnv});
   } finally {process.chdir(previousDirectory);}
   assert.deepEqual(f.service.resolve(true), {checkout: f.checkout, persistenceEnv: f.persistenceEnv, image: f.controller});
-  const {resolveHostArguments} = require('../../dist/cli/main.js');
+  const {resolveHostArguments} = require('../../apps/bootstrapper/dist/cli/main.js');
   assert.deepEqual(await resolveHostArguments(['harvest'], storage => f.service.resolve(storage)), ['harvest', '--checkout', f.checkout, '--image', f.controller, '--persistence-env', f.persistenceEnv]);
   const previous = process.env.PERSISTENCE_ENV_FILE;
   try {
@@ -185,7 +185,7 @@ test('CLI installation refuses missing, unsafe, changed and foreign bindings bef
   assert.equal(fs.readFileSync(f.paths.command, 'utf8'), 'foreign command');
   fs.unlinkSync(f.paths.command);
   assert.throws(() => f.service.install({checkout: 'relative', persistenceEnv: f.persistenceEnv}), /absolute-path-required/);
-  const {CliInstallationService} = require('../../dist/modules/host-bootstrap/cliInstallation.service');
+  const {CliInstallationService} = require('../../apps/bootstrapper/dist/modules/host-bootstrap/cliInstallation.service');
   assert.throws(() => new CliInstallationService({...f.host, rootUser: () => false}, f.paths).install({checkout: f.checkout}), /requires-root/);
   const unsafe = installationFixture(t);
   fs.chownSync(unsafe.packageRoot,1000,1000);
@@ -273,7 +273,7 @@ test('CLI installation refuses missing, unsafe, changed and foreign bindings bef
 
 test('accepted runtime-only CLI installation exposes help without inventing a host checkout', {skip: process.getuid?.() !== 0}, t => {
   const f = installationFixture(t, true);
-  const {hash, integrity} = require('../../dist/modules/release/npmIdentity');
+  const {hash, integrity} = require('../../apps/bootstrapper/dist/modules/release/npmIdentity');
   const version = require('../../package.json').version;
   const provenance = {format: 'system-cli-source-v1', version, sourceRevision: f.source.sourceCommit, sourceTree: f.source.sourceTree, pipelineId: 1, packageJobId: 2};
   fs.mkdirSync(path.join(f.packageRoot, 'assets'));

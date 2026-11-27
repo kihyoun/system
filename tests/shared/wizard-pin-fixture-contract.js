@@ -2,7 +2,7 @@
 const assert=require('assert/strict');
 const {publish,pipelineContent,immutableImage,markerPath}=require('../e2e/wizard-pin-fixture');
 const {privateWizardAcceptance}=require('../e2e/prepare-images');
-const binding=require('../../dist/modules/project-lifecycle/sourcePrimaryBinding');
+const binding=require('../../apps/bootstrapper/dist/modules/project-lifecycle/sourcePrimaryBinding');
 const owner='a'.repeat(24),commit='b'.repeat(40),base='sha256:'+'c'.repeat(64),derived='sha256:'+'d'.repeat(64),digest='sha256:'+'e'.repeat(64);
 function fixture(overrides={}) {
   const calls=[];let polls=0;

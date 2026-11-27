@@ -10,13 +10,13 @@ const { setTimeout: delay } = require('node:timers/promises');
 const {
   ManagedChildFailure,
   ManagedChildProcess,
-} = require('../../dist/common/runtime/managedChild');
-const { ProcessFailure } = require('../../dist/common/runtime/process');
+} = require('../../apps/bootstrapper/dist/common/runtime/managedChild');
+const { ProcessFailure } = require('../../apps/bootstrapper/dist/common/runtime/process');
 const {
   OwnedProcessGroup,
   ProcessGroupIdentityChanged,
   processIdentity,
-} = require('../../dist/common/runtime/processGroup');
+} = require('../../apps/bootstrapper/dist/common/runtime/processGroup');
 
 function fixture(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-child-test-'));

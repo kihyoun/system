@@ -1,17 +1,17 @@
 // Native runtime policy with the existing paired fixture's external I/O ports.
 require('../../node_modules/reflect-metadata');
-const { NativeEntryRuntime } = require('../../dist/modules/host/nativeEntryRuntime');
-const { HostModule } = require('../../dist/modules/host/host.module');
+const { NativeEntryRuntime } = require('../../apps/bootstrapper/dist/modules/host/nativeEntryRuntime');
+const { HostModule } = require('../../apps/bootstrapper/dist/modules/host/host.module');
 const {
   RuntimeVerificationService,
-} = require('../../dist/modules/host-bootstrap/runtimeVerification.service');
+} = require('../../apps/bootstrapper/dist/modules/host-bootstrap/runtimeVerification.service');
 const {
   ControllerUpdateSequenceService,
-} = require('../../dist/modules/host/controllerUpdateSequence.service');
+} = require('../../apps/bootstrapper/dist/modules/host/controllerUpdateSequence.service');
 const {
   ControllerRollbackSequenceService,
-} = require('../../dist/modules/host/controllerRollbackSequence.service');
-const { RuntimeInspectionService } = require('../../dist/modules/host/runtimeInspection');
+} = require('../../apps/bootstrapper/dist/modules/host/controllerRollbackSequence.service');
+const { RuntimeInspectionService } = require('../../apps/bootstrapper/dist/modules/host/runtimeInspection');
 const runtime = new NativeEntryRuntime(),
   channel = runtime.channel;
 async function main() {

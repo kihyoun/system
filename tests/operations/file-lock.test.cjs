@@ -4,7 +4,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {spawnSync}=require('node:child_process');
-const {fileLock}=require('../../dist/common/runtime/fileLock');
+const {fileLock}=require('../../apps/bootstrapper/dist/common/runtime/fileLock');
 test('native operation mutex excludes another process until its owner releases descriptor',()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'operation-lock-')),file=path.join(dir,'mutex');
  const probe=()=>spawnSync(process.execPath,['-e',`require(${JSON.stringify(require.resolve('../../dist/common/runtime/fileLock'))}).fileLock(process.argv[1])()`,file],{encoding:'utf8'});

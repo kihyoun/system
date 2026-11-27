@@ -3,7 +3,7 @@
 // existing database, repository, registry, TLS and encrypted-state identity.
 const release=require('../../config/gitlab/security-release.json');
 const recovery=require('./recovery');
-const trust=require('../../dist/modules/host-bootstrap/caVerification.service');
+const trust=require('../../apps/bootstrapper/dist/modules/host-bootstrap/caVerification.service');
 function sanitizeEvidence(value){
   if(value?.fromImage!==release.fromImage||value.toImage!==release.toImage||
     !/^sha256:[a-f0-9]{64}$/.test(value.fromImageId||'')||!/^sha256:[a-f0-9]{64}$/.test(value.toImageId||''))return undefined;

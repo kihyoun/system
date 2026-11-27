@@ -1,7 +1,7 @@
 'use strict';
 // Reuse the guided merge's real native image when available. The independent
 // legacy fixture creates a marker image only for runs without guided setup.
-const binding=require('../../dist/modules/project-lifecycle/sourcePrimaryBinding');
+const binding=require('../../apps/bootstrapper/dist/modules/project-lifecycle/sourcePrimaryBinding');
 const markerPath='/opt/system-bootstrapper/private-recovery-proof';
 const terminal=new Set(['failed','canceled','skipped','success']);
 function pipelineContent(marker) {

@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const {execFileSync, spawnSync} = require('child_process');
-const {check} = require('../../dist/modules/ci/documentationPolicy');
+const {check} = require('../../apps/bootstrapper/dist/modules/ci/documentationPolicy');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'documentation-check-'));
 const git = (...args) => execFileSync('git', ['-C', root, ...args],
   {encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']}).trim();

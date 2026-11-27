@@ -5,10 +5,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { cleanupAuthority } = require('../../dist/modules/cleanup/authority');
-const { buildWithJobCache } = require('../../dist/modules/cleanup/buildCache');
-const { BuildCleanupBackend } = require('../../dist/modules/cleanup/buildCleanupBackend');
-const { buildkitImage } = require('../../dist/modules/project-ci/deliveryPolicy');
+const { cleanupAuthority } = require('../../apps/bootstrapper/dist/modules/cleanup/authority');
+const { buildWithJobCache } = require('../../apps/bootstrapper/dist/modules/cleanup/buildCache');
+const { BuildCleanupBackend } = require('../../apps/bootstrapper/dist/modules/cleanup/buildCleanupBackend');
+const { buildkitImage } = require('../../apps/bootstrapper/dist/modules/project-ci/deliveryPolicy');
 
 const ownerLabel = 'org.system-bootstrapper.ci.build-cache';
 const projectLabel = ownerLabel + '.project';

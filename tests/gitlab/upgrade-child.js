@@ -1,8 +1,8 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {spawn}=require('node:child_process');
-const {Upgrade,atomic}=require('../../dist/modules/gitlab-upgrade/compatibility');
-const {stat,activeGroup,worker}=require('../../dist/modules/gitlab-upgrade/childProcess');
+const {Upgrade,atomic}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/compatibility');
+const {stat,activeGroup,worker}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/childProcess');
 const options={sourceRevision:'a'.repeat(40),stateDir:'/state',persistentDir:'/operator/platform',checkpointDir:'/state/gitlab-upgrades/test',evidence:'/state/input.json',readyTimeoutSeconds:600};
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function fixture(t){const state=fs.mkdtempSync(path.join(os.tmpdir(),'upgrade-child-'));t.after(()=>fs.rmSync(state,{recursive:true,force:true}));const lease=path.join(state,'.gitlab-upgrade-lock');fs.mkdirSync(lease);const owner={format:'system-gitlab-upgrade-lock-v1',operation:'a'.repeat(32)};atomic(path.join(lease,'upgrade-owner.json'),JSON.stringify(owner));const engine=new Upgrade(options);engine.state=state;engine.owner=owner;return {state,lease,engine};}
@@ -15,7 +15,7 @@ test('worker refuses a spawn failure even when the child reports status zero',as
     await worker(async()=>({binary:'fixture',args:[]}),()=>result);
     assert.equal(process.exitCode,expected);
     assert(!output.includes('private-command-data')&&!output.includes('PRIVATE_SECRET_CODE'));
-    if(expected!==0){const {workerFailureFacts}=require('../../dist/modules/gitlab-upgrade/commandFailurePolicy');const facts=workerFailureFacts('',output);assert(facts);
+    if(expected!==0){const {workerFailureFacts}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/commandFailurePolicy');const facts=workerFailureFacts('',output);assert(facts);
       assert.equal(facts.kind,result.error?({ENOBUFS:'output-limit',ENOENT:'spawn-not-found',EACCES:'spawn-permission',ETIMEDOUT:'timeout'}[result.error.code]||'native-error'):result.signal?'signal':'nonzero-exit');}
   }
 });
@@ -71,7 +71,7 @@ test('guardian publishes a completed command only after orphaned live descendant
 });
 test('a native watchdog never reports success after cancellation or input transport failure', {timeout:10000}, async t=>{
   const {once}=require('node:events');
-  const {workerFailureFacts}=require('../../dist/modules/gitlab-upgrade/commandFailurePolicy');
+  const {workerFailureFacts}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/commandFailurePolicy');
   for(const mode of ['signal','input','cleanup']){
     const f=fixture(t),ready=path.join(f.state,'command-ready'),stopping=path.join(f.state,'stop-requested'),release=path.join(f.state,'release-command');
     const watch=(modulePath,lease,mode,stopping)=>{
@@ -187,7 +187,7 @@ test('registration faults close and reap the native worker before delivering a j
 });
 test('an escaped pipe holder cannot extend watchdog observation after its owned worker exits', {timeout:9000}, async t=>{
   const {once}=require('node:events');
-  const {workerFailureFacts}=require('../../dist/modules/gitlab-upgrade/commandFailurePolicy');
+  const {workerFailureFacts}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/commandFailurePolicy');
   const f=fixture(t),holder=path.join(f.state,'owned-test-holder');
   const watch=(modulePath,lease,holder)=>{
     const cp=require('node:child_process'),start=cp.spawn;
@@ -226,7 +226,7 @@ test('an escaped pipe holder cannot extend watchdog observation after its owned 
   }
 });
 test('only cold GitLab native I/O can explicitly run without a wall-clock deadline',t=>{
-  const f=fixture(t),{parseJob}=require('../../dist/modules/gitlab-upgrade/childProcess');
+  const f=fixture(t),{parseJob}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/childProcess');
   assert.throws(()=>parseJob({binary:'docker',args:[],timeout:null}),/owner-invalid/);
   assert.throws(()=>parseJob({binary:'rsync',args:[]}),/owner-invalid/);
   assert.equal(parseJob({binary:'rsync',args:[],timeout:null}).timeout,null);

@@ -2,9 +2,9 @@
 const assert = require('assert/strict');
 const fs = require('fs');
 const path = require('path');
-const {run} = require('../../dist/modules/project-lifecycle/systemBetaEntry');
-const {request, writeEnvironment, workBudget, cleanupBudget} = require('../../dist/modules/project-lifecycle/systemBetaSession');
-const {environmentHash} = require('../../dist/modules/project-lifecycle/systemBetaBinding');
+const {run} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaEntry');
+const {request, writeEnvironment, workBudget, cleanupBudget} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaSession');
+const {environmentHash} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaBinding');
 const copy = value => JSON.parse(JSON.stringify(value));
 const image = char => 'sha256:' + char.repeat(64);
 const operation = 'a'.repeat(48), sourceCommit = 'b'.repeat(40), containerId = 'c'.repeat(64);

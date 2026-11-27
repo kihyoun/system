@@ -120,7 +120,7 @@ async function syncFetch(candidate,connection,{waitForReady=false}={}) {
   if(candidate.spec?.guidedPreviewAcceptance===true&&!candidate.spec.restore){
     const preview=await request('/projects/wizard/preview-setup');
     if(preview.status!==200)throw Error('recovery-preview-intent-fetch-failed');
-    result.previewSetup=require('../../dist/modules/project-lifecycle/previewSettings').settings(JSON.parse(preview.body).settings);
+    result.previewSetup=require('../../apps/bootstrapper/dist/modules/project-lifecycle/previewSettings').settings(JSON.parse(preview.body).settings);
   }
   signature(result.main.data);
   if(!Array.isArray(result.projects)||!result.projects.some(project=>project.filename==='.wizard.env')) throw Error('recovery-project-export-missing');
@@ -820,7 +820,7 @@ async function run(original,reportDirectory,dependencies={}) {
       // Private future-publication fixture input retains where lifecycle ran.
       // This is not the final restored acceptance receipt.
       second.guidedFixtureOrigin={runId:original.id,results:original.results.map(({name,status})=>({name,status})),
-        guidedPreview:require('../../dist/modules/release/guidedPreviewEvidence').validateAuthority(original.evidence.guidedPreview,original.results,{
+        guidedPreview:require('../../apps/bootstrapper/dist/modules/release/guidedPreviewEvidence').validateAuthority(original.evidence.guidedPreview,original.results,{
           ...original.spec,candidateImageId:original.spec.images.candidate.id,wizardImageId:original.spec.images.wizard.id})};
     }
     if(original.spec.gitlabUpgradeAcceptance===true){

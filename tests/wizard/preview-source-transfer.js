@@ -77,7 +77,7 @@ child.execFile = (command, args, options, callback) => {
   if (failure && push && failure.command === 'push' && failure.ordinal === ordinal && failure.after) callback(failure.error, '');
   else callback(null, output);
 };
-const {sourceTransfer: transfer} = require('../../dist/modules/project-lifecycle/sourceEntry');
+const {sourceTransfer: transfer} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/sourceEntry');
 const cleaned = () => {
   for (const row of calls.filter(row => row.args.includes('clone')))
     assert(!fs.existsSync(path.dirname(row.args.at(-1))), 'Temporary clone survived transfer');

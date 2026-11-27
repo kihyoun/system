@@ -3,9 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { HostLifecycleService } = require('../../dist/modules/host-lifecycle/lifecycle.service');
-const { HostLifecycleModule } = require('../../dist/modules/host-lifecycle/hostLifecycle.module');
-const { HostPersistenceService } = require('../../dist/modules/host-lifecycle/persistence.service');
+const { HostLifecycleService } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/lifecycle.service');
+const { HostLifecycleModule } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/hostLifecycle.module');
+const { HostPersistenceService } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/persistence.service');
 const { NestFactory } = require('@nestjs/core');
 function fixture(t, active = true, failure = false, runtime = {version: '2.0.0', cli: true}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-lifecycle-'));
@@ -65,7 +65,7 @@ test('host lifecycle Nest context provides shared services without starting host
 });
 
 test('configuration adapter accepts data and refuses execution or cancelled work', async t => {
-  const { readEnvironment } = require('../../dist/modules/host-lifecycle/lifecycle.service');
+  const { readEnvironment } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/lifecycle.service');
   const f = fixture(t), file = path.join(f.root, 'configuration.env');
   const runner = {run(){assert.fail('configuration must not spawn a process');}};
   fs.writeFileSync(file, 'export TEST_VALUE=kept\n');
@@ -76,7 +76,7 @@ test('configuration adapter accepts data and refuses execution or cancelled work
   await assert.rejects(readEnvironment(runner, [file], {}, f.root, abort.signal), /external-command-failed/);
 });
 test('release fallback keeps empty build selector offline and rejects special file modes', t => {
-  const { releaseFallback } = require('../../dist/modules/host-lifecycle/lifecycle.service');
+  const { releaseFallback } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/lifecycle.service');
   const f = fixture(t), file = path.join(f.root, 'release');
   fs.writeFileSync(file, 'BOOTSTRAPPER_IMAGE=docker.io/example/system@sha256:' + 'a'.repeat(64) + '\nWIZARD_IMAGE=docker.io/example/wizard@sha256:' + 'b'.repeat(64) + '\n', { mode: 0o600 });
   assert.equal(releaseFallback(file, { SYSTEM_BOOTSTRAPPER_SKIP_BUILD: '' }).SYSTEM_BOOTSTRAPPER_SKIP_BUILD, '1');

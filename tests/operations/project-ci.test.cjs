@@ -1,7 +1,7 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');
 const fs=require('node:fs');const os=require('node:os');const path=require('node:path');
-const {EnvironmentLauncherService}=require('../../dist/modules/project-ci/environmentLauncher.service');
-const {BrowserCheckService}=require('../../dist/modules/project-ci/browserCheck.service');
+const {EnvironmentLauncherService}=require('../../apps/bootstrapper/dist/modules/project-ci/environmentLauncher.service');
+const {BrowserCheckService}=require('../../apps/bootstrapper/dist/modules/project-ci/browserCheck.service');
 const image='sha256:'+'a'.repeat(64),operation='b'.repeat(48),id='c'.repeat(64);
 const env={SYSTEM_WIZARD_ENVIRONMENT_IMAGE:image,SYSTEM_WIZARD_ENVIRONMENT_OPERATION:operation,CI_PROJECT_ID:'1',CI_PIPELINE_ID:'2',CI_JOB_ID:'3',CI_COMMIT_SHA:'d'.repeat(40),CI_MERGE_REQUEST_IID:'4'};
 function fixture(mode){const calls=[];const port={run:async(binary,args,options)=>{calls.push({binary,args,options});if(args[0]==='create'){if(mode==='occupied')throw Error('name occupied');return id;}if(args[0]==='container')return `${id} ${mode==='foreign'?'foreign':image} ${operation}`;if(args[0]==='start'&&mode==='failed')throw Error('helper failed');return '';}};return{calls,service:new EnvironmentLauncherService(port)};}
@@ -17,7 +17,7 @@ if(fail)await assert.rejects(service.run(root,{}),/browser failed/);else await s
 assert(cancelled);assert.equal(fs.readFileSync(path.join(root,'test-results/preview.log'),'utf8'),'preview diagnostic');
 });
 test('native diagnostic callback preserves bounded stdout and stderr',async()=>{
- const {ManagedChildProcess}=require('../../dist/common/runtime/managedChild');const chunks=[];
+ const {ManagedChildProcess}=require('../../apps/bootstrapper/dist/common/runtime/managedChild');const chunks=[];
  await new ManagedChildProcess().run(process.execPath,['-e','process.stdout.write("out");process.stderr.write("err")'],{cwd:process.cwd(),env:process.env,timeout:5000,output:chunk=>chunks.push(chunk.toString())});
  assert.equal(chunks.join('').split('').sort().join(''),'eorrtu');
 });
@@ -52,8 +52,8 @@ test('active source CI installs a regular local CLI package and uses its named c
  }
  assert(!fs.existsSync(path.join(root,'wizard/.gitlab/runtime/project-ci.cjs')));
 });
-const {DeliveryService}=require('../../dist/modules/project-ci/delivery.service');
-const {DeliverySessionService}=require('../../dist/modules/project-ci/deliverySession.service');
+const {DeliveryService}=require('../../apps/bootstrapper/dist/modules/project-ci/delivery.service');
+const {DeliverySessionService}=require('../../apps/bootstrapper/dist/modules/project-ci/deliverySession.service');
 const deliveryEnv={CI_PROJECT_ID:'1',CI_PIPELINE_ID:'2',CI_JOB_ID:'3',CI_COMMIT_SHA:'d'.repeat(40),CI_REGISTRY_IMAGE:'registry.example/group/project',CI_REGISTRY:'registry.example',CI_REGISTRY_USER:'job',CI_REGISTRY_PASSWORD:'private'};
 function deliveryFixture(t,mode='success'){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'delivery-ci-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));const calls=[];let builder='';
@@ -131,7 +131,7 @@ test('candidate verification keeps diagnostics and drains exact resources on bro
  }
 });
 test('starter application deployment transfers only exact ownership and refuses foreign or invalid targets',async t=>{
- const {ApplicationService}=require('../../dist/modules/project-ci/application.service');
+ const {ApplicationService}=require('../../apps/bootstrapper/dist/modules/project-ci/application.service');
  for(const mode of ['success','foreign','failed','invalid-log']){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'application-ci-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));fs.mkdirSync(path.join(root,'.system-bootstrapper'));fs.writeFileSync(path.join(root,'.system-bootstrapper/application-v2.json'),JSON.stringify({version:2,key:'app',environments:{review:{host:'review.example.test'},prod:{host:'app.example.test'}}}));
   const calls=[];let owner='';const id='e'.repeat(64);

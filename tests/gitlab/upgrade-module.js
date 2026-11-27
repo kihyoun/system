@@ -4,10 +4,10 @@ const {spawnSync}=require('node:child_process');
 const fs=require('node:fs'),os=require('node:os');
 require('../../node_modules/reflect-metadata');
 const {NestFactory}=require('../../node_modules/@nestjs/core');
-const {GitLabUpgradeModule}=require('../../dist/modules/gitlab-upgrade/gitlabUpgrade.module');
-const {GitLabUpgradeService}=require('../../dist/modules/gitlab-upgrade/gitlabUpgrade.service');
-const {UpgradeGuardianService}=require('../../dist/modules/gitlab-upgrade/guardian.service');
-const {parseContainer,parseCheckpoint,parseOwner,parseChild}=require('../../dist/modules/gitlab-upgrade/types');
+const {GitLabUpgradeModule}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/gitlabUpgrade.module');
+const {GitLabUpgradeService}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/gitlabUpgrade.service');
+const {UpgradeGuardianService}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/guardian.service');
+const {parseContainer,parseCheckpoint,parseOwner,parseChild}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/types');
 const base={sourceRevision:'a'.repeat(40),evidence:'/state/evidence.json',stateDir:'/state',persistentDir:'/operator/platform',checkpointDir:'/state/gitlab-upgrades/test',readyTimeoutSeconds:600};
 test('Nest creates independent upgrade sessions and validates options before executing injected commands',async(t)=>{
  const app=await NestFactory.createApplicationContext(GitLabUpgradeModule,{logger:false,abortOnError:false});
@@ -81,8 +81,8 @@ test('legacy executable validates CLI usage through the typed entry without open
  assert.equal(result.status,1);assert.equal(result.stdout,'');assert.match(result.stderr,/upgrade-usage-invalid|GitLab upgrade stopped/);assert(!result.stderr.includes('at '));
 });
 test('public prerequisite runs the accepted helper while preserving the previous controller identity',async t=>{
- const {release}=require('../../dist/modules/gitlab-upgrade/types');
- const {prerequisiteController}=require('../../dist/modules/host/publicGitlabPrerequisite.service');
+ const {release}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/types');
+ const {prerequisiteController}=require('../../apps/bootstrapper/dist/modules/host/publicGitlabPrerequisite.service');
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'public-prerequisite-evidence-'));
  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
  const candidate='sha256:'+'d'.repeat(64),old='sha256:'+'e'.repeat(64),serviceImage='sha256:'+'f'.repeat(64),
@@ -142,8 +142,8 @@ test('public prerequisite runs the accepted helper while preserving the previous
  }finally{await app.close();}
 });
 test('public prerequisite CLI and mount authority reject unreviewed commands and helper code overlays',async t=>{
- const {parsePublicGitlabInput}=require('../../dist/modules/host/publicGitlabPrerequisiteEntry');
- const {prerequisiteMountTarget}=require('../../dist/modules/host/publicGitlabPrerequisite.service');
+ const {parsePublicGitlabInput}=require('../../apps/bootstrapper/dist/modules/host/publicGitlabPrerequisiteEntry');
+ const {prerequisiteMountTarget}=require('../../apps/bootstrapper/dist/modules/host/publicGitlabPrerequisite.service');
  const common=['--checkout','/reviewed/source','--persistence-env','/private/storage.env','--directory','/platform/configuration/gitlab-prerequisites/to-2-0-0'];
  assert.equal(parsePublicGitlabInput([...common,'--operation','prepare','--target','2.0.0']).operation,'prepare');
  assert.equal(parsePublicGitlabInput([...common,'--operation','rollback','--confirm-checkpoint','a'.repeat(64),'--paired-checkpoint','/platform/recovery/controller-updates/retained']).pairedCheckpoint,'/platform/recovery/controller-updates/retained');
@@ -151,14 +151,14 @@ test('public prerequisite CLI and mount authority reject unreviewed commands and
   ['--operation','plan','--confirm-plan','a'.repeat(64)],['--operation','delete'],['--skip-tested-controller']])assert.throws(()=>parsePublicGitlabInput([...common,...extra]));
  for(const target of ['/','/system','/system/../system','/usr','/usr/local','/usr/local/bin','/usr/local/bin/node'])assert.throws(()=>prerequisiteMountTarget(target),/runtime-overlay/);
  for(const target of ['/state','/srv/gitlab/data','/usr/bin/docker','/operator/platform/runners'])assert.doesNotThrow(()=>prerequisiteMountTarget(target));
- const {publicGitlabHelperMain}=require('../../dist/modules/host/publicGitlabPrerequisiteHelperEntry');
- const {HostReleaseAuthorityService}=require('../../dist/modules/host/releaseAuthority.service');
- const {PublicUpgradePreparationService}=require('../../dist/modules/host/publicUpgradePreparation.service');
- const {PublicGitlabPrerequisiteService,prerequisiteController}=require('../../dist/modules/host/publicGitlabPrerequisite.service');
- const {ProjectsRoutingService}=require('../../dist/modules/projects-routing/projectsRouting.service');
- const {root:upgradeSourceRoot}=require('../../dist/modules/gitlab-upgrade/types');
- const privateInput=require('../../dist/modules/host/privateInput'),install=require('../../dist/modules/host/install');
- const {bytesSha}=require('../../dist/modules/host/releaseSelection.service');
+ const {publicGitlabHelperMain}=require('../../apps/bootstrapper/dist/modules/host/publicGitlabPrerequisiteHelperEntry');
+ const {HostReleaseAuthorityService}=require('../../apps/bootstrapper/dist/modules/host/releaseAuthority.service');
+ const {PublicUpgradePreparationService}=require('../../apps/bootstrapper/dist/modules/host/publicUpgradePreparation.service');
+ const {PublicGitlabPrerequisiteService,prerequisiteController}=require('../../apps/bootstrapper/dist/modules/host/publicGitlabPrerequisite.service');
+ const {ProjectsRoutingService}=require('../../apps/bootstrapper/dist/modules/projects-routing/projectsRouting.service');
+ const {root:upgradeSourceRoot}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/types');
+ const privateInput=require('../../apps/bootstrapper/dist/modules/host/privateInput'),install=require('../../apps/bootstrapper/dist/modules/host/install');
+ const {bytesSha}=require('../../apps/bootstrapper/dist/modules/host/releaseSelection.service');
  const filename='/state/gitlab-prerequisites/to-2-0-0/preparation.json',launchFile=path.join(path.dirname(filename),'launch-'+'a'.repeat(32)+'.json');
  const controller={Id:'1'.repeat(64),Name:'/system_bootstrapper_1',Image:'sha256:'+'2'.repeat(64),State:{Running:true},Config:{Labels:{'com.docker.compose.project':'system','com.docker.compose.service':'bootstrapper'}},HostConfig:{RestartPolicy:{Name:'always'}},Mounts:[]};
  const retained={format:'system-public-gitlab-prerequisite-v1',root:'/operator/platform',directory:'/operator/platform/configuration/gitlab-prerequisites/to-2-0-0',checkpointDir:'/operator/platform/configuration/gitlab-upgrades/public-to-2-0-0',metadata:{},proof:'',previous:{images:{controller:{imageId:controller.Image}}},controller:prerequisiteController(controller),timeout:600};
@@ -181,7 +181,7 @@ test('public prerequisite CLI and mount authority reject unreviewed commands and
   [ProjectsRoutingService,{reconstructProxyRuntime(root){assert.equal(root,upgradeSourceRoot);trace.push('project-proxy-runtime');}}],
  ]);
  t.mock.method(NestFactory,'createApplicationContext',async module=>{
-  const {ProjectsRoutingModule}=require('../../dist/modules/projects-routing/projectsRouting.module');
+  const {ProjectsRoutingModule}=require('../../apps/bootstrapper/dist/modules/projects-routing/projectsRouting.module');
   assert(Reflect.getMetadata('imports',module).includes(ProjectsRoutingModule));
   return {get(token){assert(providers.has(token));return providers.get(token);},async close(){trace.push('close');}};
  });
@@ -208,8 +208,8 @@ test('public prerequisite CLI and mount authority reject unreviewed commands and
  assert(!trace.includes('abort'));
 });
 test('completed paired rollback receipts permit a new owned controller ID but reject unverified recovery',t=>{
- const {pairedPrerequisiteRecovery,prerequisiteController}=require('../../dist/modules/host/publicGitlabPrerequisite.service');
- const {bytesSha}=require('../../dist/modules/host/releaseSelection.service');
+ const {pairedPrerequisiteRecovery,prerequisiteController}=require('../../apps/bootstrapper/dist/modules/host/publicGitlabPrerequisite.service');
+ const {bytesSha}=require('../../apps/bootstrapper/dist/modules/host/releaseSelection.service');
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'public-prerequisite-rebind-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const checkpoint=path.join(root,'recovery/controller-updates/retained'),main=path.join(root,'main.env'),
@@ -240,7 +240,7 @@ test('completed paired rollback receipts permit a new owned controller ID but re
  assert.doesNotThrow(()=>pairedPrerequisiteRecovery(retained,current,checkpoint,main));
 });
 test('shared native GitLab status reads durable receipts without requiring any live controller',t=>{
- const {upgradeStatus,upgradeChildOutcome}=require('../../dist/modules/gitlab-upgrade/status');
+ const {upgradeStatus,upgradeChildOutcome}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/status');
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'public-prerequisite-status-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  assert.deepEqual(upgradeStatus(root,root),{phase:'not-checkpointed',locked:false,checkpointSha256:undefined,planSha256:undefined});
@@ -265,12 +265,12 @@ test('shared native GitLab status reads durable receipts without requiring any l
  assert.throws(()=>upgradeStatus(root,root),/status-receipt-invalid/);
 });
 test('host prerequisite prepares public recovery payloads and launches only the pinned helper with private bounded inputs',async t=>{
- const {upgradeCommandFailureCodes}=require('../../dist/modules/gitlab-upgrade/commandFailurePolicy');
- const {PublicGitlabPrerequisiteService,prerequisiteController}=require('../../dist/modules/host/publicGitlabPrerequisite.service');
- const {HostPolicyError}=require('../../dist/modules/host/install');
- const {ProcessFailure}=require('../../dist/common/runtime/process');
- const {release}=require('../../dist/modules/gitlab-upgrade/types');
- const {bytesSha}=require('../../dist/modules/host/releaseSelection.service');
+ const {upgradeCommandFailureCodes}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/commandFailurePolicy');
+ const {PublicGitlabPrerequisiteService,prerequisiteController}=require('../../apps/bootstrapper/dist/modules/host/publicGitlabPrerequisite.service');
+ const {HostPolicyError}=require('../../apps/bootstrapper/dist/modules/host/install');
+ const {ProcessFailure}=require('../../apps/bootstrapper/dist/common/runtime/process');
+ const {release}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/types');
+ const {bytesSha}=require('../../apps/bootstrapper/dist/modules/host/releaseSelection.service');
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'public-prerequisite-host-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  let helperObservation;
@@ -384,8 +384,8 @@ test('host prerequisite prepares public recovery payloads and launches only the 
  }
 });
 test('future public fixture proves prerequisite authority without exporting unobserved candidate results',()=>{
- const {PublicUpgradePublicationService}=require('../../dist/modules/testing/publicUpgradePublication.service');
- const {HostReleaseAuthorityService}=require('../../dist/modules/host/releaseAuthority.service');
+ const {PublicUpgradePublicationService}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradePublication.service');
+ const {HostReleaseAuthorityService}=require('../../apps/bootstrapper/dist/modules/host/releaseAuthority.service');
  const input=require('../shared/public-upgrade-fixture').publicationFixture(),
   edge=require('../../config/releases/upgrade-paths.json').transitions.find(row=>row.databaseMigration),
   security=require('../../config/gitlab/security-release.json');

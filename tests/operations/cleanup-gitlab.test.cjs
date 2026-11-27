@@ -4,8 +4,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { GitlabCleanupBackend } = require('../../dist/modules/cleanup/gitlabCleanupBackend.js');
-const { ReleaseRetentionAuthority } = require('../../dist/modules/cleanup/releaseRetention.js');
+const { GitlabCleanupBackend } = require('../../apps/bootstrapper/dist/modules/cleanup/gitlabCleanupBackend.js');
+const { ReleaseRetentionAuthority } = require('../../apps/bootstrapper/dist/modules/cleanup/releaseRetention.js');
 
 const gitlab = 'https://git.example.invalid';
 const prefix = '/api/v4/projects/17';

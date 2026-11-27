@@ -4,9 +4,9 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {spawn}=require('node:child_process');
 const {once}=require('node:events');
 const {setTimeout:delay}=require('node:timers/promises');
-const {harvest,restore}=require('../../dist/modules/storage/copy');
-const {ProcessFailure,nativeProcess}=require('../../dist/common/runtime/process');
-const manifest=require('../../dist/modules/storage/manifest');
+const {harvest,restore}=require('../../apps/bootstrapper/dist/modules/storage/copy');
+const {ProcessFailure,nativeProcess}=require('../../apps/bootstrapper/dist/common/runtime/process');
+const manifest=require('../../apps/bootstrapper/dist/modules/storage/manifest');
 function fixture(t,options={}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'storage-copy-'));
   const saved={...process.env};t.after(()=>{fs.rmSync(root,{recursive:true,force:true});process.env=saved;});

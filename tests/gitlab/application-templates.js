@@ -1,8 +1,8 @@
 const assert = require('assert');
 const crypto = require('crypto');
-const {prepareApplication} = require('../../dist/modules/project-workflow/applicationTemplates');
-const {validateProject} = require('../../dist/modules/project-workflow/projectWorkflow');
-const logo = require('../../dist/common/configurationSignature').default.textLogo;
+const {prepareApplication} = require('../../apps/bootstrapper/dist/modules/project-workflow/applicationTemplates');
+const {validateProject} = require('../../apps/bootstrapper/dist/modules/project-workflow/projectWorkflow');
+const logo = require('../../apps/bootstrapper/dist/common/configurationSignature').default.textLogo;
 const settings = {
   PROJECT_NAME: 'templatecheck', USE_PROD_HOST: 'true', PROD_HOST: 'app.localhost',
   PROD_DOMAIN_MODE: '0', PROD_DEPLOY_MODE: '0', USE_BETA_HOST: 'false',

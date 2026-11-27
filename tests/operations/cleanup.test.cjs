@@ -4,11 +4,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const {CleanupService, CleanupExecutionFailure} = require('../../dist/modules/cleanup/cleanup.service');
-const {CleanupFiles} = require('../../dist/modules/cleanup/files');
-const {cleanupOptions} = require('../../dist/modules/cleanup/options');
-const {cleanupAuthority} = require('../../dist/modules/cleanup/authority');
-const {cleanupScopes} = require('../../dist/modules/cleanup/types');
+const {CleanupService, CleanupExecutionFailure} = require('../../apps/bootstrapper/dist/modules/cleanup/cleanup.service');
+const {CleanupFiles} = require('../../apps/bootstrapper/dist/modules/cleanup/files');
+const {cleanupOptions} = require('../../apps/bootstrapper/dist/modules/cleanup/options');
+const {cleanupAuthority} = require('../../apps/bootstrapper/dist/modules/cleanup/authority');
+const {cleanupScopes} = require('../../apps/bootstrapper/dist/modules/cleanup/types');
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),'cleanup-scope-'));

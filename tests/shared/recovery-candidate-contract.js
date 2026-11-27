@@ -867,7 +867,7 @@ test('cold Seed capture submits one authenticated backup, reconnects by journal 
 test('the fresh readonly manifest helper preserves the harvested image check without inheriting controller environment',async t=>{
   const f=coldSeedFixture(t),seed=path.join(f.input.directory,'seed'),snapshot=path.join(seed,'snapshots',f.status.seed.generation);
   for(const directory of ['srv','ssl','letsencrypt'])fs.mkdirSync(path.join(snapshot,directory),{recursive:true});
-  const manifest=require('../../dist/modules/storage/manifest').create(snapshot);
+  const manifest=require('../../apps/bootstrapper/dist/modules/storage/manifest').create(snapshot);
   manifest.gitlabImage='candidate-gitlab:under-test';
   fs.writeFileSync(path.join(snapshot,'manifest.json'),JSON.stringify(manifest));
   fs.symlinkSync('snapshots/'+f.status.seed.generation,path.join(seed,'current'));

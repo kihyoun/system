@@ -2,8 +2,8 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {spawnSync}=require('node:child_process');
-const api=require('../../dist/modules/host');
-const {nativeProcess}=require('../../dist/common/runtime/process');
+const api=require('../../apps/bootstrapper/dist/modules/host');
+const {nativeProcess}=require('../../apps/bootstrapper/dist/common/runtime/process');
 const controller='docker.io/example/system@sha256:'+'a'.repeat(64),wizard='docker.io/example/wizard@sha256:'+'b'.repeat(64);
 const id=n=>'sha256:'+n.repeat(64);
 function fixture(t,monorepo=false) {
@@ -152,7 +152,7 @@ test('reviewed upgrade graph resolves explicit paths and rejects unsafe migratio
 });
 test('storage selectors parse literal quotes without executing configuration',t=>{
  const f=fixture(t);
- const {environmentAssignments}=require('../../dist/common/runtime/environmentAssignments');
+ const {environmentAssignments}=require('../../apps/bootstrapper/dist/common/runtime/environmentAssignments');
  assert.deepEqual(environmentAssignments('NGINX_IMAGE=old\nunset NGINX_IMAGE OTHER # defaults\nLAST=value\n'),{NGINX_IMAGE:'',OTHER:'',LAST:'value'});
  for(const invalid of ['unset A; touch /tmp/file', 'unset $(command)', 'unset -- A', 'unset A && command'])assert.throws(()=>environmentAssignments(invalid));
  assert.deepEqual(environmentAssignments("# heading\nexport A='a b'\nB='a'\\''b'\nC=plain # note\nD=\"x\\$y\"\n"),{A:'a b',B:"a'b",C:'plain',D:'x$y'});

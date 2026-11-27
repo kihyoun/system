@@ -1,10 +1,10 @@
 'use strict';
-const {ProxyReloadService}=require('../../dist/modules/projects-routing/proxyReload.service');
+const {ProxyReloadService}=require('../../apps/bootstrapper/dist/modules/projects-routing/proxyReload.service');
 require('../../node_modules/reflect-metadata');
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {ProjectsRoutingService}=require('../../dist/modules/projects-routing/projectsRouting.service');
-const {LiteralConfiguration}=require('../../dist/modules/projects-routing/ports');
-const {ProcessFailure}=require('../../dist/common/runtime/process');
+const {ProjectsRoutingService}=require('../../apps/bootstrapper/dist/modules/projects-routing/projectsRouting.service');
+const {LiteralConfiguration}=require('../../apps/bootstrapper/dist/modules/projects-routing/ports');
+const {ProcessFailure}=require('../../apps/bootstrapper/dist/common/runtime/process');
 function fixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'typed-project-routing-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  for(const directory of ['config/system/.projects.env','config/system','config/gitlab','wizard','config/nginx-proxy/.projects','templates/wizard-environments'])fs.mkdirSync(path.join(root,directory),{recursive:true});
@@ -20,7 +20,7 @@ function fixture(t){
  return {root,calls,process,service:new ProjectsRoutingService(process,new LiteralConfiguration(),new ProxyReloadService(process)),command:{action:'reload',root,templates:path.join(root,'templates')}};
 }
 test('Nest routing module resolves the typed service and bounded configuration port',async()=>{
- const {NestFactory}=require('../../node_modules/@nestjs/core'),{ProjectsRoutingModule}=require('../../dist/modules/projects-routing/projectsRouting.module');
+ const {NestFactory}=require('../../node_modules/@nestjs/core'),{ProjectsRoutingModule}=require('../../apps/bootstrapper/dist/modules/projects-routing/projectsRouting.module');
  const app=await NestFactory.createApplicationContext(ProjectsRoutingModule,{logger:false});
  try{assert(app.get(ProjectsRoutingService) instanceof ProjectsRoutingService);}finally{await app.close();}
 });
@@ -31,8 +31,8 @@ test('literal configuration adapter reads settings without executing them and cl
 });
 test('start/reload/apply retain the signed default Wizard, one route, optional fragments and exact Compose settings',async t=>{
  const f=fixture(t);
- const {wizardConfiguration}=require('../../dist/api/projects/defaultWizard');
- const {readReceipt}=require('../../dist/modules/project-workflow/projectWorkflow');
+ const {wizardConfiguration}=require('../../apps/bootstrapper/dist/api/projects/defaultWizard');
+ const {readReceipt}=require('../../apps/bootstrapper/dist/modules/project-workflow/projectWorkflow');
  const crypto=require('node:crypto');
  const receipt={operation:'b'.repeat(48),defaultProject:true,template:'wizard',state:'pending',repository:{id:1,namespaceId:1,path:'root/wizard',defaultBranch:'main',systemProject:true}};
  const project=path.join(f.root,'config/system/.projects.env/.wizard.env');
@@ -42,7 +42,7 @@ test('start/reload/apply retain the signed default Wizard, one route, optional f
  const {NestFactory}=require('../../node_modules/@nestjs/core');
  let closed=0;
  t.mock.method(NestFactory,'createApplicationContext',async()=>({get(token){assert.equal(token,ProjectsRoutingService);return f.service;},async close(){closed++;}}));
- const {main}=require('../../dist/modules/projects-routing/entry');
+ const {main}=require('../../apps/bootstrapper/dist/modules/projects-routing/entry');
  f.service.run({...f.command,action:'proxies'});f.service.run({...f.command,action:'stop-proxies'});assert.equal(f.calls.length,0);
  const acme=fs.readFileSync(path.join(f.root,'templates/nginx/acme-http01.conf.template'));
  let originalTemplate;

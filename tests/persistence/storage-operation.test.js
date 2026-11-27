@@ -5,11 +5,11 @@ const os=require('node:os');
 const path=require('node:path');
 const {test}=require('node:test');
 const {execFileSync,spawnSync}=require('node:child_process');
-const {StorageService}=require('../../dist/modules/storage/storage.service');
-const {nativeProcess}=require('../../dist/common/runtime/process');
-const {normalizePreview}=require('../../dist/common/runtime/previewSettings');
+const {StorageService}=require('../../apps/bootstrapper/dist/modules/storage/storage.service');
+const {nativeProcess}=require('../../apps/bootstrapper/dist/common/runtime/process');
+const {normalizePreview}=require('../../apps/bootstrapper/dist/common/runtime/previewSettings');
 const storage=new StorageService(nativeProcess,normalizePreview);
-const operation=Object.assign({},...['validation','configuration','lease','helper'].map(name=>require('../../dist/modules/storage/'+name)),{
+const operation=Object.assign({},...['validation','configuration','lease','helper'].map(name=>require('../../apps/bootstrapper/dist/modules/storage/'+name)),{
   inside:spec=>storage.inside(spec),launch:(operation,options)=>storage.launch(operation,options),
 });
 const mounts='1 0 0:1 / / rw - overlay overlay rw\n2 1 8:2 / /external-seed rw - ext4 /dev/vdb rw\n';

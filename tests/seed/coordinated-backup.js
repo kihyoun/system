@@ -4,9 +4,9 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const backup=require('../../dist/modules/storage/coordinatedBackup');
-const seedOperation=require('../../dist/modules/storage/lease');
-const {normalizePreview}=require('../../dist/common/runtime/previewSettings');
+const backup=require('../../apps/bootstrapper/dist/modules/storage/coordinatedBackup');
+const seedOperation=require('../../apps/bootstrapper/dist/modules/storage/lease');
+const {normalizePreview}=require('../../apps/bootstrapper/dist/common/runtime/previewSettings');
 const logo=fs.readFileSync(path.join(__dirname,'../../src/common/configurationSignature.ts'),'utf8').match(/return `([\s\S]*?)`;/)[1];
 function fixture(run) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'coordinated-backup-'));

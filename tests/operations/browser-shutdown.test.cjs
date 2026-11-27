@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const {BrowserSmokeService} = require('../../dist/modules/project-ci/browserSmoke.service');
+const {BrowserSmokeService} = require('../../apps/bootstrapper/dist/modules/project-ci/browserSmoke.service');
 
 test('browser cancellation awaits one close and retains the verification failure if close also fails', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-ownership-'));

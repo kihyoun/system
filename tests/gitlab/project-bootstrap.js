@@ -15,7 +15,7 @@ fs.mkdirSync(path.join(root,'bin'));
 fs.mkdirSync(path.join(root,'state'));
 fs.symlinkSync(path.resolve(__dirname,'../../node_modules'),path.join(root,'node_modules'),'dir');
 const sourceRoot=path.resolve(__dirname,'../..');
-const {publicPackagePayload,verifyPublicPayload}=require('../../dist/common/publicPayload');
+const {publicPackagePayload,verifyPublicPayload}=require('../../apps/bootstrapper/dist/common/publicPayload');
 for(const name of [...publicPackagePayload,'assets/public-runtime.json','assets/wizard-source/snapshot.json']){
  const target=path.join(root,name);fs.mkdirSync(path.dirname(target),{recursive:true});fs.copyFileSync(path.join(sourceRoot,name),target);
 }
@@ -51,7 +51,7 @@ const bootstrap = require(path.join(api, '../modules/project-workflow/projectWor
 const logo = require(path.join(root,'dist/common/configurationSignature')).default.textLogo;
 // Use the exact pinned Wizard Fetch parser and ProjectConfig serializer. Only
 // browser/storage dependencies and MobX observation are inert in this fixture.
-const snapshot = require('../../dist/modules/source-preparation/wizardSource.service').validate(JSON.parse(fs.readFileSync(
+const snapshot = require('../../apps/bootstrapper/dist/modules/source-preparation/wizardSource.service').validate(JSON.parse(fs.readFileSync(
   path.resolve(__dirname, '../../assets/wizard-source/snapshot.json'), 'utf8')));
 const ts = require('../../node_modules/typescript');
 const wizardModules = new Map();
@@ -104,7 +104,7 @@ function request(route, token, body) {
   });
 }
 async function nativeProvisionContracts() {
-  const {ProjectProvisionService}=require('../../dist/modules/gitlab-provision/projectProvision.service');
+  const {ProjectProvisionService}=require('../../apps/bootstrapper/dist/modules/gitlab-provision/projectProvision.service');
   const payload={action:'create',projectKey:'application',namespaceId:'7',operation:'owned-operation',template:'angular',templateVersion:1,ci:'original generated CI',files:[{action:'create',file_path:'starter.ts',content:'initial starter'}]};
   const binding={id:42,namespaceId:7,path:'team/application',webUrl:'https://gitlab.example.test/team/application',defaultBranch:'main',pipelineUrl:'https://gitlab.example.test/team/application/-/pipelines',ciPath:'.system-bootstrapper/ci.yml',template:'angular',templateVersion:1,generatedCi:payload.ci,deploymentState:'awaiting-pipeline'};
   function fixture(){
@@ -299,7 +299,7 @@ async function nativeProvisionContracts() {
   for(const status of [400,409,403]){f=fixture();f.state.exists=false;f.state.createStatus=status;const result=await f.invoke();assert.equal(result.state,'failed');assert.equal(result.conflict,status!==403);assert.equal(f.state.requests.filter(row=>row.method!=='GET').length,1);}
   f=fixture();assert.equal((await f.invoke({...payload,projectKey:'application\n'})).state,'failed');assert.equal(f.state.requests.length,0);
   const {NestFactory}=require('../../node_modules/@nestjs/core');
-  const {GitlabProvisionModule}=require('../../dist/modules/gitlab-provision/gitlabProvision.module');
+  const {GitlabProvisionModule}=require('../../apps/bootstrapper/dist/modules/gitlab-provision/gitlabProvision.module');
   const app=await NestFactory.createApplicationContext(GitlabProvisionModule,{logger:false,abortOnError:false});
   try{assert(app.get(ProjectProvisionService) instanceof ProjectProvisionService);}finally{await app.close();}
   console.log('Native project provisioning: paginated read-only discovery, exact resume identity, unchanged edited source, bounded effective protected-branch authorization, creation races, interrupted writes and pipeline retry reconciliation passed.');

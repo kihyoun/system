@@ -7,13 +7,13 @@ const os=require('node:os');
 const path=require('node:path');
 const {execFileSync,spawnSync}=require('node:child_process');
 const {NestFactory}=require('@nestjs/core');
-const {StorageModule}=require('../../dist/modules/storage/storage.module');
-const {StorageService}=require('../../dist/modules/storage/storage.service');
-const {StorageLease,assertHelperReleased}=require('../../dist/modules/storage/lease');
-const {importFreshConfiguration}=require('../../dist/modules/storage/configuration');
-const {dockerRun,runStorageHelper}=require('../../dist/modules/storage/helper');
-const {ProcessFailure}=require('../../dist/common/runtime/process');
-const manifest=require('../../dist/modules/storage/manifest');
+const {StorageModule}=require('../../apps/bootstrapper/dist/modules/storage/storage.module');
+const {StorageService}=require('../../apps/bootstrapper/dist/modules/storage/storage.service');
+const {StorageLease,assertHelperReleased}=require('../../apps/bootstrapper/dist/modules/storage/lease');
+const {importFreshConfiguration}=require('../../apps/bootstrapper/dist/modules/storage/configuration');
+const {dockerRun,runStorageHelper}=require('../../apps/bootstrapper/dist/modules/storage/helper');
+const {ProcessFailure}=require('../../apps/bootstrapper/dist/common/runtime/process');
+const manifest=require('../../apps/bootstrapper/dist/modules/storage/manifest');
 function fixture(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'storage-service-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return root;}
 test('Nest service and standalone entry use the same startup barrier and busy exit code',async t=>{
   const root=fixture(t),environment={...process.env,SYSTEM_CONFIG_DIR:root};

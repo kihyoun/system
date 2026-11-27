@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
-const {validateBackup} = require('../../dist/modules/storage/configuration');
+const {validateBackup} = require('../../apps/bootstrapper/dist/modules/storage/configuration');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'configuration-zip-contract-'));
 const cube = fs.readFileSync(path.join(__dirname, '../../config/system/.docker.env.example')).subarray(0, 1184);
 // Python emits actual old/new ZIPs, not a mocked unzip listing.

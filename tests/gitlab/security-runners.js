@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
-const {Upgrade,release,runnerAssignment,runnerSelection,imageAssignment,runnerHelper,runnerCheckpoint,atomic,run}=require('../../dist/modules/gitlab-upgrade/compatibility');
+const {Upgrade,release,runnerAssignment,runnerSelection,imageAssignment,runnerHelper,runnerCheckpoint,atomic,run}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/compatibility');
 const example=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),'utf8');
 const imageIds=Object.fromEntries([release.fromImage,release.toImage,release.runner.fromImage,release.runner.toImage,release.runner.fromHelperImage,release.runner.helperImage].map((ref,i)=>[ref,'sha256:'+String(i+1).repeat(64)]));
 function fixture(t,retainedTag=false){

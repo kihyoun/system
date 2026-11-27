@@ -1,10 +1,10 @@
 'use strict';
 const assert = require('assert');
-const {environmentHash, validate, sha} = require('../../dist/modules/project-lifecycle/systemBetaBinding');
-const {plan} = require('../../dist/modules/project-lifecycle/systemBetaPlan');
-const {request} = require('../../dist/modules/project-lifecycle/systemBetaSession');
-const {parse} = require('../../dist/modules/project-lifecycle/environmentRuntime');
-const state = require('../../dist/modules/project-lifecycle/state');
+const {environmentHash, validate, sha} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaBinding');
+const {plan} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaPlan');
+const {request} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaSession');
+const {parse} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/environmentRuntime');
+const state = require('../../apps/bootstrapper/dist/modules/project-lifecycle/state');
 const copy = value => JSON.parse(JSON.stringify(value));
 const operation = 'a'.repeat(48), sourceCommit = 'b'.repeat(40), wizardSourceTree = 'c'.repeat(40);
 const environment = {version: 1, phase: 'ready', managementMode: 'source-primary', operation,

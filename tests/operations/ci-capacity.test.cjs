@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { checkCapacity, measureDockerStorage } = require('../../dist/modules/cleanup/capacity');
+const { checkCapacity, measureDockerStorage } = require('../../apps/bootstrapper/dist/modules/cleanup/capacity');
 
 const gib = 1024 ** 3;
 
@@ -19,7 +19,7 @@ test('capacity measures workspace and actual Docker storage separately and fails
   const process = {
     async run(binary, args) {
       assert.equal(binary, 'docker');
-      const authority=require('../../dist/modules/cleanup/authority').cleanupAuthority(context.env);
+      const authority=require('../../apps/bootstrapper/dist/modules/cleanup/authority').cleanupAuthority(context.env);
       const volume='system-ci-capacity-'+authority.slice(0,24)+'-27';
       if(args[0]==='volume') {
         if(args[1]==='create'){assert.equal(args.at(-1),volume);return volume;}

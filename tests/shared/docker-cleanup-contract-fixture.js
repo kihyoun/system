@@ -1,6 +1,6 @@
 'use strict';
 
-const {cleanupAuthority}=require('../../dist/modules/cleanup/authority');
+const {cleanupAuthority}=require('../../apps/bootstrapper/dist/modules/cleanup/authority');
 const containerId='b'.repeat(64);
 const imageId='sha256:'+'c'.repeat(64);
 const created='2025-01-01T00:00:00Z';

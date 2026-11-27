@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {BuildToolsService,runtimePackages}=require('../../dist/modules/host-bootstrap/buildTools.service');
+const {BuildToolsService,runtimePackages}=require('../../apps/bootstrapper/dist/modules/host-bootstrap/buildTools.service');
 const checkout=path.resolve(__dirname,'../..');
 test('reviewed trust replaces old roots and hash links only after hash verification',()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'host-build-trust-'));

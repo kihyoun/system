@@ -2,9 +2,9 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { cleanupAuthority } = require('../../dist/modules/cleanup/authority');
-const { DockerCleanupBackend } = require('../../dist/modules/cleanup/dockerCleanup');
-const { createRunnerCacheEligibility } = require('../../dist/modules/cleanup/dockerRunnerCache');
+const { cleanupAuthority } = require('../../apps/bootstrapper/dist/modules/cleanup/authority');
+const { DockerCleanupBackend } = require('../../apps/bootstrapper/dist/modules/cleanup/dockerCleanup');
+const { createRunnerCacheEligibility } = require('../../apps/bootstrapper/dist/modules/cleanup/dockerRunnerCache');
 
 const env = { CI_SERVER_URL: 'https://gitlab.example.test' };
 const projectId = '19';
