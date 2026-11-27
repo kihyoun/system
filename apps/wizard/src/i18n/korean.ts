@@ -4,6 +4,11 @@ import { nativeOperationKorean } from './nativeOperationMessages';
 const korean: Record<string, string> = {
   ...routingKorean,
   ...nativeOperationKorean,
+  '6.6 Host firewall and security': '6.6 호스트 방화벽과 보안',
+  'Host console or an explicitly trusted SSH connection and the selected installation.':
+    '선택한 설치의 호스트 콘솔이나 명시적으로 허용한 SSH 연결에 접근할 수 있어야 합니다.',
+  'You can inspect the active policy, manage trusted sources and recover a previous firewall configuration.':
+    '활성 정책을 확인하고 신뢰하는 출발지를 관리하며 이전 방화벽 설정을 복구할 수 있습니다.',
   '6.5 Cleanup and CI capacity': '6.5 정리 및 CI 용량',
   'A reviewed checkout, the System CLI, Docker and Buildx, and the GitLab project and runner daemon you intend to inspect.':
     '검토된 체크아웃, System CLI, Docker, Buildx, 그리고 점검할 GitLab 프로젝트와 러너 데몬이 필요합니다.',

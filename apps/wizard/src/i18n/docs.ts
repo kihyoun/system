@@ -1,4 +1,9 @@
 const docs: Record<string, string> = {
+  '6.6 Host firewall and security': '6.6 Host-Firewall und Sicherheit',
+  'Host console or an explicitly trusted SSH connection and the selected installation.':
+    'Zugang zur Hostkonsole oder eine ausdrücklich zugelassene SSH-Verbindung zur gewählten Installation.',
+  'You can inspect the active policy, manage trusted sources and recover a previous firewall configuration.':
+    'Sie können die aktive Richtlinie prüfen, vertrauenswürdige Quellen verwalten und eine frühere Firewall-Konfiguration wiederherstellen.',
   '6.5 Cleanup and CI capacity': '6.5 Bereinigung und CI-Kapazität',
   'A reviewed checkout, the System CLI, Docker and Buildx, and the GitLab project and runner daemon you intend to inspect.':
     'Ein geprüfter Checkout, die System-CLI, Docker und Buildx sowie das GitLab-Projekt und der Runner-Daemon, die Sie prüfen möchten.',
