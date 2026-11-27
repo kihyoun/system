@@ -60,17 +60,18 @@ export class BrowserSmokeService {
     const evidence = env.WIZARD_EVIDENCE_DIR || '/evidence';
     fs.mkdirSync(evidence, { recursive: true });
     const browser = await driver.chromium.launch({ headless: true });
+    let closing: Promise<void> | undefined;
+    const close = () => (closing ??= browser.close());
     const cancel = () => {
-      void browser.close();
+      // The owner awaits this same attempt in finally, including a failed close.
+      void close().catch(() => undefined);
     };
     signal?.addEventListener('abort', cancel, { once: true });
 
-    if (signal?.aborted) {
-      cancel();
-    }
-
+    let primaryFailure: { error: unknown } | undefined;
     let page: SmokePage | undefined;
     try {
+      signal?.throwIfAborted();
       page = await browser.newPage({ reducedMotion: 'reduce' });
       await page.route('**/*', (route) =>
         new URL(route.request().url()).origin === base.origin ? route.continue() : route.abort(),
@@ -196,6 +197,8 @@ export class BrowserSmokeService {
         }),
       );
     } catch (error) {
+      primaryFailure = { error };
+
       if (page) {
         await page
           .screenshot({ path: path.join(evidence, 'failure.png'), fullPage: true })
@@ -205,7 +208,19 @@ export class BrowserSmokeService {
       throw error;
     } finally {
       signal?.removeEventListener('abort', cancel);
-      await browser.close();
+      try {
+        await close();
+      } catch (cleanupError) {
+        if (primaryFailure) {
+          throw new AggregateError(
+            [primaryFailure.error, cleanupError],
+            'Browser verification and browser shutdown failed.',
+            { cause: primaryFailure.error },
+          );
+        }
+
+        throw cleanupError;
+      }
     }
   }
 }
