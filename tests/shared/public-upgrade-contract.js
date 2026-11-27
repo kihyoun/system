@@ -394,6 +394,8 @@ test('future publication config digests come from verified saved archive bytes i
 test('preparation diagnostics expose only bounded source-owned failure codes', () => {
   assert.match(preparationFailure(Error('previous-public-image-identity-mismatch')), /failed: previous-public-image-identity-mismatch;/);
   assert.match(preparationFailure(Error('previous-public-manifest-identity-mismatch')), /failed: previous-public-manifest-identity-mismatch;/);
+  assert.equal(preparationFailure(Error('public-upgrade-source-archive-failed')),
+    'Candidate image preparation failed: public-upgrade-source-archive-failed; see public build log.');
   const {requireCandidateFirewall}=require('../../apps/bootstrapper/dist/modules/ci/contextSelection');
   const marker='apps/bootstrapper/src/modules/firewall/rules.ts';
   assert.throws(()=>requireCandidateFirewall([marker,'operator-private-input'],'system-monorepo-v2'),error=>{
@@ -403,45 +405,161 @@ test('preparation diagnostics expose only bounded source-owned failure codes', (
   assert.equal(preparationFailure(Error('secret token and private upstream output')),
     'Candidate image preparation failed: candidate-preparation-failed; see public build log.');
 });
-test('source preparation keeps exact target and previous Git objects with a clean native checkout', () => {
+function sourcePreparationFixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'public-upgrade-source-contract-'));
-  try {
-    const origin = path.join(directory, 'origin'), output = path.join(directory, 'output');
-    fs.mkdirSync(origin); fs.mkdirSync(output);
-    const git = args => execFileSync('git', ['-C', origin, ...args], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
-    git(['init']);
-    fs.writeFileSync(path.join(origin, 'VERSION'), edge.to + '\n');
-    git(['add', 'VERSION']);
-    git(['update-index', '--add', '--cacheinfo', '160000,' + 'c'.repeat(40) + ',wizard']);
-    git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Prepared source']);
-    const previous = {source: {repository: origin, revision: git(['rev-parse', 'HEAD']), tree: git(['rev-parse', 'HEAD^{tree}']), wizardRevision: 'c'.repeat(40)}};
-    git(['rm', '--cached', 'wizard']);
-    fs.mkdirSync(path.join(origin, 'apps/wizard'), {recursive: true});
-    fs.writeFileSync(path.join(origin, 'apps/wizard/index.html'), '<html>native Wizard</html>\n');
-    git(['add', 'apps/wizard']);
-    git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Nested source']);
-    const revision = git(['rev-parse', 'HEAD']);
-    const execute = (command, args, options) => {
-      const sourceRoot = path.resolve(__dirname, '../..');
-      return execFileSync(command, args.map(value => value === sourceRoot ? origin : value), options);
-    };
-    const prepared = prepareSource(output, previous, {...process.env, CI_COMMIT_SHA: revision}, execute);
-    assert.match(prepared.sha256, /^[a-f0-9]{64}$/);
-    const restored = path.join(directory, 'restored'); fs.mkdirSync(restored);
-    execFileSync('tar', ['-xzf', prepared.archive, '-C', restored]);
-    assert.equal(execFileSync('git', ['-C', restored, 'rev-parse', 'HEAD'], {encoding: 'utf8'}).trim(), revision);
-    assert.equal(execFileSync('git', ['-C', restored, 'status', '--porcelain'], {encoding: 'utf8'}), '');
-    assert.equal(fs.readFileSync(path.join(restored, 'VERSION'), 'utf8').trim(), edge.to);
-    const clean = path.join(directory, 'quickstart'), repository = 'https://github.com/example/system.git';
-    const env = {...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.file://' + restored + '.insteadOf', GIT_CONFIG_VALUE_0: repository};
-    execFileSync('git', ['-c', 'core.hooksPath=/dev/null', 'clone', '--no-checkout', '--', repository, clean], {env, stdio: 'pipe'});
-    execFileSync('git', ['-C', clean, '-c', 'core.hooksPath=/dev/null', 'checkout', '--detach', revision], {env, stdio: 'pipe'});
-    const identity = args => execFileSync('git', ['-C', clean, ...args], {encoding: 'utf8', stdio: 'pipe'}).trim();
-    assert.equal(identity(['rev-parse', 'HEAD^{tree}']), git(['rev-parse', 'HEAD^{tree}']));
-    assert.equal(identity(['ls-tree', 'HEAD', 'wizard', 'apps/wizard']), git(['ls-tree', 'HEAD', 'wizard', 'apps/wizard']));
-    assert.equal(identity(['config', '--get', 'remote.origin.url']), repository);
-  } finally { fs.rmSync(directory, {recursive: true, force: true}); }
+  t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+  const origin = path.join(directory, 'origin'), output = path.join(directory, 'output');
+  fs.mkdirSync(origin); fs.mkdirSync(output);
+  const gitEnv = {...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_COUNT: '0', GIT_CONFIG_PARAMETERS: '', GIT_ALLOW_PROTOCOL: 'file'};
+  const git = (checkout, args, env = gitEnv) =>
+    execFileSync('git', ['-C', checkout, ...args], {env, encoding: 'utf8', stdio: 'pipe'}).trim();
+  const commit = message => git(origin, ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Fixture',
+    '-c', 'user.email=fixture@example.invalid', 'commit', '-m', message]);
+  git(origin, ['init']);
+  fs.writeFileSync(path.join(origin, 'VERSION'), edge.from + '\n');
+  git(origin, ['add', 'VERSION']);
+  const wizardRevision = 'c'.repeat(40);
+  git(origin, ['update-index', '--add', '--cacheinfo', '160000,' + wizardRevision + ',wizard']);
+  commit('Prepared source');
+  const previous = {source: {repository: origin, revision: git(origin, ['rev-parse', 'HEAD']),
+    tree: git(origin, ['rev-parse', 'HEAD^{tree}']), wizardRevision}};
+  git(origin, ['rm', '--cached', 'wizard']);
+  fs.writeFileSync(path.join(origin, 'VERSION'), edge.to + '\n');
+  fs.mkdirSync(path.join(origin, 'apps/wizard'), {recursive: true});
+  fs.writeFileSync(path.join(origin, 'apps/wizard/index.html'), '<html>native Wizard</html>\n');
+  git(origin, ['add', 'VERSION', 'apps/wizard']);
+  commit('Nested source');
+  const revision = git(origin, ['rev-parse', 'HEAD']);
+  const sourceRoot = path.resolve(__dirname, '../..');
+  const execute = (command, args, options) =>
+    execFileSync(command, args.map(value => value === sourceRoot ? origin : value), options);
+  return {directory, origin, output, previous, revision, gitEnv, git, execute};
+}
+test('source preparation keeps exact target and previous Git objects and disables automatic maintenance for both shallow fetches', t => {
+  const {directory, origin, output, previous, revision, gitEnv, git, execute} = sourcePreparationFixture(t);
+  const trace = path.join(directory, 'fetch-trace.jsonl');
+  const prepared = prepareSource(output, previous, {...gitEnv, CI_COMMIT_SHA: revision, GIT_TRACE2_EVENT: trace}, execute);
+  assert.equal(prepared.sha256, crypto.createHash('sha256').update(fs.readFileSync(prepared.archive)).digest('hex'));
+  const restored = path.join(directory, 'restored');
+  fs.mkdirSync(restored);
+  execFileSync('tar', ['-xzf', prepared.archive, '-C', restored]);
+  const wizardEntries = commit => ['ls-tree', commit, 'wizard', 'apps/wizard'];
+  for (const commit of [revision, previous.source.revision]) {
+    assert.equal(git(restored, ['rev-parse', '--verify', commit + '^{commit}']), commit);
+    assert.equal(git(restored, ['rev-parse', commit + '^{tree}']), git(origin, ['rev-parse', commit + '^{tree}']));
+    assert.equal(git(restored, wizardEntries(commit)), git(origin, wizardEntries(commit)));
+  }
+  assert.equal(git(restored, ['rev-parse', 'HEAD']), revision);
+  assert.equal(git(restored, ['status', '--porcelain']), '');
+  assert.equal(fs.readFileSync(path.join(restored, 'VERSION'), 'utf8').trim(), edge.to);
+  assert.equal(fs.readFileSync(path.join(restored, 'apps/wizard/index.html'), 'utf8'), '<html>native Wizard</html>\n');
+
+  const clean = path.join(directory, 'quickstart'), repository = 'https://github.com/example/system.git';
+  const cloneEnv = {...gitEnv, GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'url.file://' + restored + '.insteadOf', GIT_CONFIG_VALUE_0: repository};
+  git(directory, ['-c', 'core.hooksPath=/dev/null', 'clone', '--no-checkout', '--', repository, clean], cloneEnv);
+  git(clean, ['-c', 'core.hooksPath=/dev/null', 'checkout', '--detach', revision]);
+  assert.equal(git(clean, ['rev-parse', 'HEAD']), revision);
+  assert.equal(git(clean, ['rev-parse', 'HEAD^{tree}']), git(origin, ['rev-parse', 'HEAD^{tree}']));
+  assert.equal(git(clean, wizardEntries('HEAD')), git(origin, wizardEntries('HEAD')));
+  assert.equal(git(clean, ['status', '--porcelain']), '');
+  assert.equal(git(clean, ['config', '--get', 'remote.origin.url']), repository);
+
+  const events = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const shallowFetches = events.filter(event => event.event === 'start' &&
+    event.argv.includes('fetch') && event.argv.includes('--depth=1'));
+  assert.deepEqual(shallowFetches.map(event => event.argv.at(-1)), [revision, previous.source.revision]);
+  const maintenance = shallowFetches.flatMap(fetch => events.filter(event =>
+    event.event === 'child_start' && event.sid === fetch.sid && event.argv.includes('--auto') &&
+    (event.argv.includes('maintenance') || event.argv.includes('gc')))
+    .map(event => ({revision: fetch.argv.at(-1), command: event.argv})));
+  assert.deepEqual(maintenance, [], 'neither shallow fetch starts automatic maintenance');
+});
+test('source preparation leaves no partial archive and preserves a verified archive after a tar failure', async t => {
+  const {directory, output, previous, revision, gitEnv, execute} = sourcePreparationFixture(t);
+  const env = {...gitEnv, CI_COMMIT_SHA: revision};
+  const archiveFailure = 'public-upgrade-source-archive-failed';
+  const partial = Buffer.from('partial archive');
+  const nativeTarFailure = Object.assign(Error('tar: /private/source/.git/objects/pack/tmp_pack: File removed before we read it'),
+    {status: 1, stderr: Buffer.from('private upstream output')});
+  let tarAttempts = 0;
+  const failTar = (command, args, options) => {
+    if (command !== 'tar' || args[0] !== '-czf') {
+      return execute(command, args, options);
+    }
+    tarAttempts++;
+    fs.writeFileSync(args[1], partial);
+    throw nativeTarFailure;
+  };
+  function checkFailure(destination, tar = failTar) {
+    let failure;
+    const before = tarAttempts;
+    try {
+      prepareSource(destination, previous, env, tar);
+    } catch (error) {
+      failure = error;
+    }
+    assert.equal(tarAttempts, before + 1);
+    return failure;
+  }
+  function checkDiagnostic(failure) {
+    assert.equal(failure?.message, archiveFailure);
+    assert.equal(preparationFailure(failure),
+      'Candidate image preparation failed: public-upgrade-source-archive-failed; see public build log.');
+  }
+
+  await t.test('no partial output on the first attempt', () => {
+    const firstOutput = path.join(directory, 'first-output');
+    fs.mkdirSync(firstOutput);
+    const failure = checkFailure(firstOutput);
+    assert.deepEqual(fs.readdirSync(firstOutput), []);
+    checkDiagnostic(failure);
+  });
+  await t.test('a retry preserves the published archive byte for byte', () => {
+    const prepared = prepareSource(output, previous, env, execute);
+    const bytes = fs.readFileSync(prepared.archive);
+    assert.equal(prepared.sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
+    const failure = checkFailure(output);
+    assert.ok(fs.readFileSync(prepared.archive).equals(bytes), 'the verified archive retains its original bytes');
+    assert.deepEqual(fs.readdirSync(output), [path.basename(prepared.archive)]);
+    checkDiagnostic(failure);
+  });
+  await t.test('secondary cleanup failure preserves the original tar failure and emits a fixed notice', child => {
+    const cleanupOutput = path.join(directory, 'cleanup-output');
+    fs.mkdirSync(cleanupOutput);
+    let staging;
+    let cleanupAttempts = 0;
+    let stderr = '';
+    const rmSync = fs.rmSync;
+    const remove = child.mock.method(fs, 'rmSync', (target, options) => {
+      if (target === staging && path.dirname(target) === cleanupOutput) {
+        cleanupAttempts++;
+        throw Error('private cleanup failure');
+      }
+      return rmSync(target, options);
+    });
+    const write = child.mock.method(process.stderr, 'write', bytes => {
+      stderr += bytes.toString();
+      return true;
+    });
+    let failure;
+    try {
+      failure = checkFailure(cleanupOutput, (command, args, options) => {
+        if (command === 'tar' && args[0] === '-czf') {
+          staging = path.dirname(args[1]);
+        }
+        return failTar(command, args, options);
+      });
+    } finally {
+      write.mock.restore();
+      remove.mock.restore();
+    }
+    assert.equal(cleanupAttempts, 1);
+    checkDiagnostic(failure);
+    assert.equal(failure.cause, nativeTarFailure);
+    assert.equal(stderr, 'Public upgrade source cleanup failed.\n');
+  });
 });
 test('same candidate drives real CLI operations, interrupted offline recovery and restart before recording evidence', async () => {
   const metadata = fixture(), events = [], reconciliations = [];

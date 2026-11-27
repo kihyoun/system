@@ -64,6 +64,13 @@ the check and its elapsed time. A native failure adds the recognized operation,
 exit status, signal and whether its outcome is uncertain. Phase-specific
 evidence and JUnit reports remain under `test-results/e2e/`.
 
+If `prepare-candidate-images` fails, read
+`test-results/successor/image-preparation-<job-id>-failure.json`.
+Its `operation` identifies the build, image transfer, probe or upgrade preparation
+step that was running. Its `code` records the sanitized failure. For
+`public-upgrade-source-archive-failed`, the preparer keeps any previously
+completed archive until its replacement has been written and checksummed.
+
 For a public upgrade, inspect `system-bootstrapper upgrade --operation status`
 with the saved plan directory. An interrupted or failed apply records
 `lastActivePhase` and, when available, a structured native failure. The CLI

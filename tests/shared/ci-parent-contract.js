@@ -4,6 +4,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {createHash}=require('node:crypto');
+const {spawnSync}=require('node:child_process');
 const {containerId,containerRow}=require('./docker-cleanup-contract-fixture');
 const {ContainerCheckService}=require('../../apps/bootstrapper/dist/modules/ci/containerCheck.service');
 const {ManagedChildProcess}=require('../../apps/bootstrapper/dist/common/runtime/managedChild');
@@ -177,6 +178,76 @@ test('candidate image uses the same lifecycle and invokes typed runtime validati
  assert.equal(calls.some(c=>c.args[0]==='cp'),false);
  assert.equal(JSON.parse(fs.readFileSync(path.join(root,'test-results/candidate-image/image.json'))).revision,env.CI_COMMIT_SHA);
  assert.match(fs.readFileSync(path.join(root,'test-results/candidate-image/junit.xml'),'utf8'),/failures="0"/);
+});
+
+test('candidate preparation reports its operation on stderr and preserves its failure status',()=>{
+ const result=spawnSync(process.execPath,[path.join(__dirname,'../e2e/prepare-images.js')],{
+  encoding:'utf8',env:{CI_PROJECT_ID:'private-project/invalid',CI_JOB_TOKEN:'private-job-token',PATH:''},
+ });
+ assert.ifError(result.error);
+ assert.equal(result.status,1);
+ assert.equal(result.stdout,'');
+ assert.equal(result.stderr,
+  'Candidate image preparation operation: verify-candidate-context\n'+
+  'Candidate image preparation failed: candidate-preparation-failed; see public build log. Operation: verify-candidate-context.\n');
+});
+
+test('candidate preparation retains only the fixed public-upgrade source failure codes',()=>{
+ const {preparationFailure}=require('../e2e/prepare-images');
+ for(const code of ['public-upgrade-source-archive-failed','public-upgrade-source-cleanup-failed']){
+  const error=Object.assign(Error(code),{stderr:'private path and credentials'});
+  assert.equal(preparationFailure(error),'Candidate image preparation failed: '+code+'; see public build log.');
+  assert.equal(preparationFailure(Error(code+' private details')),
+   'Candidate image preparation failed: candidate-preparation-failed; see public build log.');
+ }
+});
+
+test('managed candidate preparation retains a private bounded failure receipt',t=>{
+ const {root,env}=fixture(t);
+ const report=path.join(root,'test-results/successor');
+ const receipt=path.join(report,'image-preparation-2-failure.json');
+ const script=path.join(root,'tests/e2e/prepare-images.js');
+ fs.mkdirSync(path.dirname(script),{recursive:true});
+ fs.copyFileSync(path.join(__dirname,'../e2e/prepare-images.js'),script);
+ fs.mkdirSync(path.join(root,'apps/bootstrapper'),{recursive:true});
+ fs.symlinkSync(path.resolve(__dirname,'../../apps/bootstrapper/dist'),path.join(root,'apps/bootstrapper/dist'));
+ const securityRelease='infrastructure/gitlab/security-release.json';
+ fs.mkdirSync(path.join(root,path.dirname(securityRelease)),{recursive:true});
+ fs.copyFileSync(path.resolve(__dirname,'../..',securityRelease),path.join(root,securityRelease));
+ fs.mkdirSync(report,{recursive:true});
+ const execute=override=>{
+  // The absent candidate context fails before any native tools are called.
+  const result=spawnSync(process.execPath,[script],{encoding:'utf8',env:{
+   ...env,PATH:'',GITLAB_CI:'true',CI_PIPELINE_ID:'3',CI_JOB_TOKEN:'private-job-token',
+   SYSTEM_DISPOSABLE_CANDIDATE:'I_ACCEPT_PRIVILEGED_DISPOSABLE_EXECUTION',...override,
+  }});
+  assert.ifError(result.error);
+  assert.equal(result.status,1);
+  assert.equal(result.stdout,'');
+  assert.match(result.stderr,/failed: candidate-preparation-failed; .* Operation: verify-candidate-context\./);
+  assert.doesNotMatch(result.stderr,/private-job-token|ENOENT/);
+  return result.stderr;
+ };
+ const unavailable='Candidate image preparation failure report unavailable.\n';
+ for(const override of [{GITLAB_CI:'false'},{SYSTEM_DISPOSABLE_CANDIDATE:''},{CI_JOB_ID:'../foreign'}]){
+  assert(!execute(override).includes(unavailable));
+ }
+ assert.deepEqual(fs.readdirSync(report),[]);
+ assert(!execute().includes(unavailable));
+ assert.equal(fs.statSync(receipt).mode&0o777,0o600);
+ const retained=fs.readFileSync(receipt,'utf8');
+ assert.deepEqual(JSON.parse(retained),
+  {operation:'verify-candidate-context',code:'candidate-preparation-failed'});
+ assert(execute().endsWith(unavailable));
+ assert.equal(fs.readFileSync(receipt,'utf8'),retained);
+
+ fs.unlinkSync(receipt);
+ const foreign=path.join(root,'foreign');
+ fs.writeFileSync(foreign,'do not overwrite');
+ fs.symlinkSync(foreign,receipt);
+ assert(execute().endsWith(unavailable));
+ assert.equal(fs.readFileSync(foreign,'utf8'),'do not overwrite');
+ assert(fs.lstatSync(receipt).isSymbolicLink());
 });
 
 test('v2 Wizard browser job builds the standalone app from its verified archive in the same job',async t=>{

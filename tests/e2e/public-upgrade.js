@@ -3,7 +3,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const os = require('node:os');
 const {execFileSync} = require('node:child_process');
 const graph = require('../../infrastructure/releases/upgrade-paths.json');
 const {createPublicationRuntime} = require('../../apps/bootstrapper/dist/modules/release/publicationRuntime');
@@ -131,23 +130,46 @@ function preserved(files) {
 }
 function prepareSource(output, previous, env = process.env, execute = execFileSync) {
   const identity = publishedSource(previous);
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'public-upgrade-source-'));
-  const source = path.join(temporary, 'source'), archive = path.join(output, 'public-upgrade-source.tar.gz');
+  required(/^[a-f0-9]{40}$/.test(env.CI_COMMIT_SHA || ''), 'public-upgrade-exact-source-required');
+  const temporary = fs.mkdtempSync(path.join(output, '.public-upgrade-source-'));
+  const source = path.join(temporary, 'source');
+  const archive = path.join(output, 'public-upgrade-source.tar.gz');
+  const staged = path.join(temporary, 'source.tar.gz');
   const git = args => execute('git', args, {stdio: 'pipe', timeout: 120000,
     env: {...env, GIT_TERMINAL_PROMPT: '0'}, maxBuffer: 1024 * 1024});
-  required(/^[a-f0-9]{40}$/.test(env.CI_COMMIT_SHA || ''), 'public-upgrade-exact-source-required');
+  // This short-lived checkout is archived with its Git objects. A detached repack can outlive fetch.
+  const fetchRevision = (repository, revision) =>
+    git(['-C', source, 'fetch', '--no-auto-maintenance', '--depth=1', repository, revision]);
+  let failed = false;
   try {
     git(['init', source]);
     fs.chmodSync(path.join(source, '.git'), 0o700);
-    git(['-C', source, 'fetch', '--depth=1', root, env.CI_COMMIT_SHA]);
+    fetchRevision(root, env.CI_COMMIT_SHA);
     git(['-C', source, 'checkout', '--detach', env.CI_COMMIT_SHA]);
-    git(['-C', source, 'fetch', '--depth=1', previous.source.repository, previous.source.revision]);
+    fetchRevision(previous.source.repository, previous.source.revision);
     required(String(git(['-C', source, 'rev-parse', previous.source.revision + '^{tree}'])).trim() === previous.source.tree &&
       String(git(['-C', source, 'ls-tree', previous.source.revision, ...sourceWizardPaths])).trim() ===
       wizardTreeEntry(identity), 'previous-public-source-identity-mismatch');
-    execute('tar', ['-czf', archive, '-C', source, '.'], {timeout: 120000});
-    return {archive, sha256: recovery.hashFile(archive)};
-  } finally { fs.rmSync(temporary, {recursive: true, force: true}); }
+    try {
+      execute('tar', ['-czf', staged, '-C', source, '.'], {stdio: 'pipe', timeout: 120000});
+      fs.chmodSync(staged, 0o600);
+      const sha256 = recovery.hashFile(staged);
+      fs.renameSync(staged, archive);
+      return {archive, sha256};
+    } catch (cause) {
+      throw new Error('public-upgrade-source-archive-failed', {cause});
+    }
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try {
+      fs.rmSync(temporary, {recursive: true, force: true});
+    } catch (cause) {
+      if (!failed) throw new Error('public-upgrade-source-cleanup-failed', {cause});
+      console.error('Public upgrade source cleanup failed.');
+    }
+  }
 }
 async function replaceController(candidate, baseline, image, fixture) {
   const labels = Object.fromEntries(Object.entries(baseline.Config.Labels || {})

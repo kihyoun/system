@@ -89,7 +89,8 @@ function verifyPreparedBuildMetadata(tags,controller,wizard,ownerLabels,execute=
   if(productVersion(read(tags.candidate,'/system/VERSION'))!==controller.version)throw Error('controller-build-version-mismatch');
   verifyWizardBuildOutput(JSON.parse(read(tags.wizard,'/usr/share/nginx/html/wizard-build.json')),wizard);
 }
-async function prepare(){
+async function prepare(beginOperation){
+  beginOperation('verify-candidate-context');
   if(process.arch!=='x64'||process.platform!=='linux')throw Error('Current pinned candidate images require Linux amd64.');
   const tags=identifiers();
   const identity=ciIdentity();
@@ -113,11 +114,14 @@ async function prepare(){
   const controllerMetadata=candidateBuildMetadata(versionFile,source.sourceRevision,process.env);
   let prebuiltPackage;
   if (sourceLayout === 'system-monorepo-v2') {
+    beginOperation('verify-prebuilt-cli-package');
     try { prebuiltPackage = require('./prebuilt-layout').packageInput(root, source, controllerMetadata.version, identity); }
     catch { throw Error('prebuilt-layout-package-unverified'); }
   }
   const wizardMetadata=candidateBuildMetadata(versionFile,snapshot.sourceRevision,process.env);
+  beginOperation('prepare-shared-candidate-source');
   const sharedSourceBundle=require('./shared-source-bundle').prepare(root,output,source);
+  beginOperation('verify-candidate-acceptance-inputs');
   const guidedPreviewSettings=guidedSettings();
   const recoveryAcceptance=trackedManifest.files.includes(contextSourcePath(sourceLayout,'src/modules/storage/manifest.ts'));
   const privateWizardRecovery=privateWizardAcceptance(trackedManifest.files,undefined,sourceLayout);
@@ -136,22 +140,29 @@ async function prepare(){
   const build=(args,inputFile)=>buildWithJobCache(buildProcess,args,{
     cwd:root,env:process.env,timeout:null,inherit:true,inheritGroup:true,inputFile
   });
+  beginOperation('build-controller');
   await build(['build','--provenance=false','--sbom=false',...ownerLabels,
     ...buildMetadataLabelArguments(controllerMetadata),
     '--label','org.system-bootstrapper.source-tree='+sourceTree,
     '-f',contextSourcePath(sourceLayout,controllerDockerfile),'-t',tags.candidate,'-'],archive);
+  beginOperation('probe-public-upgrade-host');
   run(['run','--rm','--network','none','--memory','128m','--cpus','0.25',
     '--entrypoint','/usr/local/bin/node',tags.candidate,
     '/system/dist/modules/testing/publicUpgradeEntry.js','verify-host']);
+  beginOperation('probe-log-rotation');
   require('../bootstrapper/log-rotation-docker').run({helperImage:tags.candidate});
+  beginOperation('pull-image-nginx');
   run(['pull',defaults.nginx]);
+  beginOperation('probe-nginx-http01');
   require('../persistence/http01-nginx-probe').run({helperImage:tags.candidate,nginxImage:defaults.nginx});
   if(hasFirewall){
+    beginOperation('build-firewall-verifier');
     await build(['build','--provenance=false','--sbom=false','--target','firewall-verifier',...ownerLabels,
       '--label','org.system-bootstrapper.source-revision='+source.sourceRevision,
       '--label','org.system-bootstrapper.source-tree='+sourceTree,
       '-f',contextSourcePath(sourceLayout,controllerDockerfile),'-t',tags.firewall,'-'],archive);
   }
+  beginOperation('build-wizard');
   const context=fs.mkdtempSync(path.join(output,'wizard-context-'));
   try{
     for(const file of snapshot.files){const name=path.join(context,file.path);fs.mkdirSync(path.dirname(name),{recursive:true});fs.writeFileSync(name,Buffer.from(file.content,'base64'),{mode:file.mode==='100755'?0o755:0o644});}
@@ -170,29 +181,47 @@ async function prepare(){
   }finally{
     fs.rmSync(context,{recursive:true,force:true});
   }
+  beginOperation('verify-build-metadata');
   verifyPreparedBuildMetadata(tags,controllerMetadata,wizardMetadata,ownerLabels);
   let configurationExporter;
   if(recoveryAcceptance){
+    beginOperation('extract-wizard-configuration-exporter');
     const filename=path.join(output,'export-configuration.cjs');const descriptor=fs.openSync(filename,'wx',0o600);
     try{run(['run','--rm','--network','none','--entrypoint','cat',tags.wizard,'/opt/system-bootstrapper/test-tools/export-configuration.cjs'],{stdio:['ignore',descriptor,'inherit']});}finally{fs.closeSync(descriptor);}
     configurationExporter={archive:filename,sha256:crypto.createHash('sha256').update(fs.readFileSync(filename)).digest('hex'),sourceRevision:snapshot.sourceRevision};
+    beginOperation('probe-wizard-configuration-routing');
     require('../wizard/configuration-routing-export').run(filename);
+    beginOperation('probe-native-restore');
     require('../persistence/native-restore-docker').run({helperImage:tags.candidate,configurationExporter});
   }
-  for(const image of Object.values(defaults))run(['pull',image]);
+  // Operation suffixes come from the fixed role keys, never image references.
+  for(const [role,image] of Object.entries(defaults)){
+    beginOperation('pull-image-'+role);
+    run(['pull',image]);
+  }
+  beginOperation('verify-image-trust');
   verifyPreparedTrust(tags);
   const images={};
   for(const [role,reference] of Object.entries({...Object.fromEntries(Object.entries(tags).filter(([role])=>role!=='firewall'||hasFirewall)),...Object.fromEntries(Object.entries(defaults).filter(([role])=>role!=='daemon'))})){
+    beginOperation('export-image-'+role);
     const id=execFileSync('docker',['image','inspect','--format','{{.Id}}',reference],{encoding:'utf8'}).trim();
     if(!/^sha256:[a-f0-9]{64}$/.test(id))throw Error('Invalid inspected image identity.');
     const filename=path.join(output,role+'.tar');run(['image','save','--output',filename,reference]);images[role]={id,archive:filename};
     if(['candidate','wizard'].includes(role))images[role].configDigest=require('./public-upgrade').archiveConfigDigest(filename);
   }
+  beginOperation('prepare-cleanup-images');
   const cleanupImages=require('./cleanup-native').prepare(output);
+  beginOperation('prepare-public-upgrade-release');
   const publicUpgrade=await require('./public-upgrade').prepare(output);
+  beginOperation('prepare-public-upgrade-source');
   publicUpgrade.source=require('./public-upgrade').prepareSource(output,publicUpgrade.metadata);
-  const acmeImages=acmeRenewalAcceptance?require('./prepare-acme-images').prepare(output):undefined;
-  if(acmeRenewalAcceptance)require('./local-acme').validate({acmeImages});
+  let acmeImages;
+  if(acmeRenewalAcceptance){
+    beginOperation('prepare-acme-images');
+    acmeImages=require('./prepare-acme-images').prepare(output);
+    require('./local-acme').validate({acmeImages});
+  }
+  beginOperation('write-candidate-spec');
   const spec={sourceRevision:process.env.CI_COMMIT_SHA,sourceTree,wizardSourceRevision:snapshot.sourceRevision,
     sourceLayout,wizardSourceTree,sharedSourceBundle,prebuiltPackage,ciIdentity:identity,buildMetadata:{controller:controllerMetadata,wizard:wizardMetadata},
     guidedPreviewAcceptance:true,guidedPreviewSettings,configurationExporter,recoveryAcceptance,privateWizardRecovery,acmeRenewalAcceptance,acmeImages,daemonImage:defaults.daemon,images:Object.fromEntries(Object.entries(images).filter(([role])=>!['helper','previousGitlab','previousRunner','previousHelper','proxy','firewall'].includes(role))),
@@ -200,16 +229,57 @@ async function prepare(){
   fs.writeFileSync(path.join(output,'spec.json'),JSON.stringify(spec,null,2)+'\n',{mode:0o600});
   console.log('Prepared pinned full-platform candidate images for '+process.env.CI_COMMIT_SHA);
 }
-function preparationFailure(error){
-  if(error instanceof MissingFirewallFixture)return 'Candidate image preparation failed: '+error.message+'; regenerate the candidate context.';
+function preparationDiagnostic(error){
+  if(error instanceof MissingFirewallFixture)return {
+    code:'firewall-native-fixture-required',
+    text:'Candidate image preparation failed: '+error.message+'; regenerate the candidate context.'
+  };
   const known=new Set(['one-explicit-previous-public-upgrade-fixture-required','public-upgrade-repository-invalid',
     'cleanup-native-oci-image-handoff-required',
     'public-upgrade-download-redirect','public-upgrade-download-redirect-limit','previous-public-release-unavailable',
     'previous-public-metadata-too-large','previous-public-release-identity-invalid','previous-public-image-reference-invalid',
     'previous-public-manifest-verification-failed','previous-public-manifest-identity-mismatch','previous-public-image-identity-mismatch',
-    'public-upgrade-candidate-archive-config-invalid','public-upgrade-exact-source-required','previous-public-source-identity-mismatch',
+    'public-upgrade-candidate-archive-config-invalid','public-upgrade-exact-source-required',
+    'previous-public-source-identity-mismatch','public-upgrade-source-archive-failed','public-upgrade-source-cleanup-failed',
     'candidate-build-metadata-invalid','candidate-build-labels-mismatch','controller-build-version-mismatch','wizard-build-output-mismatch','prebuilt-layout-package-unverified']);
-  return 'Candidate image preparation failed: '+(known.has(error?.message)?error.message:'candidate-preparation-failed')+'; see public build log.';
+  const message=error?.message;
+  const code=known.has(message)?message:'candidate-preparation-failed';
+  return {code,text:'Candidate image preparation failed: '+code+'; see public build log.'};
+}
+function preparationFailure(error){
+  return preparationDiagnostic(error).text;
+}
+function retainPreparationFailure(operation,code,env=process.env){
+  if(env.GITLAB_CI!=='true'||env.SYSTEM_DISPOSABLE_CANDIDATE!=='I_ACCEPT_PRIVILEGED_DISPOSABLE_EXECUTION')return;
+  let jobId;
+  try{
+    identifiers(env);
+    const {projectId,pipelineId,candidateJobId}=ciIdentity(env);
+    if(String(projectId)!==env.CI_PROJECT_ID||String(pipelineId)!==env.CI_PIPELINE_ID||String(candidateJobId)!==env.CI_JOB_ID)return;
+    jobId=candidateJobId;
+  }catch{
+    return;
+  }
+  try{
+    const results=path.join(root,'test-results'), report=path.join(results,'successor');
+    // The managed parent creates this directory before invoking preparation.
+    if(!fs.lstatSync(results).isDirectory()||!fs.lstatSync(report).isDirectory())throw Error('Invalid candidate report directory.');
+    fs.writeFileSync(path.join(report,'image-preparation-'+jobId+'-failure.json'),
+      JSON.stringify({operation,code})+'\n',{mode:0o600,flag:'wx'});
+  }catch{
+    console.error('Candidate image preparation failure report unavailable.');
+  }
 }
 module.exports={defaults,identifiers,ciIdentity,wizardDockerfile,guidedSettings,privateWizardAcceptance,acmeAcceptance,verifyPreparedTrust,verifyPreparedBuildMetadata,preparationFailure};
-if(require.main===module)prepare().catch(error=>{console.error(preparationFailure(error));process.exitCode=1;});
+if(require.main===module){
+  let operation;
+  prepare(next=>{
+    operation=next;
+    console.error('Candidate image preparation operation: '+operation);
+  }).catch(error=>{
+    const {code,text}=preparationDiagnostic(error);
+    console.error(text+' Operation: '+operation+'.');
+    process.exitCode=1;
+    retainPreparationFailure(operation,code);
+  });
+}
