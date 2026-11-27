@@ -2,8 +2,9 @@ import { Inject, Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { ProcessRunner, ProcessFailure } from '../../common/runtime/process';
-import { StorageSpec, requireValue } from './types';
+import { ProcessRunner } from '../../common/runtime/process';
+import { uncertainFailure } from '../../common/runtime/operationError';
+import { StorageSpec, preserveStorageFailure, requireValue } from './types';
 import { StorageCommandDto } from './storageCommand.dto';
 import * as validation from './validation';
 import * as leases from './lease';
@@ -157,30 +158,30 @@ export class StorageService {
       'validate',
     ]);
     const name = 'system-storage-' + operation + '-' + crypto.randomBytes(12).toString('hex');
-    let created = false;
-    try {
-      run(helper.helperArguments(spec, image, name, operation, options.checkOnly, options.backup));
-      created = true;
-      run(['start', '--attach', name], { timeout: 3600000 });
-    } finally {
-      if (created) {
-        const row = JSON.parse(run(['inspect', name]))[0];
-        requireValue(
-          row.Image === image &&
-            row.Config.Labels?.['org.system-bootstrapper.storage-operation'] === name,
-          'seed-helper-identity-changed',
-        );
-        requireValue(row.State.Running === false, 'seed-helper-still-running');
-        run(['rm', name]);
-
+    const state = options.host
+      ? '/host' + validation.absolute(spec.PERSISTENT_DIR) + '/configuration'
+      : environment.SYSTEM_CONFIG_DIR || '/state';
+    helper.runStorageHelper(run, {
+      create: helper.helperArguments(
+        spec,
+        image,
+        name,
+        operation,
+        options.checkOnly,
+        options.backup,
+      ),
+      name,
+      image,
+      assertSettled: () => leases.assertHelperReleased(state, name),
+      completed: () => {
         if (spec.coordinatedBackup) {
-          coordinated.helperCompleted(
-            environment.SYSTEM_CONFIG_DIR || '/state',
-            spec.coordinatedBackup,
+          requireValue(
+            coordinated.helperCompleted(state, spec.coordinatedBackup),
+            'storage-lease-release-unconfirmed',
           );
         }
-      }
-    }
+      },
+    });
   }
 
   inside(spec: StorageSpec): void {
@@ -256,12 +257,11 @@ export class StorageService {
     );
 
     if (spec.operation === 'harvest') {
-      const size = this.runner.run('du', [
-        '-sk',
-        '/live/gitlab',
-        '/live/ssl',
-        '/live/host/letsencrypt',
-      ]).stdout;
+      const size = this.runner.run(
+        'du',
+        ['-sk', '/live/gitlab', '/live/ssl', '/live/host/letsencrypt'],
+        { timeout: 0 },
+      ).stdout;
       const bytes = size
         .trim()
         .split('\n')
@@ -278,7 +278,7 @@ export class StorageService {
     }
 
     const held = new leases.StorageLease(state, spec);
-    let safeRelease = true;
+    let failure: unknown;
     try {
       if (spec.operation === 'restore') {
         validation.restoreEmpty();
@@ -320,21 +320,10 @@ export class StorageService {
       };
       const runtime = { ...nativeCopyRuntime, process: this.runner };
       const perform = (token?: string) => {
-        try {
-          if (spec.operation === 'harvest') {
-            harvest(paths, runtime, token);
-          } else {
-            restore(paths, runtime);
-          }
-        } catch (error) {
-          if (
-            (error instanceof ProcessFailure && error.uncertain) ||
-            (error instanceof Error && 'uncertain' in error && error.uncertain === true)
-          ) {
-            safeRelease = false;
-          }
-
-          throw error;
+        if (spec.operation === 'harvest') {
+          harvest(paths, runtime, token);
+        } else {
+          restore(paths, runtime);
         }
       };
 
@@ -353,10 +342,14 @@ export class StorageService {
       } else {
         perform();
       }
-    } finally {
+    } catch (error) {
+      failure = error;
+    }
+    try {
+      held.release(!uncertainFailure(failure));
+    } catch (error) {
+      failure = preserveStorageFailure(failure, error, true);
       try {
-        held.release(safeRelease);
-      } catch (error) {
         if (spec.coordinatedBackup) {
           const root = coordinated.directory(state, spec.coordinatedBackup),
             status = JSON.parse(fs.readFileSync(path.join(root, 'status.json'), 'utf8'));
@@ -364,13 +357,17 @@ export class StorageService {
             ...status,
             state: status.seed ? 'partial' : 'failed',
             phase: 'needs-inspection',
-            error: 'storage-lease-cleanup-failed',
+            error: status.error || 'storage-lease-cleanup-failed',
             configuration: { status: 'unavailable' },
           });
         }
-
-        throw error;
+      } catch (statusError) {
+        failure = preserveStorageFailure(failure, statusError, true);
       }
+    }
+
+    if (failure !== undefined) {
+      throw failure;
     }
   }
 }

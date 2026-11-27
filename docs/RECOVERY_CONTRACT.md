@@ -133,19 +133,33 @@ payload is verified before publishing `seed/current`, an atomic link to a comple
 `seed/snapshots/<generation>`. Previous snapshots and historical `seed/srv` /
 `seed/ssl` trees are retained. They are not automatically pruned; provide room for
 the new snapshot. Copy failure leaves the previous completed snapshot selected.
-GitLab is resumed on normal completion, failure or handled termination. If a
-service stop fails while the container is still running, Harvest requests every
+After a settled Harvest, GitLab is resumed if it was running beforehand. If a
+settled service stop fails while the container is still running, Harvest requests every
 enabled service to run again; starting an already running container would not
-resume those services. An uncertain remote stop is allowed to reach its bounded
-deadline before resumption, so an old stop cannot race the restart. On failure,
-Harvest prints only the container's running state, exit code and OOM flag.
+resume those services. Resumption requires evidence that the copy and any remote
+stop command have settled. An uncertain stop or transfer preserves the operation
+leases and staging data for inspection.
+
+The local rsync transfers and the Docker attachment have no elapsed-time
+deadline. Rsync's protocol I/O timeout cannot establish the outcome of a local
+filesystem scan, write or fsync. A quiet transfer can still be working.
+Successful copy commands are followed by checksum and durable publication
+checks. The launcher verifies the helper's full ID, name, image, ownership
+label and exit state, then confirms its removal. Coordinated backup readiness
+also requires the live and environment leases to have cleared.
 
 SIGKILL, a lost host or power failure cannot execute cleanup. A remaining
 `configuration/.storage-operation-lock`, backup `.operation-lock` or
 `.system-bootstrapper-certificate-lock` is deliberate evidence
-of an interrupted operation. Verify no Harvest/restore/renewal process remains,
-start GitLab if necessary, and remove only the stale lease before retrying. Do not
-promote a `.harvest-*` staging directory to `current`.
+of an interrupted operation. If the Docker create or attach response is lost,
+the launcher reports the generated helper name and the exact ID when witnessed.
+List candidates with
+`docker container ls --all --no-trunc --filter label=org.system-bootstrapper.storage-operation`
+and use `docker container inspect FULL_ID` to compare the identity, image, label
+and state. A helper still in the created state after an interrupted start can
+begin later. Verify that the launcher, daemon-owned helper, any GitLab stop or
+transfer, and any renewal have ended before resuming GitLab or clearing an owned
+stale lease. Do not promote a `.harvest-*` staging directory to `current`.
 
 ### Run from the Wizard or the host
 

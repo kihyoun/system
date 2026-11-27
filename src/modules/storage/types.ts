@@ -1,3 +1,6 @@
+import { uncertainFailure } from '../../common/runtime/operationError';
+import { ProcessFailure } from '../../common/runtime/process';
+
 export interface StorageSpec {
   PERSISTENCE_MODE?: string;
   PERSISTENT_MOUNT?: string;
@@ -30,8 +33,32 @@ export class StorageError extends Error {
   constructor(
     readonly code: string,
     readonly uncertain = false,
+    options?: ErrorOptions,
   ) {
-    super(code);
+    super(code, options);
     this.name = 'StorageError';
   }
+}
+export function preserveStorageFailure(primary: unknown, secondary: unknown, uncertain = false) {
+  if (primary === undefined && !uncertain) {
+    return secondary;
+  }
+
+  const first = primary ?? secondary;
+  return Object.assign(
+    new StorageError(
+      first instanceof Error ? first.message : 'seed-operation-failed',
+      uncertain || uncertainFailure(first) || uncertainFailure(secondary),
+      { cause: first },
+    ),
+    {
+      exitCode:
+        first instanceof ProcessFailure
+          ? (first.status ?? 1)
+          : first instanceof Error && 'exitCode' in first
+            ? first.exitCode
+            : 1,
+      secondaryFailure: primary === undefined ? undefined : secondary,
+    },
+  );
 }

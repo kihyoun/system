@@ -6,7 +6,8 @@ import {
 import fs from 'node:fs';
 import path from 'node:path';
 import { ProcessRunner, nativeProcess, ProcessFailure } from '../../common/runtime/process';
-import { StorageError, requireValue } from './types';
+import { uncertainFailure } from '../../common/runtime/operationError';
+import { StorageError, preserveStorageFailure, requireValue } from './types';
 import * as manifest from './manifest';
 
 export interface CopyPaths {
@@ -57,7 +58,9 @@ function copy(runtime: CopyRuntime, source: string, destination: string, exclude
       source + '/',
       destination + '/',
     ],
-    { timeout: 3500000 },
+    // A local copy can spend arbitrarily long in filesystem calls. The native
+    // transfer result, followed by payload verification, owns completion.
+    { timeout: 0 },
   );
 }
 export function harvest(
@@ -86,6 +89,7 @@ export function harvest(
     resume = false,
     touched = false,
     quiesced = false,
+    stopPending = false,
     certificateHeld = false;
   let quiesceDeadline = 0,
     phase = 'certificate-lock',
@@ -150,7 +154,9 @@ export function harvest(
       phase = 'gitlab-stop';
       const remaining = deadline - runtime.monotonicSeconds() - 3;
       requireValue(remaining > 0, 'gitlab-stop-deadline');
+      stopPending = true;
       stop(['stop', '--time', String(remaining), gitlab]);
+      stopPending = false;
     }
 
     phase = 'gitlab-stopped-check';
@@ -196,17 +202,21 @@ export function harvest(
       runtime.log('Harvest GitLab state: unavailable.');
     }
 
-    uncertain = (error instanceof ProcessFailure && error.uncertain) || (touched && !quiesced);
+    uncertain = uncertainFailure(error) || (touched && !quiesced) || stopPending;
     runtime.log('Harvest phase failed: ' + phase + '.');
   } finally {
     // A duration-based remote timeout may start after a delayed Docker request.
     // Never resume against an unconfirmed worker; preserve its barriers for recovery.
-    if (resume && !(touched && !quiesced)) {
+    if (resume && !uncertain) {
       try {
         const running = run(['inspect', '--format', '{{.State.Running}}', gitlab], 4000);
 
         if (running === 'false') {
           run(['start', gitlab], 14000);
+          requireValue(
+            run(['inspect', '--format', '{{.State.Running}}', gitlab], 4000) === 'true',
+            'gitlab-restart-unconfirmed',
+          );
         } else {
           requireValue(running === 'true', 'gitlab-state-unavailable');
 
@@ -219,46 +229,41 @@ export function harvest(
           }
         }
       } catch (error) {
-        uncertain ||= error instanceof ProcessFailure && error.uncertain;
+        uncertain = true;
         runtime.log('GitLab restart failed after Harvest.');
-        const primary = failure;
-        failure = Object.assign(new StorageError('gitlab-restart-failed', uncertain), {
-          exitCode:
-            primary instanceof ProcessFailure
-              ? primary.status
-              : primary instanceof Error && 'exitCode' in primary
-                ? primary.exitCode
-                : 1,
-        });
+        failure = preserveStorageFailure(
+          failure,
+          new StorageError('gitlab-restart-failed', true, { cause: error }),
+          true,
+        );
       }
     }
 
     // In-flight rsync may still own files on a killed worker. Do not erase its stage or barriers.
     if (!uncertain) {
       try {
-        if (certificateHeld) {
-          fs.rmdirSync(certificateLock);
-        }
-
         if (stage) {
           fs.rmSync(stage, { recursive: true });
         }
 
+        if (certificateHeld) {
+          fs.rmdirSync(certificateLock);
+        }
+
         fs.rmdirSync(seedLock);
-      } catch {
-        failure = new StorageError('harvest-cleanup-failed');
+      } catch (error) {
+        failure = preserveStorageFailure(
+          failure,
+          new StorageError('harvest-cleanup-failed', true, { cause: error }),
+          true,
+        );
       }
     }
   }
 
-  if (failure) {
-    if (
-      uncertain &&
-      !(failure instanceof Error && 'uncertain' in failure && failure.uncertain === true)
-    ) {
-      throw Object.assign(new StorageError('harvest-completion-uncertain', true), {
-        exitCode: failure instanceof ProcessFailure ? failure.status || 1 : 1,
-      });
+  if (failure !== undefined) {
+    if (uncertain && !uncertainFailure(failure)) {
+      throw preserveStorageFailure(failure, new StorageError('harvest-completion-uncertain'), true);
     }
 
     throw failure;
@@ -323,20 +328,24 @@ export function restore(
   } catch (error) {
     failure = error;
   } finally {
-    if (!(failure instanceof ProcessFailure && failure.uncertain)) {
+    if (!uncertainFailure(failure)) {
       try {
         if (held) {
           fs.rmdirSync(certificateLock);
         }
 
         fs.rmdirSync(seedLock);
-      } catch {
-        failure = new StorageError('restore-cleanup-failed');
+      } catch (error) {
+        failure = preserveStorageFailure(
+          failure,
+          new StorageError('restore-cleanup-failed', true, { cause: error }),
+          true,
+        );
       }
     }
   }
 
-  if (failure) {
+  if (failure !== undefined) {
     throw failure;
   }
 

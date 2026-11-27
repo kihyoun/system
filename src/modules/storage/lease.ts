@@ -138,6 +138,20 @@ export interface StorageLeaseSpec {
   operation?: string;
 }
 
+export function assertHelperReleased(state: string, helperName: string) {
+  const owner = path.join(state, '.storage-operation-lock', 'operation.json');
+  const stat = fs.lstatSync(owner, { throwIfNoEntry: false });
+
+  if (stat) {
+    requireValue(stat.isFile() && !stat.isSymbolicLink(), 'storage-lease-release-unconfirmed');
+    const current = JSON.parse(fs.readFileSync(owner, 'utf8'));
+    requireValue(
+      current?.format === 'system-storage-operation-v1' && current.helperName !== helperName,
+      'storage-lease-release-unconfirmed',
+    );
+  }
+}
+
 export class StorageLease {
   spec: StorageLeaseSpec;
   directory: string;
@@ -192,6 +206,10 @@ export class StorageLease {
       fs.rmdirSync(this.environment);
     }
 
+    requireValue(
+      fs.readdirSync(this.directory).every((entry) => entry === path.basename(this.owner)),
+      'storage-lease-cleanup-failed',
+    );
     fs.unlinkSync(this.owner);
     fs.rmdirSync(this.directory);
   }

@@ -1,6 +1,9 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {spawn}=require('node:child_process');
+const {once}=require('node:events');
+const {setTimeout:delay}=require('node:timers/promises');
 const {harvest,restore}=require('../../dist/modules/storage/copy');
 const {ProcessFailure,nativeProcess}=require('../../dist/common/runtime/process');
 const manifest=require('../../dist/modules/storage/manifest');
@@ -33,8 +36,10 @@ if(settings.proofFailure&&process.argv[2]==='status'||settings.restartFailure&&p
   const runtime={monotonicSeconds:()=>0,log:message=>logs.push(message),process:{run(binary,args,opts) {
     calls.push([binary,...args]);let stdout='';
     if(binary==='rsync') {
+      assert.equal(opts.timeout,0,'the native copy does not have a parent wall clock');
       if(settings.copyFailure && (settings.copyFailure===true||args.at(-1).includes('/'+settings.copyFailure+'/')))
         throw new ProcessFailure('rsync',settings.uncertainCopy?null:12,settings.uncertainCopy?'SIGTERM':null,!!settings.uncertainCopy);
+      if(settings.slowCopy&&args.at(-1).includes('/srv/'))return nativeProcess.run(binary,['--bwlimit=128',...args],opts);
       return nativeProcess.run(binary,args,opts);
     }
     assert.equal(binary,'docker');assert(!args.includes('/bin/sh')&&!args.includes('bash'));
@@ -54,7 +59,10 @@ if(settings.proofFailure&&process.argv[2]==='status'||settings.restartFailure&&p
       stdout=serviceCommand(args,opts);
     } else if(args.includes('u')) {
       stdout=serviceCommand(args,opts);
-    } else if(args[0]==='stop')settings.running=false;
+    } else if(args[0]==='stop'){
+      if(settings.stopFailure)throw new ProcessFailure('docker',1,null,false);
+      settings.running=false;
+    }
     else if(args[0]==='start') {
       if(settings.restartFailure)throw new ProcessFailure('docker',1,null,false);
       settings.running=true;
@@ -119,22 +127,100 @@ test('Harvest failure phases preserve the previous Seed and remote completion ow
     try {assert.throws(()=>harvest(f.paths,f.runtime),error=>{
       if(options.quiesceFailure)assert.equal(error.status??error.exitCode,options.quiesceFailure);
       if(options.realTimeout)assert.equal(error.status,124);
-      if(options.restartFailure)assert.equal(error.message,'gitlab-restart-failed');
+      if(options.restartFailure)assert.equal(error.secondaryFailure.code,'gitlab-restart-failed');
       return true;
     });} finally {if(options.manifestFailure)manifest[options.manifestFailure]=original;}
     assert.equal(manifest.current(f.paths.seed),first);
-    const uncertain=!!options.uncertainStop||options.quiesceFailure===1;
+    const uncertain=!!options.uncertainStop||options.quiesceFailure===1||!!options.restartFailure;
     assert.equal(fs.existsSync(f.lock),uncertain);
     assert.equal(fs.existsSync(f.certificate),uncertain);
-    if(options.quiesceFailure||options.realTimeout||options.uncertainStop){assert(!f.calls.some(call=>call[1]==='stop'));assert.equal(f.calls.some(call=>call.includes('u')),!uncertain);}
+    if(options.quiesceFailure||options.realTimeout||options.uncertainStop){assert(!f.calls.some(call=>call[1]==='stop'));assert.equal(f.calls.some(call=>call.includes('u')),!uncertain||!!options.restartFailure);}
   }
 });
-test('uncertain copy plus restart failure retains certificate, Seed and stage barriers',t=>{
+test('uncertain native copy retains certificate, Seed and stage barriers and does not restart a writer',t=>{
   const f=fixture(t,{running:true,copyFailure:true,uncertainCopy:true,restartFailure:true});
-  assert.throws(()=>harvest(f.paths,f.runtime),error=>error.message==='gitlab-restart-failed'&&error.uncertain);
+  assert.throws(()=>harvest(f.paths,f.runtime),error=>error instanceof ProcessFailure&&error.uncertain);
+  assert(!f.calls.some(call=>call[1]==='start'));
   assert(fs.existsSync(f.lock));assert(fs.existsSync(f.certificate));
   assert(fs.readdirSync(f.paths.seed).some(name=>name.startsWith('.harvest-')));
   assert(!fs.existsSync(path.join(f.paths.seed,'current')));
+});
+test('ambiguous Docker stop cannot resume GitLab or release the barriers',t=>{
+  const f=fixture(t,{running:true,stopFailure:true});
+  assert.throws(()=>harvest(f.paths,f.runtime),error=>error.uncertain&&error.cause.status===1);
+  assert(!f.calls.some(call=>call[1]==='start'||call.includes('u')||call[0]==='rsync'));
+  assert(fs.existsSync(f.lock));assert(fs.existsSync(f.certificate));
+});
+test('settled copy failure remains primary when stage removal fails',t=>{
+  const f=fixture(t,{copyFailure:'srv'});
+  const rmSync=fs.rmSync;
+  fs.rmSync=(target,options)=>{
+    if(path.basename(target).startsWith('.harvest-'))throw Error('stage removal failed');
+    return rmSync(target,options);
+  };
+  try {
+    assert.throws(()=>harvest(f.paths,f.runtime),error=>error.uncertain&&error.cause.status===12&&
+      error.secondaryFailure.code==='harvest-cleanup-failed');
+  } finally {fs.rmSync=rmSync;}
+  assert(fs.existsSync(f.lock));assert(fs.existsSync(f.certificate));
+});
+test('a slow native local transfer publishes a verified snapshot after it finishes',t=>{
+  const f=fixture(t,{running:true,slowCopy:true});
+  const file=path.join(f.paths.srv,'gitlab/data/database');
+  fs.writeFileSync(file,Buffer.alloc(320*1024,0x61));
+  const started=performance.now();
+  harvest(f.paths,f.runtime);
+  assert(performance.now()-started>1000);
+  const snapshot=manifest.current(f.paths.seed);
+  assert.equal(manifest.verify(snapshot).consistency,'gitlab-stopped');
+  assert.deepEqual(fs.readFileSync(path.join(snapshot,'srv/gitlab/data/database')),fs.readFileSync(file));
+  assert(f.settings.running);
+  assert(!fs.existsSync(f.lock));assert(!fs.existsSync(f.certificate));
+});
+test('a stopped native client keeps its stage and leases until explicit termination is observed',async t=>{
+  const f=fixture(t);
+  harvest(f.paths,f.runtime);
+  const first=manifest.current(f.paths.seed);
+  const bin=path.join(f.root,'bin'),started=path.join(f.root,'blocked.pid');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin,'rsync'),'#!'+process.execPath+'\n'+
+    'require("node:fs").writeFileSync('+JSON.stringify(started)+',String(process.pid));'+
+    'process.kill(process.pid,"SIGSTOP"); setInterval(()=>{},1000);\n',{mode:0o755});
+  const child=spawn(process.execPath,['-e',`
+    const {harvest}=require(${JSON.stringify(require.resolve('../../dist/modules/storage/copy'))});
+    const {nativeProcess}=require(${JSON.stringify(require.resolve('../../dist/common/runtime/process'))});
+    const paths=${JSON.stringify(f.paths)};
+    try {
+      harvest(paths,{monotonicSeconds:()=>0,log:()=>{},process:{run(binary,args,opts){
+        if(binary==='rsync')return nativeProcess.run(binary,args,opts);
+        const values={'{{.State.Running}}':'false','{{.Image}}':'sha256:'+'a'.repeat(64),
+          '{{.Config.Image}}':'gitlab:fixture','{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}':'false 0 false'};
+        if(binary!=='docker'||args[0]!=='inspect'||!Object.hasOwn(values,args[2]))throw Error('unexpected fixture command');
+        return {stdout:values[args[2]],stderr:'',status:0};
+      }}});
+    } catch(error) {
+      if(!error.uncertain||error.signal!=='SIGKILL')throw error;
+      process.exitCode=31;
+    }
+  `],{env:{...process.env,PATH:bin+path.delimiter+process.env.PATH},stdio:'ignore',detached:true});
+  const exited=once(child,'exit');
+  t.after(async()=>{
+    if(child.exitCode===null&&child.signalCode===null) {
+      try {process.kill(-child.pid,'SIGKILL');}
+      catch(error) {if(error.code!=='ESRCH')throw error;}
+    }
+    await exited;
+  });
+  for(let i=0;i<200&&!fs.existsSync(started)&&child.exitCode===null;i++)await delay(10);
+  const pid=Number(fs.readFileSync(started,'utf8'));
+  assert.equal(child.exitCode,null);
+  assert(fs.existsSync(f.lock));assert(fs.existsSync(f.certificate));
+  assert(fs.readdirSync(f.paths.seed).some(name=>name.startsWith('.harvest-')));
+  assert.equal(manifest.current(f.paths.seed),first);
+  process.kill(pid,'SIGKILL');
+  assert.deepEqual(await exited,[31,null]);
+  assert(fs.existsSync(f.lock));assert(fs.existsSync(f.certificate));
+  assert.equal(manifest.current(f.paths.seed),first);
 });
 test('restore refuses absent authority, corruption, live writers and TLS leases before replacing data',t=>{
   const empty=fixture(t);restore(empty.paths,empty.runtime);assert.equal(empty.calls.length,0);

@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { ProcessRunner, nativeProcess } from '../../common/runtime/process';
-import { requireValue } from './types';
+import { uncertainFailure } from '../../common/runtime/operationError';
+import { StorageError, preserveStorageFailure, requireValue } from './types';
 import { durableDirectory } from './manifest';
 export type PreviewNormalizer = (input: unknown) => unknown;
 export interface ConfigurationCapture {
@@ -164,6 +165,7 @@ export function runWorkflow({
   let held = false,
     token: string | undefined,
     prior: CompletedSeed | null = null,
+    failure: unknown,
     uncertain = false;
   try {
     try {
@@ -217,11 +219,22 @@ export function runWorkflow({
     const inputPath = path.join(root, 'configuration-input.json'),
       output = path.join(root, 'bootstrapper.zip');
     fs.writeFileSync(inputPath, JSON.stringify(input), { mode: 0o600, flag: 'wx', flush: true });
+    let exportFailure: unknown;
     try {
       exporter(inputPath, output);
-    } finally {
-      fs.unlinkSync(inputPath);
+    } catch (error) {
+      exportFailure = error;
     }
+    try {
+      fs.unlinkSync(inputPath);
+    } catch (error) {
+      exportFailure = preserveStorageFailure(exportFailure, error, true);
+    }
+
+    if (exportFailure !== undefined) {
+      throw exportFailure;
+    }
+
     requireValue(
       fs.lstatSync(output).isFile() && !fs.lstatSync(output).isSymbolicLink(),
       'configuration-export-failed',
@@ -239,7 +252,8 @@ export function runWorkflow({
     });
   } catch (caught) {
     const error = caught instanceof Error ? caught : new Error('coordinated-backup-failed');
-    uncertain = 'uncertain' in error && error.uncertain === true;
+    failure = error;
+    uncertain = uncertainFailure(error);
     let snapshot;
     try {
       snapshot = completed(seed);
@@ -247,22 +261,27 @@ export function runWorkflow({
       /* Keep prior successful status if still readable. */
     }
     const fresh = snapshot && (!prior || snapshot.generation !== prior.generation);
-    update({
-      state: uncertain ? 'interrupted' : fresh ? 'partial' : 'failed',
-      phase: uncertain ? 'needs-inspection' : 'failed',
-      completedAt: now(),
-      seed:
-        fresh && snapshot
-          ? {
-              ...snapshot,
-              location: path.join(seedTarget, 'snapshots', snapshot.generation),
-              status: result.seed ? 'completed' : 'completed-resumption-unconfirmed',
-            }
-          : null,
-      configuration: { status: 'unavailable' },
-      error: /^[a-z][a-z0-9-]+$/.test(error.message) ? error.message : 'coordinated-backup-failed',
-    });
-    throw error;
+    try {
+      update({
+        state: uncertain ? 'interrupted' : fresh ? 'partial' : 'failed',
+        phase: uncertain ? 'needs-inspection' : 'failed',
+        completedAt: now(),
+        seed:
+          fresh && snapshot
+            ? {
+                ...snapshot,
+                location: path.join(seedTarget, 'snapshots', snapshot.generation),
+                status: result.seed ? 'completed' : 'completed-resumption-unconfirmed',
+              }
+            : null,
+        configuration: { status: 'unavailable' },
+        error: /^[a-z][a-z0-9-]+$/.test(error.message)
+          ? error.message
+          : 'coordinated-backup-failed',
+      });
+    } catch (statusError) {
+      failure = preserveStorageFailure(failure, statusError);
+    }
   } finally {
     if (held && !uncertain) {
       try {
@@ -272,37 +291,56 @@ export function runWorkflow({
         );
         fs.unlinkSync(path.join(lock, 'coordinated-owner'));
         fs.rmdirSync(lock);
-      } catch {
-        update({
-          state: result.seed ? 'partial' : 'failed',
-          phase: 'needs-inspection',
-          error: 'certificate-lease-cleanup-failed',
-          configuration: { status: 'unavailable' },
+      } catch (error) {
+        const cleanup = new StorageError('certificate-lease-cleanup-failed', true, {
+          cause: error,
         });
-        throw Error('certificate-lease-cleanup-failed');
+        try {
+          update({
+            state: result.seed ? 'partial' : 'failed',
+            phase: 'needs-inspection',
+            error: result.error || cleanup.code,
+            configuration: { status: 'unavailable' },
+          });
+        } catch (statusError) {
+          failure = preserveStorageFailure(failure, statusError);
+        }
+        failure = preserveStorageFailure(failure, cleanup, true);
       }
     }
   }
+
+  if (failure !== undefined) {
+    throw failure;
+  }
+
   return result;
 }
 export function helperCompleted(state: string, id: string) {
   const root = directory(state, id),
     status = JSON.parse(fs.readFileSync(path.join(root, 'status.json'), 'utf8'));
   const leasesRemain =
-    fs.existsSync(path.join(state, '.storage-operation-lock')) ||
-    fs.existsSync(path.join(state, '.projects.env/.wizard.env.environments.lock'));
-  writeStatus(root, {
-    ...status,
-    helperCompletedAt: new Date().toISOString(),
-    ...(status.state === 'ready' && leasesRemain
-      ? {
-          state: 'interrupted',
-          phase: 'needs-inspection',
-          error: 'storage-lease-release-unconfirmed',
-          configuration: { status: 'unavailable' },
-        }
-      : {}),
-  });
+    fs.lstatSync(path.join(state, '.storage-operation-lock'), { throwIfNoEntry: false }) ||
+    fs.lstatSync(path.join(state, '.projects.env/.wizard.env.environments.lock'), {
+      throwIfNoEntry: false,
+    });
+
+  if (leasesRemain && status.state === 'ready') {
+    writeStatus(root, {
+      ...status,
+      state: 'interrupted',
+      phase: 'needs-inspection',
+      error: 'storage-lease-release-unconfirmed',
+      configuration: { status: 'unavailable' },
+    });
+  }
+
+  if (leasesRemain || status.state !== 'ready') {
+    return false;
+  }
+
+  writeStatus(root, { ...status, helperCompletedAt: new Date().toISOString() });
+  return true;
 }
 export function exportZip(input: string, output: string, runner: ProcessRunner = nativeProcess) {
   runner.run(

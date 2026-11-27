@@ -9,11 +9,14 @@ import {
   ProcessRunner,
   nativeProcess,
 } from '../../common/runtime/process';
-import { StorageError, StorageSpec, requireValue } from './types';
+import { StorageError, StorageSpec, preserveStorageFailure, requireValue } from './types';
 import { absolute } from './validation';
 import { imageFromConfiguration } from './configuration';
 import * as manifest from './manifest';
 export type DockerRun = (args: string[], options?: ProcessOptions) => string;
+const helperNamePattern = /^system-storage-(harvest|restore)-[a-f0-9]{24}$/;
+const containerIdPattern = /^[a-f0-9]{64}$/;
+const helperLabel = 'org.system-bootstrapper.storage-operation';
 const refusalCodes = [
   'seed-target-unavailable',
   'storage-operation-busy',
@@ -33,11 +36,11 @@ export function dockerRun(runner: ProcessRunner = nativeProcess): DockerRun {
       (args[0] === 'start' &&
         args[1] === '--attach' &&
         args.length === 3 &&
-        /^system-storage-(harvest|restore)-[a-f0-9]{24}$/.test(args[2]));
+        containerIdPattern.test(args[2]));
     try {
       return runner
         .run('docker', ['--host=unix:///var/run/docker.sock', ...args], {
-          timeout: 3600000,
+          timeout: 15000,
           ...options,
           controlledFailureCodes: storageChild ? refusalMessages : undefined,
         })
@@ -59,6 +62,146 @@ export function dockerRun(runner: ProcessRunner = nativeProcess): DockerRun {
     }
   };
 }
+
+export class StorageHelperFailure extends StorageError {
+  constructor(
+    readonly helperName: string,
+    readonly helperId: string | undefined,
+    primary: unknown,
+    reconciliation?: unknown,
+  ) {
+    const failure = preserveStorageFailure(primary, reconciliation, true) as Error;
+    super(failure.message, true, { cause: failure });
+  }
+}
+
+function inspectedHelper(run: DockerRun, reference: string, name: string, image: string) {
+  const output: unknown = JSON.parse(run(['container', 'inspect', reference]));
+  const row:
+    | {
+        Id?: unknown;
+        Name?: unknown;
+        Image?: unknown;
+        Config?: { Labels?: Record<string, unknown> };
+        State?: { Status?: unknown; Running?: unknown; ExitCode?: unknown };
+      }
+    | undefined = Array.isArray(output) && output.length === 1 ? output[0] : undefined;
+  requireValue(
+    typeof row?.Id === 'string' &&
+      containerIdPattern.test(row.Id) &&
+      (reference === name || row.Id === reference) &&
+      row.Name === '/' + name &&
+      row.Image === image &&
+      row.Config?.Labels?.[helperLabel] === name,
+    'seed-helper-identity-changed',
+  );
+  return { id: row.Id, state: row.State };
+}
+
+export function runStorageHelper(
+  run: DockerRun,
+  options: {
+    create: string[];
+    name: string;
+    image: string;
+    assertSettled(): void;
+    completed(): void;
+  },
+) {
+  const { create, name, image } = options;
+  let id: string;
+  try {
+    id = run(create);
+    requireValue(containerIdPattern.test(id), 'seed-helper-create-unconfirmed');
+  } catch (primary) {
+    // Create can succeed after the client loses its response. Identify the
+    // exact operation if the daemon can answer, then leave it for inspection.
+    let observedId: string | undefined, reconciliation: unknown;
+    try {
+      observedId = inspectedHelper(run, name, name, image).id;
+    } catch (error) {
+      reconciliation = error;
+    }
+    throw new StorageHelperFailure(name, observedId, primary, reconciliation);
+  }
+  try {
+    const { state } = inspectedHelper(run, id, name, image);
+    requireValue(
+      state?.Status === 'created' && state.Running === false,
+      'seed-helper-start-state-unconfirmed',
+    );
+  } catch (error) {
+    throw new StorageHelperFailure(name, id, error);
+  }
+
+  let failure: unknown;
+  try {
+    // This deadline-free client waits for a scoped daemon worker. The worker
+    // owns the transfer, its storage leases and verification.
+    run(['start', '--attach', id], { timeout: 0 });
+  } catch (error) {
+    failure = error;
+  }
+
+  let exitCode: number;
+  try {
+    const { state } = inspectedHelper(run, id, name, image);
+    requireValue(
+      state?.Status === 'exited' &&
+        state.Running === false &&
+        typeof state.ExitCode === 'number' &&
+        Number.isInteger(state.ExitCode) &&
+        state.ExitCode >= 0 &&
+        state.ExitCode <= 255,
+      'seed-helper-completion-unconfirmed',
+    );
+    exitCode = state.ExitCode;
+    options.assertSettled();
+  } catch (error) {
+    throw new StorageHelperFailure(
+      name,
+      id,
+      failure ?? error,
+      failure === undefined ? undefined : error,
+    );
+  }
+
+  const primary =
+    exitCode === 0 ? undefined : (failure ?? new ProcessFailure('docker', exitCode, null, false));
+  let removalFailure: unknown;
+  try {
+    run(['rm', id]);
+  } catch (error) {
+    removalFailure = error;
+  }
+  try {
+    const leftover = run([
+      'container',
+      'ls',
+      '--all',
+      '--quiet',
+      '--no-trunc',
+      '--filter',
+      'id=' + id,
+    ]);
+    requireValue(!leftover, 'seed-helper-removal-unconfirmed');
+  } catch (error) {
+    const cleanup = preserveStorageFailure(removalFailure, error, true);
+    throw new StorageHelperFailure(
+      name,
+      id,
+      primary ?? cleanup,
+      primary === undefined ? undefined : cleanup,
+    );
+  }
+
+  if (primary !== undefined) {
+    throw primary;
+  }
+
+  options.completed();
+}
+
 export function helperArguments(
   spec: StorageSpec,
   image: string,
@@ -70,8 +213,7 @@ export function helperArguments(
   const live = absolute(spec.PERSISTENT_DIR),
     seed = absolute(spec.SEED_DIR);
   requireValue(
-    /^sha256:[a-f0-9]{64}$/.test(image) &&
-      /^system-storage-(harvest|restore)-[a-f0-9]{24}$/.test(name),
+    /^sha256:[a-f0-9]{64}$/.test(image) && helperNamePattern.test(name),
     'invalid-helper-identity',
   );
   const args = [
@@ -84,7 +226,7 @@ export function helperArguments(
     '--pids-limit',
     '256',
     '--label',
-    'org.system-bootstrapper.storage-operation=' + name,
+    helperLabel + '=' + name,
     '--entrypoint',
     'node',
     '--mount',

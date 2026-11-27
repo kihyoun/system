@@ -78,14 +78,36 @@ test('TLS cleanup failure cannot leave a ready pair claim',()=>fixture(options=>
   const result=JSON.parse(fs.readFileSync(path.join(backup.directory(options.state,options.id),'status.json')));
   assert.equal(result.state,'partial');assert.equal(result.configuration.status,'unavailable');
 }));
+test('a failed Harvest retains its original outcome if TLS lease cleanup also fails',()=>fixture(options=>{
+  const primary=Error('seed-copy-failed');
+  const certificateLock=path.join(options.certbot,'.system-bootstrapper-certificate-lock');
+  assert.throws(()=>backup.runWorkflow({...options,harvest:()=>{
+    fs.writeFileSync(path.join(certificateLock,'other-owner'),'must not remove');
+    throw primary;
+  },exporter:()=>assert.fail('must not export')}),error=>
+    error.uncertain&&error.cause===primary&&error.secondaryFailure.code==='certificate-lease-cleanup-failed');
+  const result=JSON.parse(fs.readFileSync(path.join(backup.directory(options.state,options.id),'status.json')));
+  assert.equal(result.error,primary.message);
+  assert.equal(result.phase,'needs-inspection');
+  assert(fs.existsSync(certificateLock));
+}));
 test('stopped helper with unreleased global lease cannot publish ready after interruption',()=>fixture(options=>{
   const root=backup.directory(options.state,options.id);
   backup.writeStatus(root,{id:options.id,state:'ready',configuration:{status:'ready'}});
   fs.mkdirSync(path.join(options.state,'.storage-operation-lock'));
-  backup.helperCompleted(options.state,options.id);
+  assert.equal(backup.helperCompleted(options.state,options.id),false);
   const result=JSON.parse(fs.readFileSync(path.join(root,'status.json')));
   assert.equal(result.state,'interrupted');assert.equal(result.configuration.status,'unavailable');
   assert.equal(result.error,'storage-lease-release-unconfirmed');
+  assert.equal(result.helperCompletedAt,undefined);
+}));
+test('the ready pair gains its helper completion marker only after the live barriers clear',()=>fixture(options=>{
+  const root=backup.directory(options.state,options.id);
+  backup.writeStatus(root,{id:options.id,state:'ready',configuration:{status:'ready'}});
+  assert.equal(backup.helperCompleted(options.state,options.id),true);
+  const result=JSON.parse(fs.readFileSync(path.join(root,'status.json')));
+  assert.equal(result.state,'ready');
+  assert(Number.isFinite(Date.parse(result.helperCompletedAt)));
 }));
 test('native capture exports validated portable preview intent without server IDs or evidence',()=>fixture(options=>{
   const intent={version:1,namespace:'team',wizard:{mode:'import',project:'wizard-source',origin:'https://github.com/example/wizard.git'},

@@ -9,9 +9,9 @@ const {execFileSync,spawnSync}=require('node:child_process');
 const {NestFactory}=require('@nestjs/core');
 const {StorageModule}=require('../../dist/modules/storage/storage.module');
 const {StorageService}=require('../../dist/modules/storage/storage.service');
-const {StorageLease}=require('../../dist/modules/storage/lease');
+const {StorageLease,assertHelperReleased}=require('../../dist/modules/storage/lease');
 const {importFreshConfiguration}=require('../../dist/modules/storage/configuration');
-const {dockerRun}=require('../../dist/modules/storage/helper');
+const {dockerRun,runStorageHelper}=require('../../dist/modules/storage/helper');
 const {ProcessFailure}=require('../../dist/common/runtime/process');
 const manifest=require('../../dist/modules/storage/manifest');
 function fixture(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'storage-service-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return root;}
@@ -46,17 +46,24 @@ test('fresh configuration import retains environment lease and rejects overwrite
 function storageDocker(input){
   const fs=require('node:fs'),path=require('node:path'),args=process.argv.slice(3);
   fs.appendFileSync(input.calls,args[0]+'\n');
-  const image='sha256:'+'a'.repeat(64),record=path.join(input.root,'helper.json');
+  const image='sha256:'+'a'.repeat(64),id='b'.repeat(64),record=path.join(input.root,'helper.json');
   const selected=()=>JSON.parse(args.find(value=>value.startsWith('SYSTEM_STORAGE_SPEC=')).slice('SYSTEM_STORAGE_SPEC='.length));
-  if(args[0]==='inspect'){
-    if(args[1]==='system_bootstrapper_1')console.log(JSON.stringify([{Image:image}]));
-    else {const helper=JSON.parse(fs.readFileSync(record,'utf8'));if(args[1]!==helper.name)throw Error('unexpected helper');console.log(JSON.stringify([{Image:image,State:{Running:false},Config:{Labels:{'org.system-bootstrapper.storage-operation':helper.name}}}]));}return;
+  if(args[0]==='inspect'&&args[1]==='system_bootstrapper_1'){console.log(JSON.stringify([{Image:image}]));return;}
+  if(args[0]==='container'&&args[1]==='inspect'){
+    if(args[2]!==id)throw Error('unexpected helper');
+    const helper=JSON.parse(fs.readFileSync(record,'utf8'));
+    console.log(JSON.stringify([{Id:id,Name:'/'+helper.name,Image:image,
+      State:{Running:false,Status:helper.status,ExitCode:helper.exitCode},
+      Config:{Labels:{'org.system-bootstrapper.storage-operation':helper.name}}}]));
+    return;
   }
-  if(args[0]==='create'){fs.writeFileSync(record,JSON.stringify({name:args[args.indexOf('--name')+1],spec:selected()}));console.log('b'.repeat(64));return;}
-  if(args[0]==='rm')return;
+  if(args[0]==='create'){fs.writeFileSync(record,JSON.stringify({name:args[args.indexOf('--name')+1],spec:selected(),status:'created'}));console.log(id);return;}
+  if(args[0]==='rm'){if(args[1]!==id)throw Error('unexpected helper removal');fs.unlinkSync(record);return;}
   if(args[0]==='container'&&args[1]==='ls')return;
   if(args[0]!=='run'&&!(args[0]==='start'&&args[1]==='--attach'))throw Error('unexpected Docker command');
-  const action=args[0]==='run'?'validate':'inside',spec=action==='validate'?selected():JSON.parse(fs.readFileSync(record,'utf8')).spec;
+  const action=args[0]==='run'?'validate':'inside',helper=action==='inside'?JSON.parse(fs.readFileSync(record,'utf8')):null;
+  const spec=helper?helper.spec:selected();
+  if(helper&&args[2]!==id)throw Error('unexpected helper start');
   const validation=require(input.runtime+'/modules/storage/validation'),entry=require(input.runtime+'/modules/storage/entry');
   const validate=validation.validate;
   validation.validate=value=>validate(value,()=>input.mounts,input.host);
@@ -71,7 +78,9 @@ function storageDocker(input){
     const match=aliases.find(([virtual])=>value===virtual||value.startsWith(virtual+'/'));
     return match[0]+actual.slice(match[1].length);
   };
-  entry.main([action],{...process.env,SYSTEM_STORAGE_SPEC:JSON.stringify(spec)}).catch(entry.reportFailure);
+  entry.main([action],{...process.env,SYSTEM_STORAGE_SPEC:JSON.stringify(spec)}).catch(entry.reportFailure).then(()=>{
+    if(helper)fs.writeFileSync(record,JSON.stringify({...helper,status:'exited',exitCode:process.exitCode||0}));
+  });
 }
 test('native launch preserves exact missing-media, busy, nonempty and corrupt-Seed refusals through both children',async t=>{
   for(const [code,operation]of [['seed-target-unavailable','harvest'],['storage-operation-busy','harvest'],['restore-target-not-empty','restore'],['seed-payload-invalid','restore']])await t.test(code,t=>{
@@ -98,10 +107,121 @@ test('native launch preserves exact missing-media, busy, nonempty and corrupt-Se
     assert.equal(result.status,1,result.stderr);assert.equal(result.stdout,'');assert.equal(result.stderr.trim(),'Seed operation failed: '+code+'.');
     const actions=fs.readFileSync(calls,'utf8').trim().split('\n');assert.deepEqual(actions.slice(0,2),['inspect','run']);
     if(code==='seed-target-unavailable'){assert.deepEqual(actions,['inspect','run']);assert(!fs.existsSync(path.join(host,'external-seed')));}
-    else {assert(actions.includes('create'));assert(actions.includes('start'));assert.equal(actions.at(-1),'rm');assert(!fs.existsSync(path.join(live,'gitlab/data/.system-bootstrapper-restore-incomplete')));}
+    else {assert(actions.includes('create'));assert(actions.includes('start'));assert.deepEqual(actions.slice(-3),['container','rm','container']);assert(!fs.existsSync(path.join(live,'gitlab/data/.system-bootstrapper-restore-incomplete')));}
     if(code==='storage-operation-busy')assert(fs.existsSync(path.join(live,'configuration/.storage-operation-lock')));
     if(code==='restore-target-not-empty')assert.equal(fs.readFileSync(path.join(live,'gitlab/data/user-data'),'utf8'),'retained');
   });
+});
+
+function helperFixture(overrides={}) {
+  const name='system-storage-harvest-'+'a'.repeat(24), image='sha256:'+'e'.repeat(64), id='b'.repeat(64);
+  const row={Id:id,Name:'/'+name,Image:image,Config:{Labels:{'org.system-bootstrapper.storage-operation':name}},
+    State:{Running:false,Status:'created',ExitCode:0}};
+  const calls=[];
+  let present=false, started=false;
+  const run=(args,options)=>{
+    calls.push(args);
+    if(args[0]==='create'){
+      present=true;
+      if(overrides.createFailure)throw overrides.createFailure;
+      return overrides.createOutput??id;
+    }
+    if(args[0]==='container'&&args[1]==='inspect'){
+      assert.equal(args[2],overrides.createFailure||overrides.createOutput?name:id);
+      if(overrides.inspectFailure)throw overrides.inspectFailure;
+      return JSON.stringify([{...row,...(started?overrides.identityAfterStart:overrides.identity)}]);
+    }
+    if(args[0]==='start'){
+      assert.deepEqual(args,['start','--attach',id]);
+      assert.equal(options.timeout,0);
+      started=true;
+      row.State=overrides.state??{Running:false,Status:'exited',ExitCode:0};
+      if(overrides.attachFailure)throw overrides.attachFailure;
+      return '';
+    }
+    if(args[0]==='rm'){
+      assert.deepEqual(args,['rm',id]);
+      if(overrides.removeFailure)throw overrides.removeFailure;
+      present=false;
+      return '';
+    }
+    assert.deepEqual(args,['container','ls','--all','--quiet','--no-trunc','--filter','id='+id]);
+    return present?id:'';
+  };
+  const execute=()=>runStorageHelper(run,{name,image,create:['create'],
+    assertSettled:()=>{
+      calls.push(['lease']);
+      if(overrides.leaseFailure)throw overrides.leaseFailure;
+    },
+    completed:()=>{assert(!present);calls.push(['completed']);},
+  });
+  return {name,id,calls,execute};
+}
+
+test('failed or invalid create response only reads the precise recovery identity',()=>{
+  const createFailure=new ProcessFailure('docker',null,'SIGKILL',true);
+  for(const outcome of [{createFailure},{createOutput:'invalid'},{createFailure,inspectFailure:Error('daemon-unavailable')}]) {
+    const f=helperFixture(outcome);
+    assert.throws(f.execute,error=>error.uncertain&&error.helperName===f.name&&
+      error.helperId===(outcome.inspectFailure?undefined:f.id)&&
+      (!outcome.createFailure||error.cause.cause===createFailure));
+    assert.deepEqual(f.calls,[['create'],['container','inspect',f.name]]);
+  }
+});
+
+test('launcher preserves an unknown daemon start, a live helper and foreign readback',()=>{
+  const failure=new ProcessFailure('docker',1,null,false);
+  for(const state of [{Running:false,Status:'created',ExitCode:0},{Running:true,Status:'running',ExitCode:0}]) {
+    const f=helperFixture({attachFailure:failure,state});
+    assert.throws(f.execute,error=>error.uncertain&&error.cause.cause===failure&&
+      error.cause.secondaryFailure.code==='seed-helper-completion-unconfirmed');
+    assert(!f.calls.some(args=>args[0]==='rm'||args[0]==='completed'));
+  }
+  for(const identity of [{Id:'f'.repeat(64)},{Name:'/foreign'},{Image:'sha256:'+'c'.repeat(64)},{Config:{Labels:{}}}]) {
+    const f=helperFixture({identity});
+    assert.throws(f.execute,error=>error.uncertain&&error.code==='seed-helper-identity-changed');
+    assert.deepEqual(f.calls,[['create'],['container','inspect',f.id]]);
+  }
+  const replaced=helperFixture({identityAfterStart:{Id:'f'.repeat(64)}});
+  assert.throws(replaced.execute,error=>error.uncertain&&error.code==='seed-helper-identity-changed');
+  assert.deepEqual(replaced.calls.map(args=>args[0]),['create','container','start','container']);
+});
+
+test('helper exit, lease release and exact removal are required before publishing completion',()=>{
+  const attachFailure=new ProcessFailure('docker',null,'SIGTERM',true);
+  const completed=helperFixture({attachFailure});
+  completed.execute();
+  assert.deepEqual(completed.calls.map(args=>args[0]),['create','container','start','container','lease','rm','container','completed']);
+
+  const failed=helperFixture({state:{Running:false,Status:'exited',ExitCode:23}});
+  assert.throws(failed.execute,error=>error instanceof ProcessFailure&&error.status===23);
+  assert(!failed.calls.some(args=>args[0]==='completed'));
+
+  const held=helperFixture({leaseFailure:Error('storage-lease-release-unconfirmed')});
+  assert.throws(held.execute,error=>error.uncertain&&error.code==='storage-lease-release-unconfirmed');
+  assert(!held.calls.some(args=>args[0]==='rm'));
+});
+
+test('helper failure survives secondary removal and readback failure',()=>{
+  const primary=new ProcessFailure('docker',23,null,false),
+    removal=Error('private fixture transport');
+  const f=helperFixture({attachFailure:primary,state:{Running:false,Status:'exited',ExitCode:23},removeFailure:removal});
+  assert.throws(f.execute,error=>error.uncertain&&error.cause.cause===primary&&
+    error.cause.secondaryFailure.cause===removal&&
+    error.cause.secondaryFailure.secondaryFailure.code==='seed-helper-removal-unconfirmed');
+  assert.equal(f.calls.filter(args=>args[0]==='rm').length,1);
+  assert(!f.calls.some(args=>args[0]==='completed'));
+});
+
+test('the matching live lease remains recovery evidence after helper exit',t=>{
+  const state=fixture(t),helperName='system-storage-harvest-'+'d'.repeat(24);
+  const held=new StorageLease(state,{helperName,operation:'harvest'});
+  held.acquireEnvironment();
+  held.release(false);
+  assert.throws(()=>assertHelperReleased(state,helperName),/storage-lease-release-unconfirmed/);
+  assert.doesNotThrow(()=>assertHelperReleased(state,'another-helper'));
+  assert.equal(JSON.parse(fs.readFileSync(held.owner,'utf8')).completion,'uncertain');
+  assert(fs.existsSync(held.environment));
 });
 test('manifest refusal codes classify schema and payload mismatches without hiding read or JSON failures',t=>{
   const root=fixture(t),file=path.join(root,'manifest.json');
