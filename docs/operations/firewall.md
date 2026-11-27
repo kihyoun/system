@@ -184,7 +184,7 @@ network and mount namespaces. It uses only its private links and addresses.
 
 `tests/firewall/systemd-guest.js` runs a separate host lifecycle check in an
 offline x86-64 QEMU guest. Use a Linux verifier with QEMU and its BIOS,
-`e2fsprogs`, GNU tar with XZ support, Node and two CPU slots. The check starts
+`e2fsprogs` with libarchive support, GNU tar with XZ support, Node and two CPU slots. The check starts
 one VM at a time with 896 MiB of memory and a private sparse 2 GiB disk. It
 boots twice, with a four-minute timeout per boot. Allocate the same runner
 lease used for other guest checks on that verifier. The guest has no virtual NIC,

@@ -143,13 +143,15 @@ function run() {
   const nonce = 'system-firewall-' + crypto.randomBytes(16).toString('hex');
   try {
     const rootfs = path.join(workspace, 'root'), disk = path.join(workspace, 'root.ext4');
+    const archive = path.join(workspace, 'guest-root.tar');
     fs.mkdirSync(rootfs);
     prepare(rootfs, input, nonce);
+    native('tar', ['--create', '--file', archive, '--numeric-owner', '--owner=0', '--group=0', '-C', rootfs, '.']);
+    fs.rmSync(rootfs, { recursive: true });
     fs.closeSync(fs.openSync(disk, 'wx', 0o600));
     fs.truncateSync(disk, 2 * 1024 ** 3);
-    const format = ['mkfs.ext4', '-q', '-m', '0', '-L', 'cloudimg-rootfs', '-d', rootfs, disk];
-    if (process.geteuid() === 0) native(format[0], format.slice(1));
-    else native('unshare', ['--user', '--map-root-user', '--', ...format]);
+    native('mkfs.ext4', ['-q', '-m', '0', '-L', 'cloudimg-rootfs', '-d', archive, disk]);
+    fs.unlinkSync(archive);
     const first = boot(input, disk, nonce);
     assert(/^firewall-systemd-guest-rebooting\r?$/m.test(first), first);
     const second = boot(input, disk, nonce);
