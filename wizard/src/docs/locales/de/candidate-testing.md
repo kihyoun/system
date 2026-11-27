@@ -272,9 +272,21 @@ branch und Entwurfs-MR mit Diskussion und Antwort; der Standardbranch bleibt unv
 und sein kleiner Test-Commit überspringt CI. Ohne lokales ACME erstellt er ein
 synthetisches TLS-Zertifikat und Konto-/Erneuerungsstruktur; mit dieser Phase verwendet er ein
 echtes von der Testumgebung ausgestelltes Zertifikat. Er lädt gespeicherte Haupt-/Projektkonfiguration
-über die authentifizierte API, exportiert sie über das Wizard-Modell und führt den echten kontrollierten
-kalten Harvest aus. Nur diese ZIP und der abgeschlossene markierte Seed verlassen den ursprünglichen zugehörigen
-DinD-Daemon. Binärübertragungen verwenden Dateideskriptoren und Prüfsummen begrenzte Puffer.
+über die authentifizierte API und prüft im ursprünglichen Daemon, dass das Wizard-Modell
+ausschließlich die Konfiguration exportiert.
+
+Der ursprüngliche Kandidat sendet genau eine authentifizierte Anfrage für ein koordiniertes
+Backup. In der Phase `recovery-seed-observer-disconnect` wird der TLS-Socket des Clients
+nach den HTTP-202-Headern geschlossen. Danach liest die Phase das dauerhaft gespeicherte
+Vorgangsjournal. Dieses muss zeigen, dass der Vorgang weiterläuft. Eine separate Verbindung
+liest denselben Vorgang anhand seiner ID weiter, bis der Hilfscontainer fertig ist. Die
+Phase `recovery-seed-pair` prüft, dass genau ein Vorgang und ein Seed entstanden sind. Sie
+stellt außerdem sicher, dass die heruntergeladene ZIP-Datei, der gespeicherte Status und das
+aktuelle Seed-Manifest dasselbe Backup beschreiben. Nach diesem Nachweis und der Erfassung
+der Archive hält der Bericht `evidence.backupObserverDisconnectVerified` fest. Nur die
+zugehörige ZIP-Datei und der abgeschlossene markierte Seed verlassen den ursprünglich
+zugeordneten DinD-Daemon als Wiederherstellungseingaben. Binärübertragungen verwenden
+Dateideskriptoren und Prüfsummen begrenzte Puffer.
 Private Archive haben Modus 0600 unter einem temporären Verzeichnis mit Modus 0700; sie gelangen niemals
 in öffentliche CI-Artefakte oder Berichte.
 

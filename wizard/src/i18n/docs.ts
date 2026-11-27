@@ -1,4 +1,9 @@
 const docs: Record<string, string> = {
+  '6.5 Cleanup and CI capacity': '6.5 Bereinigung und CI-Kapazität',
+  'A reviewed checkout, the System CLI, Docker and Buildx, and the GitLab project and runner daemon you intend to inspect.':
+    'Ein geprüfter Checkout, die System-CLI, Docker und Buildx sowie das GitLab-Projekt und der Runner-Daemon, die Sie prüfen möchten.',
+  'You can inventory eligible CI resources, check capacity and verify which resources cleanup removed.':
+    'Sie können bereinigungsfähige CI-Ressourcen erfassen, die Kapazität prüfen und nachvollziehen, welche Ressourcen entfernt wurden.',
   '6.4 Host workload compatibility and logs': '6.4 Host-Workload-Kompatibilität und Protokolle',
   'Access to the Linux x86_64 Docker daemon host and the selected immutable workload images.':
     'Zugriff auf den Linux-x86_64-Docker-Daemon-Host und die ausgewählten unveränderlichen Workload-Images.',

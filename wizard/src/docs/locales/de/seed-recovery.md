@@ -152,23 +152,37 @@ Image-Inhalts-ID auf. Die zwischengespeicherten Nutzdaten werden geprüft, bevor
 `seed/snapshots/<generation>`, veröffentlicht wird. Frühere Snapshots und alte
 `seed/srv`- / `seed/ssl`-Bäume bleiben erhalten. Sie werden nicht automatisch
 bereinigt; stellen Sie Platz für den neuen Snapshot bereit. Ein Kopierfehler
-lässt den vorherigen abgeschlossenen Snapshot ausgewählt. GitLab wird bei
-normalem Abschluss, Fehlern oder behandelter Beendigung fortgesetzt. Falls das
-Stoppen eines Dienstes bei noch laufendem Container scheitert, fordert Harvest
-alle aktivierten Dienste erneut zum Start auf; das Starten eines bereits
-laufenden Containers würde diese Dienste nicht fortsetzen. Ein Remote-Stopp
-mit ungewissem Ergebnis darf vor dem Fortsetzen sein begrenztes Zeitlimit
-erreichen, damit ein alter Stopp nicht mit dem Neustart konkurrieren kann.
-Bei Fehlern gibt Harvest ausschließlich Laufzustand, Exit-Code und OOM-Flag
-des Containers aus.
+lässt den vorherigen abgeschlossenen Snapshot ausgewählt. Nach einem nachweislich beendeten
+Harvest wird GitLab wieder aufgenommen, wenn es vorher lief. Wenn ein nachweislich beendeter
+Dienststopp fehlschlägt und der Container noch läuft, fordert Harvest alle aktivierten
+Dienste zum erneuten Start auf. Ein Start des bereits laufenden Containers würde diese
+Dienste nicht wieder aufnehmen. Vor der Wiederaufnahme muss feststehen, dass der
+Kopiervorgang und alle Remote-Stoppbefehle beendet sind. Bei einem Stopp oder einer
+Übertragung mit ungewissem Ausgang bleiben die Vorgangssperren und die zwischengespeicherten
+Daten zur Prüfung erhalten.
 
-SIGKILL, der Verlust eines Hosts oder ein Stromausfall können keine Bereinigung
-ausführen. Eine verbleibende `configuration/.storage-operation-lock`,
-Sicherungs-`.operation-lock` oder `.system-bootstrapper-certificate-lock` ist ein
-bewusster Nachweis eines unterbrochenen Vorgangs. Prüfen Sie, dass kein
-Harvest-/Wiederherstellungs-/Erneuerungsprozess mehr läuft, starten Sie GitLab
-bei Bedarf und entfernen Sie vor einem erneuten Versuch ausschließlich die
-veraltete Sperre. Erheben Sie kein Zwischenverzeichnis `.harvest-*` zu `current`.
+Für lokale rsync-Übertragungen und die Docker-Verbindung zum Hilfscontainer gibt es kein
+Zeitlimit für die Gesamtlaufzeit. Das Protokoll-I/O-Zeitlimit von rsync sagt nichts darüber
+aus, wie ein lokaler Dateisystemscan, Schreibvorgang oder fsync ausgegangen ist. Auch eine
+Übertragung ohne Ausgabe kann weiterlaufen. Erfolgreichen Kopierbefehlen folgen Prüfsummen-
+und dauerhafte Veröffentlichungskontrollen. Der Launcher prüft die vollständige ID, den
+Namen, das Image, die Eigentumskennzeichnung und den Exit-Zustand des Hilfscontainers und
+bestätigt danach dessen Entfernung. Ein koordiniertes Backup gilt erst als bereit, wenn auch
+die Sperren für Live-Daten und Umgebung freigegeben sind.
+
+SIGKILL, der Verlust des Hosts oder ein Stromausfall können keine Bereinigung ausführen.
+Eine verbleibende `configuration/.storage-operation-lock` , Sicherungs-`.operation-lock`
+oder `.system-bootstrapper-certificate-lock` dokumentiert bewusst einen unterbrochenen
+Vorgang. Geht die Antwort auf Docker create oder attach verloren, meldet der Launcher den
+generierten Namen des Hilfscontainers und dessen genaue ID, sofern sie bekannt ist. Listen
+Sie mögliche Container mit
+`docker container ls --all --no-trunc --filter label=org.system-bootstrapper.storage-operation`
+auf und vergleichen Sie Identität, Image, Label und Zustand mit
+`docker container inspect FULL_ID` . Ein Hilfscontainer, der nach einem unterbrochenen Start
+noch im Zustand „created“ ist, kann später anlaufen. Prüfen Sie, ob Launcher,
+daemonverwalteter Hilfscontainer, alle GitLab-Stopp- oder Übertragungsvorgänge und etwaige
+Erneuerungen beendet sind, bevor Sie GitLab wieder aufnehmen oder eine eigene veraltete
+Sperre entfernen. Erheben Sie kein Zwischenverzeichnis `.harvest-*` zu `current` .
 
 ### Aus dem Wizard oder auf dem Host ausführen
 

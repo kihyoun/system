@@ -117,6 +117,30 @@ von Checkout und Artefaktpfaden. Fehlende Zugangsdaten führen zum sicheren Abbr
 Ein vorhandener SSH-Spiegelschlüssel wird nicht als nutzbares API-Token vorausgesetzt.
 Öffentliche Metadaten enthalten diese Zugangsdaten niemals.
 
+## Aufbewahrung betrieblicher GitLab-Artefakte
+
+Sehen Sie in der [Bereinigungsanleitung](operations/cleanup.md) nach, für welche internen
+Job-Artefakte und Registry-Tags von Kandidaten eine Löschung zulässig ist. Die Bereinigung
+schützt das neueste verifizierte öffentliche Release, die laufende Entwicklung, aktive Jobs,
+Wiederholungen von Veröffentlichungen und erfasste Wiederherstellungsabhängigkeiten. Vor
+jeder Löschung sind Nachweise aus dem ausgewählten Projekt erforderlich. GitLab bestimmt,
+wann gelöschte Registry-Blobs tatsächlich Speicher freigeben.
+
+### GitLab-Zugriff für die Bereinigung
+
+Normale CI-Jobs lesen den Job-Status mit ihrem GitLab-Job-Token. Gewähren Sie, sofern
+unterstützt, `READ_JOBS` über die detaillierten Job-Token-Berechtigungen des Projekts. Wenn
+GitLab den Status eines früheren Jobs nicht bestätigen kann, bleiben dessen Ressourcen
+erhalten.
+
+Richten Sie für die geschützte Wartung von Artefakten und Registry ein Projektzugriffstoken
+mit der Rolle Maintainer und dem Geltungsbereich `api` ein. Stellen Sie es über die private
+Datei `SYSTEM_CLEANUP_GITLAB_TOKEN_FILE` bereit. Wählen Sie das Projekt anhand seiner
+numerischen ID und konfigurieren Sie seine API-URL, den Projektpfad, die Quelle der
+öffentlichen Releases und die private Datei mit Wiederherstellungsabhängigkeiten. Die
+Anleitung im Repository unter `docs/operations/release.md` nennt die genauen Variablen, das
+Format der Abhängigkeitsdatei und die Konfiguration des geschützten Jobs.
+
 ## Upgrade und Rollback
 
 Eine Veröffentlichung aktualisiert keine bestehende Installation. Quickstart

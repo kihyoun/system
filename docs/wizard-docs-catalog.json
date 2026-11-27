@@ -112,6 +112,12 @@
       "Recovery"
     ],
     [
+      "docs/operations/cleanup.md",
+      "ci-cleanup",
+      "6.5 Cleanup and CI capacity",
+      "Operations"
+    ],
+    [
       "docs/HOST_OPERATIONS.md",
       "host-operations",
       "6.4 Host workload compatibility and logs",
@@ -288,6 +294,10 @@
     "coordinated-backup": [
       "A configured platform and the selected mounted external backup medium with sufficient free space.",
       "A native Harvest and matching configuration ZIP form two independently retained recovery inputs."
+    ],
+    "ci-cleanup": [
+      "A reviewed checkout, the System CLI, Docker and Buildx, and the GitLab project and runner daemon you intend to inspect.",
+      "You can inventory eligible CI resources, check capacity and verify which resources cleanup removed."
     ],
     "host-operations": [
       "Access to the Linux x86_64 Docker daemon host and the selected immutable workload images.",

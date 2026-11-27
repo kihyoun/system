@@ -4,6 +4,11 @@ import { nativeOperationKorean } from './nativeOperationMessages';
 const korean: Record<string, string> = {
   ...routingKorean,
   ...nativeOperationKorean,
+  '6.5 Cleanup and CI capacity': '6.5 정리 및 CI 용량',
+  'A reviewed checkout, the System CLI, Docker and Buildx, and the GitLab project and runner daemon you intend to inspect.':
+    '검토된 체크아웃, System CLI, Docker, Buildx, 그리고 점검할 GitLab 프로젝트와 러너 데몬이 필요합니다.',
+  'You can inventory eligible CI resources, check capacity and verify which resources cleanup removed.':
+    '정리할 수 있는 CI 리소스의 목록을 확인하고, 용량을 점검하고, 정리 과정에서 삭제된 리소스를 검증할 수 있습니다.',
   '6.4 Host workload compatibility and logs': '6.4 호스트 워크로드 호환성 및 로그',
   'Access to the Linux x86_64 Docker daemon host and the selected immutable workload images.':
     'Linux x86_64 Docker 데몬 호스트와 선택한 불변 워크로드 이미지에 대한 접근 권한.',

@@ -7,8 +7,12 @@
 Node, Git, tar 및 Docker를 사용할 수 있는 깨끗한 커밋 체크아웃에서 실행하세요.
 
 ```sh
-system-bootstrapper source-prepare
-system-bootstrapper ci prepare-context "$PWD"
+npm ci --ignore-scripts --no-audit --no-fund
+npm run build
+node dist/cli/main.js project-ci package "$PWD" "$PWD/assets/cli-companion"
+export SYSTEM_CLI_ARTIFACT="$PWD/assets/cli-companion/systembootstrapper-cli-$(cat VERSION).tgz"
+node dist/cli/main.js source-prepare "$PWD"
+node dist/cli/main.js ci prepare-context "$PWD"
 docker build -f tests/Dockerfile -t system-component-tests - < .test-context/context.tar
 docker run --rm --network none system-component-tests all
 docker run --rm --network none system-component-tests sync
@@ -100,6 +104,9 @@ operations 런타임 검사는 독립된 임시 디렉터리를 사용하는 격
 컨텍스트에 포함되지 않습니다.
 
 ## GitLab CI 경계
+
+신뢰할 수 있는 Docker 작업은 사전 정리 전에 CLI를 설치하고 용량을 점검하며, 완료되거나 중단될 때 자신이 소유한 리소스를 정리합니다. 임곗값, 러너 접근
+권한, 보고서 및 장애 후 정리 재개는 [정리 및 용량 안내서](../docs/operations/cleanup.md) 를 참고하세요.
 
 루트 파이프라인은 Merge Request와 기본 브랜치에서 두 범주를 사용합니다.
 

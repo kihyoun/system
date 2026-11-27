@@ -113,6 +113,30 @@ Keep both tokens unavailable to untrusted MR code and outside the checkout and
 artifact paths. Missing credentials fail closed. No existing mirror SSH key is
 assumed to be a usable API token. Public metadata never embeds these credentials.
 
+## GitLab operational artifact retention
+
+Use the [cleanup guide](operations/cleanup.md) to preview which internal job
+artifacts and candidate registry tags are eligible for removal. Cleanup protects
+the latest verified public release, current development, active jobs,
+publication retries and recorded recovery dependencies. It requires evidence
+from the selected project before removing anything. GitLab manages when deleted
+registry blobs actually release disk space.
+
+### GitLab cleanup access
+
+Ordinary CI jobs use their GitLab job token to read job state. Grant
+`READ_JOBS` through the project's fine-grained job-token permissions where
+supported. When GitLab cannot confirm a prior job's state, cleanup retains its
+resources.
+
+For protected artifact and registry maintenance, configure a project access
+token with the Maintainer role and `api` scope. Supply it through the private
+`SYSTEM_CLEANUP_GITLAB_TOKEN_FILE`. Select the project by its numeric ID and
+configure its API URL, project path, public release publisher and private
+recovery dependency file. The repository guide at
+`docs/operations/release.md` gives the exact variables, dependency file format
+and protected job configuration.
+
 ## Upgrade and rollback
 
 Publication never upgrades an existing installation. Quickstart remains the

@@ -7,8 +7,12 @@ Tests sind nach der geprüften Infrastrukturkomponente gruppiert. Native TypeScr
 Aus einem sauberen versionierten Checkout mit verfügbarem Node, Git, tar und Docker:
 
 ```sh
-system-bootstrapper source-prepare
-system-bootstrapper ci prepare-context "$PWD"
+npm ci --ignore-scripts --no-audit --no-fund
+npm run build
+node dist/cli/main.js project-ci package "$PWD" "$PWD/assets/cli-companion"
+export SYSTEM_CLI_ARTIFACT="$PWD/assets/cli-companion/systembootstrapper-cli-$(cat VERSION).tgz"
+node dist/cli/main.js source-prepare "$PWD"
+node dist/cli/main.js ci prepare-context "$PWD"
 docker build -f tests/Dockerfile -t system-component-tests - < .test-context/context.tar
 docker run --rm --network none system-component-tests all
 docker run --rm --network none system-component-tests sync
@@ -107,6 +111,11 @@ die Bereinigung erhält den ursprünglichen Buildfehler. Private Konfiguration
 gelangt nicht in die aus versionierten Quellen erzeugten Build-Kontexte.
 
 ## GitLab-CI-Grenzen
+
+Vertrauenswürdige Docker-Jobs installieren die CLI vor der anfänglichen Bereinigung, prüfen
+die Kapazität und räumen die von ihnen erzeugten Ressourcen bei Abschluss oder Unterbrechung
+auf. Der [Leitfaden zu Bereinigung und Kapazität](../docs/operations/cleanup.md) erläutert
+Schwellenwerte, Runner-Zugriff, Berichte und die Wiederaufnahme nach einem Ausfall.
 
 Die Root-Pipeline verwendet bei Merge Requests und auf dem Standardbranch zwei Kategorien:
 
