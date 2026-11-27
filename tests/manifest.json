@@ -106,6 +106,7 @@
   {"component":"shared","file":"shared/firewall-web-contract.js","timeoutSeconds":90},
   {"component":"bootstrapper","file":"firewall/policy.js","timeoutSeconds":60},
   {"component":"bootstrapper","file":"firewall/service.js","timeoutSeconds":120},
+  {"component":"bootstrapper","file":"firewall/wizard-cli-sync.js","timeoutSeconds":90},
   {"component":"sync","file":"sync/backup-workflow.js","timeoutSeconds":200},
   {"component":"bootstrapper","file":"seed/coordinated-backup.js","timeoutSeconds":300},
   {"component":"wizard","file":"wizard/preview-setup.js","timeoutSeconds":300},
