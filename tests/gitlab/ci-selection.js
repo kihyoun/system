@@ -166,6 +166,13 @@ assert.equal(jobs['deploy:wizard-beta'].environment.on_stop, 'stop:wizard-beta')
 assert.equal(jobs['stop:wizard-beta'].environment.action, 'stop');
 const projectCI = fs.readFileSync(path.join(root, 'apps/bootstrapper/src/modules/project-lifecycle/environmentRecipe.service.ts'), 'utf8');
 assert(projectCI.includes("['review', 'beta']") && projectCI.includes('review/$CI_PROJECT_ID/mr-$CI_MERGE_REQUEST_IID'), 'Generic project Review and Beta remain available');
+// A free-space snapshot is not a reservation. Queue expensive builds before
+// assigning a runner so simultaneous cold builders cannot saturate the daemon.
+for (const name of ['test:isolated', 'test:codeql', 'test:candidate-image',
+  'test:wizard-browser', 'test:platform-candidate', 'build']) {
+  equal(name, {resource_group: 'system-disposable-candidate'});
+}
+
 equal('deploy:npm', {dependencies: ['test:npm-package', 'test:platform-candidate', 'deploy:dockerhub', 'deploy:github', 'deploy:github-release'], needs: undefined, allow_failure: false, interruptible: false, resource_group: 'npm-release'});
 for (const name of ['deploy:npm', 'deploy:dockerhub']) {
   assert.deepEqual(jobs[name].rules.at(-1), {when: 'never'});

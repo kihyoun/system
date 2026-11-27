@@ -10,7 +10,7 @@ system-bootstrapper cleanup --scope build-cache,runner-cache --retention-hours 4
 system-bootstrapper cleanup --scope files,build-cache --retention-hours 48 --apply
 ```
 
-Inventory is the default. The report gives the eligibility decision for each recognized resource. Apply mode acquires a project lease on the selected Docker daemon and checks resource identity and dependencies immediately before removal. Container cleanup precedes a fresh inventory of attached resources. Dry run reports dependencies as they exist at inspection time.
+Inventory is the default. The report gives the eligibility decision for each recognized resource. Apply mode first inventories the selected scopes. When a resource is eligible, it acquires a project lease on the selected Docker daemon and checks resource identity and dependencies immediately before removal. Container cleanup precedes a fresh inventory of attached resources. Dry run reports dependencies as they exist at inspection time.
 
 Each job's scratch directory binds its GitLab authority, project, job and directory identity under the checkout's `.system-ci-scratch/` directory. Mounts and unrecognized owners are protected. A job can clean its own disposable resources during finalization. Abandoned resources require evidence that the owning job is terminal and the retention window has elapsed. The default window is 24 hours. Set `SYSTEM_CLEANUP_RETENTION_HOURS` or pass `--retention-hours` to change it. Failed-job diagnostics and release evidence have separate retention rules. See [GitLab operational artifact retention](../RELEASES.md#gitlab-operational-artifact-retention).
 
@@ -47,6 +47,6 @@ The capacity report reads `MemAvailable` on the job host and on the Docker daemo
 | Platform | 14 | 40 | 40 |
 | Runtime build | 4 | 4 | 8 |
 
-Set `SYSTEM_CI_MIN_MEMORY_GIB`, `SYSTEM_CI_MIN_WORKSPACE_GIB` and `SYSTEM_CI_MIN_DOCKER_GIB` to select operator thresholds. The full platform also enforces its own candidate limits and reserve. Capacity measurements describe conditions at the time of the check. Coordinate concurrent jobs through the runner and the existing resource groups.
+Set `SYSTEM_CI_MIN_MEMORY_GIB`, `SYSTEM_CI_MIN_WORKSPACE_GIB` and `SYSTEM_CI_MIN_DOCKER_GIB` to select operator thresholds. The full platform also enforces its own candidate limits and reserve. Capacity measurements describe conditions at the time of the check. The component matrix, CodeQL, Wizard browser, candidate image, platform candidate and runtime image builds share the `system-disposable-candidate` GitLab resource group. GitLab queues these jobs before assigning a runner. This bounds cold image builds on a shared Docker filesystem while each job keeps its own capacity checks and cleanup evidence. Other projects sharing that daemon need their own runner capacity limits.
 
 Trusted outer builds use a dedicated builder for each job. The platform job reuses its builder for its Controller and Wizard builds. The worker has a CPU, memory and PID ceiling. BuildKit garbage collection uses `SYSTEM_CI_BUILDKIT_MAX_GIB` (default 12), `SYSTEM_CI_BUILDKIT_FREE_GIB` (8) and `SYSTEM_CI_BUILDKIT_MAX_HOURS` (24). These thresholds guide garbage collection. In-use layers and the peak working set of a running build still require sufficient disk capacity.

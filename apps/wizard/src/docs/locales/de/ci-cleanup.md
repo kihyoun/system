@@ -15,8 +15,7 @@ system-bootstrapper cleanup --scope files,build-cache --retention-hours 48 --app
 ```
 
 Standardmäßig erstellt der Befehl eine Bestandsaufnahme. Der Bericht zeigt für jede erkannte
-Ressource, ob sie entfernt werden darf. Beim Anwenden belegt der Befehl auf dem ausgewählten
-Docker-Daemon eine Projektsperre und prüft die Identität und Abhängigkeiten unmittelbar vor
+Ressource, ob sie entfernt werden darf. Beim Anwenden prüft der Befehl zuerst die ausgewählten Bereiche. Sobald eine Ressource entfernt werden darf, belegt er auf dem ausgewählten Docker-Daemon eine Projektsperre und prüft die Identität und Abhängigkeiten unmittelbar vor
 dem Löschen erneut. Nach der Containerbereinigung erfasst er die zuvor verbundenen
 Ressourcen erneut. Ein Probelauf meldet die Abhängigkeiten zum Zeitpunkt der Prüfung.
 
@@ -96,7 +95,6 @@ Schwellenwert für den Arbeitsspeicher gilt für beide Hosts.
 Setzen Sie `SYSTEM_CI_MIN_MEMORY_GIB` , `SYSTEM_CI_MIN_WORKSPACE_GIB` und
 `SYSTEM_CI_MIN_DOCKER_GIB` , um eigene Schwellenwerte festzulegen. Die vollständige
 Plattformprüfung erzwingt zusätzlich die eigenen Kandidatengrenzen und die Reserve.
-Kapazitätsmessungen erfassen den Zustand zum Zeitpunkt der Prüfung. Koordinieren Sie
-gleichzeitige Jobs über den Runner und die vorhandenen Ressourcengruppen.
+Kapazitätsmessungen erfassen den Zustand zum Zeitpunkt der Prüfung. Komponententests, CodeQL, Wizard-Browsertests und die Builds für Kandidaten-, Plattform- und Laufzeit-Images teilen sich die GitLab-Ressourcengruppe `system-disposable-candidate`. GitLab reiht diese Jobs vor der Runner-Zuweisung ein. So laufen auf dem gemeinsamen Docker-Dateisystem keine gleichzeitigen Kaltstarts dieser Builds. Jeder Job prüft weiterhin die Kapazität und dokumentiert seine Bereinigung. Weitere Projekte auf demselben Daemon brauchen eigene Runner-Kapazitätsgrenzen.
 
 Vertrauenswürdige Builds außerhalb der isolierten Testumgebung verwenden pro Job einen eigenen Builder. Der Plattform-Job nutzt seinen Builder sowohl für den Controller- als auch für den Wizard-Build. Für den Worker gelten Obergrenzen für CPU, Arbeitsspeicher und PID-Anzahl. BuildKit verwendet für die automatische Cache-Bereinigung `SYSTEM_CI_BUILDKIT_MAX_GIB` (Standardwert 12), `SYSTEM_CI_BUILDKIT_FREE_GIB` (8) und `SYSTEM_CI_BUILDKIT_MAX_HOURS` (24). Diese Schwellenwerte steuern die Cache-Bereinigung. Verwendete Schichten und der maximale Platzbedarf eines laufenden Builds benötigen weiterhin ausreichend Speicherplatz.

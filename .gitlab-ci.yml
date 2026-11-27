@@ -199,6 +199,7 @@ test:npm-package:
 # The existing trusted socket runner launches a socket-free test child.
 # The current build/deploy jobs retain their upstream publishing behavior.
 test:isolated:
+  resource_group: system-disposable-candidate
   before_script: *managed-runtime
   stage: test
   image: node:24.22.0-alpine3.24@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f
@@ -244,7 +245,7 @@ test:codeql:
     GIT_SUBMODULE_STRATEGY: none
     RUNNER_SCRIPT_TIMEOUT: 320m
     RUNNER_AFTER_SCRIPT_TIMEOUT: 10m
-  resource_group: system-codeql-static
+  resource_group: system-disposable-candidate
   timeout: 350m
   allow_failure: false
   cache: []
@@ -263,6 +264,7 @@ test:codeql:
 
 # Build the complete runtime and packaged Sync/Wizard source before publishing.
 test:candidate-image:
+  resource_group: system-disposable-candidate
   before_script: *managed-runtime
   stage: test
   image: node:24.22.0-alpine3.24@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f
@@ -294,6 +296,7 @@ test:candidate-image:
 
 # Browser and standalone Wizard Dockerfile checks use the same committed Wizard tree.
 test:wizard-browser:
+  resource_group: system-disposable-candidate
   before_script: *managed-runtime
   stage: test
   image: node:24.22.0-alpine3.24@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f
@@ -359,6 +362,7 @@ test:platform-candidate:
   rules: *runtime-rules
 
 build:
+  resource_group: system-disposable-candidate
   variables:
     SYSTEM_CI_CAPACITY_PROFILE: build
   stage: build
