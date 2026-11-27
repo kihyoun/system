@@ -9,7 +9,7 @@ Node, Git, tar 및 Docker를 사용할 수 있는 깨끗한 커밋 체크아웃�
 ```sh
 npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund
 npm --prefix apps/bootstrapper run build
-node apps/bootstrapper/dist/cli/main.js project-ci package "$PWD" "$PWD/assets/cli-companion"
+CI_PIPELINE_ID=1 CI_JOB_ID=1 node apps/bootstrapper/dist/cli/main.js project-ci package "$PWD" "$PWD/assets/cli-companion"
 export SYSTEM_CLI_ARTIFACT="$PWD/assets/cli-companion/systembootstrapper-cli-$(cat VERSION).tgz"
 node apps/bootstrapper/dist/cli/main.js source-prepare "$PWD"
 node apps/bootstrapper/dist/cli/main.js ci prepare-context "$PWD"

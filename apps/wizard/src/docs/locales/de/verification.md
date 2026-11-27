@@ -9,7 +9,7 @@ Aus einem sauberen versionierten Checkout mit verfügbarem Node, Git, tar und Do
 ```sh
 npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund
 npm --prefix apps/bootstrapper run build
-node apps/bootstrapper/dist/cli/main.js project-ci package "$PWD" "$PWD/assets/cli-companion"
+CI_PIPELINE_ID=1 CI_JOB_ID=1 node apps/bootstrapper/dist/cli/main.js project-ci package "$PWD" "$PWD/assets/cli-companion"
 export SYSTEM_CLI_ARTIFACT="$PWD/assets/cli-companion/systembootstrapper-cli-$(cat VERSION).tgz"
 node apps/bootstrapper/dist/cli/main.js source-prepare "$PWD"
 node apps/bootstrapper/dist/cli/main.js ci prepare-context "$PWD"
