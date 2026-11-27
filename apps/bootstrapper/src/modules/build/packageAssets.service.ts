@@ -8,7 +8,40 @@ import { sourceCheckoutRoot } from '../../common/runtime/installationPaths';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Injectable } from '@nestjs/common';
-import { stageFirewallDefinitions } from '../firewall/definitions';
+import {
+  firewallDefinitionFiles,
+  firewallDefinitionsDirectory,
+  stageFirewallDefinitions,
+} from '../firewall/definitions';
+
+const safeFilesystemCodes = new Set([
+  'ENOENT',
+  'ENOTDIR',
+  'EACCES',
+  'EPERM',
+  'ELOOP',
+  'ENOSPC',
+  'EROFS',
+]);
+
+export class FirewallPackageAssetsError extends Error {
+  constructor(directory: string, cause: unknown) {
+    const code =
+      cause instanceof Error &&
+      'code' in cause &&
+      typeof cause.code === 'string' &&
+      safeFilesystemCodes.has(cause.code)
+        ? cause.code
+        : undefined;
+    const filename =
+      cause instanceof Error && 'path' in cause
+        ? firewallDefinitionFiles.find((name) => cause.path === path.join(directory, name))
+        : undefined;
+    const detail = ['firewall definitions', filename, code].filter(Boolean).join(', ');
+    super('Package asset preparation failed (' + detail + ').', { cause });
+  }
+}
+
 /** Packages shared runtime assets; evidence policies compile with the application. */
 @Injectable()
 export class PackageAssetsService {
@@ -19,10 +52,12 @@ export class PackageAssetsService {
 
     if (checkout !== root) {
       stagePublicPayload(checkout, root, sourceResourcePath, true);
-      stageFirewallDefinitions(
-        path.join(checkout, 'infrastructure/firewall'),
-        path.join(root, 'dist/modules/firewall'),
-      );
+      const definitions = path.join(checkout, firewallDefinitionsDirectory);
+      try {
+        stageFirewallDefinitions(definitions, path.join(root, 'dist/modules/firewall'));
+      } catch (cause) {
+        throw new FirewallPackageAssetsError(definitions, cause);
+      }
     }
 
     fs.rmSync(path.join(root, 'assets/project-bootstrap/preview-setup'), {

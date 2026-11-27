@@ -3,6 +3,7 @@ import path from 'node:path';
 import { Injectable } from '@nestjs/common';
 import { CommittedContextService, contextHash } from './committedContext.service';
 import { contextSelection } from './contextSelection';
+import { firewallDefinitionFiles, firewallDefinitionsDirectory } from '../firewall/definitions';
 import { verifiedGeneratedArtifacts } from './generatedArtifactPolicy';
 @Injectable()
 export class CodeqlContextService {
@@ -73,17 +74,28 @@ export class CodeqlContextService {
       )
         ? selection.committedPayload
         : [];
-      // Preserve compiler dependencies outside the scanned tree before removing its exact artifacts.
+
+      if (
+        snapshot.sourceLayout === 'system-monorepo-v2' &&
+        committed.some((entry) => entry.name === physical('src/modules/firewall/definitions.ts'))
+      ) {
+        // The package build validates and stages these definitions next to the compiled provider.
+        toolingFiles.push(
+          ...firewallDefinitionFiles.map((name) => firewallDefinitionsDirectory + '/' + name),
+        );
+      }
+
+      // Preserve package build inputs outside the scanned tree before removing its exact artifacts.
       for (const name of toolingFiles) {
         const entry = committed.find((file) => file.name === name);
 
         if (!entry) {
-          throw Error('Committed public runtime input is missing: ' + name);
+          throw Error('Committed package build input is missing: ' + name);
         }
 
         this.context.requireRegular(
           [entry],
-          'Public runtime input must be a committed regular file.',
+          'Package build input must be a committed regular file.',
         );
         this.context.write(
           path.join(temporary, 'tooling'),

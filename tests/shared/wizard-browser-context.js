@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const {execFileSync} = require('child_process');
+const {execFileSync, spawnSync} = require('child_process');
 const {sourceResourcePath}=require('../../apps/bootstrapper/dist/common/runtime/checkoutLayout');
 const {publicPackagePayload} = require('../../apps/bootstrapper/dist/common/publicPayload');
 const {pack} = require('../../apps/bootstrapper/dist/modules/source-preparation/wizardSource.service');
@@ -102,11 +102,18 @@ try {
   try {
     init(nested);
     for(const name of [...publicPackagePayload,'LICENSE','README.md','.prettierrc','.prettierignore',
-      'tests/Dockerfile','tests/wizard-browser.Dockerfile','tests/codeql/Dockerfile']){
+      'tests/Dockerfile','tests/wizard-browser.Dockerfile','tests/codeql/Dockerfile', 'package.json']){
       const physical=sourceResourcePath(name);
       put(physical,fs.readFileSync(path.join(source,physical)));
     }
-    for(const name of ['package.json','package-lock.json','tsconfig.json','src/cli/main.ts',
+    const firewallFiles = ['nftables.json', 'ufw.json'];
+    const firewallInputs = firewallFiles.map(name => 'infrastructure/firewall/' + name);
+    const firewallBytes = new Map(firewallInputs.map(name => [name, fs.readFileSync(path.join(source, name))]));
+    for (const [name, bytes] of firewallBytes) put(name, bytes);
+    const firewallProvider = sourceResourcePath('src/modules/firewall/definitions.ts');
+    put(firewallProvider, fs.readFileSync(path.join(source, firewallProvider)));
+    put('infrastructure/firewall/private.env', 'never staged into a build\n');
+    for(const name of ['package-lock.json','tsconfig.json','src/cli/main.ts',
       'src/common/publicPayload.ts','src/modules/ci/codeql.service.ts']){
       put(sourceResourcePath(name),'committed fixture\n');
     }
@@ -132,12 +139,14 @@ try {
     put('apps/wizard/tests/browser/public.spec.ts','dirty private suite\n');
     const {ContextPreparationService}=require('../../apps/bootstrapper/dist/modules/ci/contextPreparation.service');
     const {CodeqlContextService}=require('../../apps/bootstrapper/dist/modules/ci/codeqlContext.service');
+    for (const name of firewallInputs) put(name, 'uncommitted policy must not be used\n');
     const context=new ContextPreparationService(committedContext);
+    const codeql = new CodeqlContextService(committedContext);
     const prepared=[
       ['.test-context',context.prepareContext(nested),'apps/bootstrapper/src/cli/main.ts'],
       ['.candidate-context',context.prepareCandidate(nested),'apps/bootstrapper/Dockerfile.controller'],
       ['.wizard-browser-context',prepareWizardBrowser(nested),'apps/wizard/Dockerfile'],
-      ['.codeql-context',new CodeqlContextService(committedContext).prepare(nested),'apps/wizard/src/index.tsx'],
+      ['.codeql-context',codeql.prepare(nested),'apps/wizard/src/index.tsx'],
     ];
     for(const [output,manifest,required] of prepared){
       assert.equal(manifest.sourceLayout,'system-monorepo-v2');
@@ -146,8 +155,53 @@ try {
       assert(manifest.files.includes('infrastructure/ca/cacert-2026-10-20.crt'));
       assert.deepEqual(manifest.files.filter(name=>/^(?:src|wizard|config|containers)\//.test(name)||name.endsWith('private.env')),[],output);
       const prefix=output==='.codeql-context'?'source/':'';
-      assert.equal(execFileSync('tar',['-xOf',path.join(nested,output,'context.tar'),prefix+'apps/wizard/tests/browser/public.spec.ts'],{encoding:'utf8'}),'committed suite\n');
+      const archive = path.join(nested, output, 'context.tar');
+      assert.equal(execFileSync('tar',['-xOf',archive,prefix+'apps/wizard/tests/browser/public.spec.ts'],{encoding:'utf8'}),'committed suite\n');
+      for (const [name, bytes] of firewallBytes) {
+        assert(manifest.files.includes(name), output + ' source input ' + name);
+        assert.deepEqual(execFileSync('tar', ['-xOf', archive, prefix + name]), bytes);
+      }
     }
+
+    const archive = path.join(nested, '.codeql-context/context.tar');
+    const entries = execFileSync('tar', ['-tf', archive], { encoding: 'utf8' }).split('\n');
+    assert.deepEqual(entries.filter(name => name.startsWith('tooling/infrastructure/firewall/') &&
+      !name.endsWith('/')).sort(), firewallInputs.map(name => 'tooling/' + name).sort());
+    const staged = path.join(nested, 'codeql-runtime'), packageRoot = path.join(staged, 'apps/bootstrapper');
+    fs.mkdirSync(staged);
+    // Reproduce the Dockerfile's copies, starting with compiled JS and no staged policy definitions.
+    execFileSync('tar', ['-xf', archive, '-C', staged, '--strip-components=1', 'tooling',
+      'source/LICENSE', 'source/README.md', 'source/apps/bootstrapper/package.json']);
+    fs.cpSync(path.join(source, 'apps/bootstrapper/dist'), path.join(packageRoot, 'dist'), { recursive: true });
+    fs.symlinkSync(path.join(source, 'apps/bootstrapper/node_modules'), path.join(packageRoot, 'node_modules'), 'dir');
+    const compiled = path.join(packageRoot, 'dist/modules/firewall');
+    for (const name of firewallFiles) fs.rmSync(path.join(compiled, name), { force: true });
+    const packageAssets = () => spawnSync(process.execPath,
+      [path.join(packageRoot, 'dist/modules/build/packageAssetsEntry.js')], { encoding: 'utf8' });
+    const packaged = packageAssets();
+    assert.equal(packaged.status, 0, packaged.stderr);
+    for (const [name, bytes] of firewallBytes) {
+      assert.deepEqual(fs.readFileSync(path.join(staged, name)), bytes);
+      assert.deepEqual(fs.readFileSync(path.join(compiled, path.basename(name))), bytes);
+    }
+
+    const missing = path.join(staged, firewallInputs[0]);
+    fs.rmSync(missing);
+    const rejected = packageAssets();
+    assert.equal(rejected.status, 1);
+    assert.equal(rejected.stdout, '');
+    assert.equal(rejected.stderr, 'Package asset preparation failed (firewall definitions, nftables.json, ENOENT).\n');
+    fs.writeFileSync(missing, 'private-marker must never appear in a package build diagnostic');
+    const malformed = packageAssets();
+    assert.equal(malformed.status, 1);
+    assert.equal(malformed.stdout, '');
+    assert.equal(malformed.stderr, 'Package asset preparation failed (firewall definitions).\n');
+
+    git(nested, 'rm', '-f', firewallInputs[0]);
+    git(nested, 'commit', '-m', 'Missing committed firewall build input');
+    put('assets/wizard-source/snapshot.json', JSON.stringify(pack(nested)));
+    assert.throws(() => codeql.prepare(nested), /Committed package build input is missing: infrastructure\/firewall\/nftables\.json/);
+    console.log('PASS: canonical build contexts preserve committed firewall bytes and the CodeQL tooling projection builds its package assets.');
   } finally {
     fs.rmSync(nested,{recursive:true,force:true});
   }

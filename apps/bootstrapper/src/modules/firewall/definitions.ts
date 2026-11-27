@@ -3,6 +3,7 @@ import path from 'node:path';
 import { firewallRequire, networkAddress } from './address';
 import { firewallObject } from './policy';
 
+export const firewallDefinitionsDirectory = 'infrastructure/firewall';
 export const firewallDefinitionFiles = ['nftables.json', 'ufw.json'] as const;
 type DefinitionFile = (typeof firewallDefinitionFiles)[number];
 type Token = 'FAMILY' | 'IP' | 'DHCP_REPLY' | 'BAN' | 'LIMITER' | 'ATTEMPTS' | 'BAN_SECONDS';
