@@ -218,6 +218,24 @@ test('interrupted paired recovery resumes the exact native rollback and settles 
   assert.equal(f.trace.filter(value => value === 'paired-recover').length, 2);
 });
 
+test('post-upgrade backup reserves earlier destinations and refuses to redirect a completed receipt', async t => {
+  const f = fixture(t, false);
+  const input = {...f.input, postBackupFile: undefined};
+  const plan = await f.service.execute(input);
+  const verified = await f.service.execute(apply({...f, input}, plan));
+  assert.equal(verified.postBackup.state, 'available-on-request');
+  const backup = {...apply({...f, input}, plan), operation: 'backup'};
+  // Even without an existing ZIP to trigger O_EXCL, the before path is reserved.
+  await assert.rejects(f.service.execute({...backup, postBackupFile: input.backupFile}), /backup-filenames-must-differ/);
+  const after = await f.service.execute({...backup, postBackupFile: f.input.postBackupFile});
+  assert.equal(after.postBackup.state, 'verified');
+  await assert.rejects(f.service.execute({...backup, postBackupFile: path.join(f.root, 'another.zip')}),
+    /guided-post-backup-already-verified-for-another-path/);
+  const repeated = await f.service.execute({...backup, postBackupFile: f.input.postBackupFile});
+  assert.deepEqual(repeated.postBackup, after.postBackup);
+  assert.equal(f.trace.filter(value => value === 'post-backup').length, 1);
+});
+
 test('post-upgrade failed backup cannot change migration success and is retried only after a settled failure', async t => {
   const f = fixture(t, false);
   const plan = await f.service.execute(f.input);

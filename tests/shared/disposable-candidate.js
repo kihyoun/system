@@ -606,6 +606,10 @@ delivery-must-not-run:
       ...retainedSource(this.spec),
       daemonImage:this.spec?.daemonImage,sourceRevision:this.spec?.sourceRevision,ciIdentity:ciIdentity(this.spec?.ciIdentity),guidedPreviewReceipt:this.guidedPreviewReceipt,evidence:this.evidence,fullAcceptance:this.spec?.fullAcceptance===true,
       acceptance:this.cleanupOnly?'private-daemon-cleanup-only':this.spec?.fullAcceptance===true?'explicit-private-platform-scenarios; see individual stage outcomes':'lifecycle-and-http-smoke-only'};
+    if(safe.evidence?.publicUpgrade) {
+      const {sanitizePublicUpgradeEvidence}=require('../../apps/bootstrapper/dist/modules/release/publicUpgradeEvidence');
+      safe.evidence={...safe.evidence,publicUpgrade:sanitizePublicUpgradeEvidence(safe.evidence.publicUpgrade)};
+    }
     atomicReplace(path.join(directory,'results.json'),JSON.stringify(safe,null,2),io,platform);
     atomicReplace(path.join(directory,'junit.xml'),'<?xml version="1.0"?><testsuite name="disposable-candidate" tests="'+this.results.length+'" failures="'+this.results.filter(x=>x.status==='failed').length+'">'+this.results.map(x=>'<testcase name="'+x.name+'">'+(x.status==='failed'?'<failure message="stage failed; inspect sanitized JSON"/>':'')+'</testcase>').join('')+'</testsuite>',io,platform);
   }
@@ -660,6 +664,10 @@ function recover(report,exec=docker) {
   }
   if(report.evidence?.guidedPreview){const clean=require('../../apps/bootstrapper/dist/modules/release/guidedPreviewEvidence').sanitize(report.evidence.guidedPreview);if(clean)evidence.guidedPreview=clean;}
   if(report.evidence?.gitlabUpgrade){const clean=require('../e2e/gitlab-upgrade').sanitizeEvidence(report.evidence.gitlabUpgrade);if(clean)evidence.gitlabUpgrade=clean;}
+  if(report.evidence?.publicUpgrade){
+    const clean=require('../../apps/bootstrapper/dist/modules/release/publicUpgradeEvidence').sanitizePublicUpgradeEvidence(report.evidence.publicUpgrade);
+    if(clean)evidence.publicUpgrade=clean;
+  }
   if(report.evidence?.gitlabUpgradeFailure){const clean=require('../e2e/public-upgrade').sanitizeGitlabFailure(report.evidence.gitlabUpgradeFailure);if(clean)evidence.gitlabUpgradeFailure=clean;}
   let guidedPreviewReceipt;
   if(report.guidedPreviewReceipt!==undefined){

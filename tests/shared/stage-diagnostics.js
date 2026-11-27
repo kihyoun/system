@@ -6,6 +6,7 @@ const guidedOperations = ['guided-credential-ready', 'guided-plan', 'guided-appl
   'guided-backup', 'guided-recover-paired', 'guided-recover-credential'];
 const REASONS = new Set([
   ...guidedOperations.map(operation => 'public-upgrade-native-' + operation + '-failed'),
+  'public-upgrade-fixture-credential-unverified',
   'public-upgrade-guided-credential-bootstrap-unverified',
   'public-upgrade-guided-credential-revocation-unverified',
   'public-upgrade-guided-backup-offer-missing',

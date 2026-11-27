@@ -186,6 +186,7 @@ export class GithubPublicationService {
           'tools/quickstart/quickstart.sh',
           'config/releases/upgrade-paths.json',
           'src/modules/release/publicUpgradeAssets.ts',
+          'src/modules/release/publicUpgradeEvidence.ts',
         ].map(sourcePath),
       ],
       { cwd: root },

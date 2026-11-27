@@ -2,6 +2,10 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const {createHash} = require('node:crypto');
+const {execFileSync} = require('node:child_process');
 const release=require('../../apps/bootstrapper/dist/modules/release');
 const root = path.resolve(__dirname, '../..');
 const runtime=release.createPublicationRuntime(release.readPublicationProfile(root));
@@ -34,6 +38,111 @@ test('publisher refuses an untested transition, failed runtime check or false pr
     const {metadata, proof, jobs} = fixture(); change(proof.evidence);
     assert.throws(() => publicUpgrade(metadata, proof.release, proof.evidence, proof.graph, jobs), /matching candidate proof/);
   }
+});
+
+test('the selected guided transition gates the frozen receipt, publisher and host independently', t => {
+  const {guidedPublicUpgradeProofs, requireGuidedPublicUpgradeReceipt} =
+    require('../../apps/bootstrapper/dist/modules/release/publicUpgradeEvidence');
+  const {PublicUpgradePublicationService} = require('../../apps/bootstrapper/dist/modules/testing/publicUpgradePublication.service');
+  const {HostReleaseAuthorityService} = require('../../apps/bootstrapper/dist/modules/host/releaseAuthority.service');
+  const {recover} = require('../shared/disposable-candidate');
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'guided-public-proof-'));
+  t.after(() => fs.rmSync(temporary, {recursive: true, force: true}));
+  const input = require('../shared/public-upgrade-fixture').publicationFixture();
+  const security = require('../../infrastructure/gitlab/security-release.json');
+  const graph = structuredClone(require('../../infrastructure/releases/upgrade-paths.json'));
+  const edge = {...graph.transitions[0], from: '2.0.1', to: '2.1.0',
+    requiredStage: 'public-release-upgrade-2-0-1-to-2-1-0'};
+  if (!graph.versions.includes(edge.to)) graph.versions.push(edge.to);
+  if (!graph.transitions.some(row => row.from === edge.from && row.to === edge.to)) graph.transitions.push(edge);
+  const write = (filename, data) => {
+    const target = path.join(temporary, filename);
+    fs.mkdirSync(path.dirname(target), {recursive: true});
+    fs.writeFileSync(target, JSON.stringify(data));
+  };
+  write('config/releases/upgrade-paths.json', graph);
+  write('config/gitlab/security-release.json', security);
+  input.edge = edge;
+  input.previous.version = edge.from;
+  input.previous.tag = 'v' + edge.from;
+  const isolated = new PublicUpgradePublicationService({verify() { throw Error('unexpected GitLab migration'); }}).prepare(temporary, input);
+  const proof = JSON.parse(isolated.proof);
+  const facts = proof.evidence.evidence.publicUpgrade;
+  const host = new HostReleaseAuthorityService({});
+  const jobs = proof.publication.jobs.map(row => ({...row, pipeline: {id: row.pipelineId}, commit: {id: row.sourceRevision}}));
+  assert.equal(input.publicUpgrade, undefined, 'private publication fixture must leave candidate evidence untouched');
+  host.publicInputs(isolated.metadata, isolated.proof, security);
+  requireGuidedPublicUpgradeReceipt(edge.to, proof.evidence);
+
+  const contaminated = {...proof.evidence, resources: [],
+    evidence: {...proof.evidence.evidence, publicUpgrade: {...facts, secretReceipt: 'private-fixture-receipt'}}};
+  const report = path.join(temporary, 'report');
+  const candidate = recover(contaminated);
+  assert.equal(candidate.cleanup(), true);
+  candidate.report(report);
+  const roundTrip = JSON.parse(fs.readFileSync(path.join(report, 'results.json')));
+  assert.deepEqual(roundTrip.evidence.publicUpgrade, facts);
+  assert(!JSON.stringify(roundTrip).includes('private-fixture-receipt'));
+
+  const bytes = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  const assets = publicUpgrade(isolated.metadata, proof.release, contaminated, proof.graph, jobs);
+  const published = Object.values(assets)[0];
+  assert(!published.includes('private-fixture-receipt'));
+  host.publicInputs(isolated.metadata, published, security);
+  for (const key of guidedPublicUpgradeProofs) {
+    assert.equal(facts[key], true);
+    const changed = JSON.parse(published);
+    changed.evidence.evidence.publicUpgrade[key] = 'true';
+    assert.throws(() => requireGuidedPublicUpgradeReceipt(edge.to, changed.evidence), /guided public upgrade candidate proof/);
+    assert.throws(() => publicUpgrade(isolated.metadata, changed.release, changed.evidence, changed.graph, jobs),
+      /guided public upgrade candidate proof/);
+    changed.release.candidateEvidenceSha256 = hash(bytes(changed.evidence));
+    const rebased = bytes(changed);
+    const rebound = {...isolated.metadata,
+      publicUpgrade: {...isolated.metadata.publicUpgrade, sha256: hash(rebased)}};
+    assert.throws(() => host.publicInputs(rebound, rebased, security), /guided-transition-not-tested/);
+  }
+  assert.throws(() => requireGuidedPublicUpgradeReceipt(edge.to,
+    {...proof.evidence, results: proof.evidence.results.filter(row => row.name !== edge.requiredStage)}),
+  /guided public upgrade candidate proof/);
+  const missingTransition = JSON.parse(published);
+  missingTransition.graph.transitions = missingTransition.graph.transitions.filter(row => row.to !== edge.to);
+  assert.throws(() => publicUpgrade(isolated.metadata, missingTransition.release, missingTransition.evidence,
+    missingTransition.graph, jobs), /guided public upgrade transition/);
+  const missingBytes = bytes(missingTransition);
+  assert.throws(() => host.publicInputs({...isolated.metadata,
+    publicUpgrade: {...isolated.metadata.publicUpgrade, sha256: hash(missingBytes)}}, missingBytes, security),
+  /guided-transition-missing/);
+  requireGuidedPublicUpgradeReceipt('2.0.1', {results: [], evidence: {}});
+});
+
+test('successor publication uses the committed version and blocks export before Docker on missing guided proof', t => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'guided-successor-gate-'));
+  t.after(() => fs.rmSync(temporary, {recursive: true, force: true}));
+  const git = (...args) => execFileSync('git', args, {cwd: temporary, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
+  git('init');
+  fs.mkdirSync(path.join(temporary, 'apps/wizard'), {recursive: true});
+  fs.writeFileSync(path.join(temporary, 'apps/wizard/fixture'), 'tracked wizard');
+  fs.writeFileSync(path.join(temporary, 'VERSION'), '2.1.0\n');
+  git('add', 'VERSION', 'apps/wizard/fixture');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', 'Fixture');
+  const sourceRevision = git('rev-parse', 'HEAD');
+
+  // An uncommitted change cannot make the selected edge optional.
+  fs.writeFileSync(path.join(temporary, 'VERSION'), '2.0.1\n');
+  const execute = (command, args, options) => {
+    assert.equal(command, 'git');
+    assert.equal(options.cwd, temporary);
+    assert.equal(options.env.GIT_NO_REPLACE_OBJECTS, '1');
+    return git(...args);
+  };
+  const proof = {results: [], evidence: {}};
+  assert.throws(() => release.publishSuccessor({
+    context: () => ({sourceRevision, registryRepository: 'registry.example.test/group/system'}),
+    candidates: () => [{proof, bytes: Buffer.from('{}')}],
+    validateEvidence: () => 'sha256:' + '1'.repeat(64),
+  }, execute, {}, temporary), /guided public upgrade candidate proof/);
 });
 
 test('public monorepo authority retains only validated v2 fixture boundary and refuses substituted source or attempt',()=>{

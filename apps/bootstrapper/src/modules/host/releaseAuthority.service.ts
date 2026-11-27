@@ -7,6 +7,11 @@ import { canonicalDigest, recoveryReference } from './recoveryManifest';
 import { imageId, positive, record, revision, readSourceIdentity } from '../release/sourceIdentity';
 import { createEvidence, parseProof } from '../release/evidence';
 import type { LifecycleEvidencePort, SecurityProfile } from '../release/types';
+import {
+  hasGuidedPublicUpgradeProofs,
+  hasGuidedPublicUpgradeRoute,
+  isGuidedPublicUpgradeEdge,
+} from '../release/publicUpgradeEvidence';
 export const hostRequiredJobs = [
   'check:documentation',
   'prepare:wizard-source',
@@ -137,11 +142,19 @@ export class HostReleaseAuthorityService {
       jobs.find((job) => job.name === 'test:platform-candidate')!.id === r.candidateJobId,
       'public-upgrade-candidate-job-mismatch',
     );
+    ensure(
+      hasGuidedPublicUpgradeRoute(metadata.version, graph.transitions ?? []),
+      'public-upgrade-guided-transition-missing',
+    );
     const results = (evidence.results as unknown[]).map(record),
       tested = record(record(evidence.evidence).publicUpgrade ?? {});
     for (const edge of graph.transitions ?? []) {
       if (edge.to !== metadata.version) {
         continue;
+      }
+
+      if (isGuidedPublicUpgradeEdge(edge.from, edge.to)) {
+        ensure(hasGuidedPublicUpgradeProofs(tested), 'public-upgrade-guided-transition-not-tested');
       }
 
       if (edge.databaseMigration) {

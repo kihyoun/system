@@ -1,6 +1,8 @@
 {
   "marker": "SYSTEM_PUBLIC_UPGRADE_DIAGNOSTIC ",
   "errors": {
+    "guided-upgrade-backup-filenames-must-differ": "guided-upgrade-backup-filenames-must-differ",
+    "guided-post-backup-already-verified-for-another-path": "guided-post-backup-already-verified-for-another-path",
     "guided-upgrade-approved-plan-mismatch": "guided-upgrade-approved-plan-mismatch",
     "guided-upgrade-paired-plan-mismatch": "guided-upgrade-paired-plan-mismatch",
     "guided-upgrade-backup-receipt-mismatch": "guided-upgrade-backup-receipt-mismatch",

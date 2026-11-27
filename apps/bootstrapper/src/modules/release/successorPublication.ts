@@ -4,6 +4,8 @@ import * as os from 'node:os';
 import { createHash } from 'node:crypto';
 import { requireFirewallCandidate } from '../firewall/proof';
 import { createEvidence } from './evidence';
+import { requireGuidedPublicUpgradeReceipt } from './publicUpgradeEvidence';
+import { semver } from '../host/upgradeGraph';
 import { checkoutIdentity, imageId, record, wizardImageRevision } from './sourceIdentity';
 import type { Environment, Execute, SuccessorRelease } from './types';
 export const sha256 = (bytes: Buffer | string): string =>
@@ -46,6 +48,20 @@ export function publishSuccessor(
   };
   const source = checkoutIdentity(root, ci.sourceRevision, execute);
   evidence.validateEvidence(proof, { ...ci, ...source });
+
+  if (source.sourceLayout === 'system-monorepo-v2') {
+    const version = execute('git', ['show', source.sourceRevision + ':VERSION'], {
+      cwd: root,
+      env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' },
+    }).trim();
+
+    if (!semver.test(version)) {
+      throw Error('Committed release version is required.');
+    }
+
+    requireGuidedPublicUpgradeReceipt(version, proof);
+  }
+
   const image = inspect(local);
 
   if (

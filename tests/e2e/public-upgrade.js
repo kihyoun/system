@@ -10,6 +10,7 @@ const {createPublicationRuntime} = require('../../apps/bootstrapper/dist/modules
 const {readSourceIdentity, wizardTreeEntry} = require('../../apps/bootstrapper/dist/modules/release/sourceIdentity');
 const {sourceWizardPaths} = require('../../apps/bootstrapper/dist/common/runtime/sourceLayout');
 const recovery = require('./recovery');
+const {isGuidedPublicUpgradeEdge} = require('../../apps/bootstrapper/dist/modules/release/publicUpgradeEvidence');
 const {terminalContainerState} = require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/policy');
 const {fixtureRuntime,runtimeVolumes} = require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeTransport.service');
 const diagnostics = require('./public-upgrade-diagnostics.json');
@@ -21,7 +22,7 @@ const root = path.resolve(__dirname, '../..');
 const digest = value => /^[a-f0-9]{64}$/.test(value || '');
 
 function guidedFixtureEdge(edge) {
-  return edge.from === '2.0.1' && edge.to === '2.1.0' &&
+  return isGuidedPublicUpgradeEdge(edge.from, edge.to) &&
     edge.kind === 'controller-wizard' && edge.databaseMigration === false;
 }
 
@@ -293,9 +294,21 @@ class NativeCLI {
       'write', filename], {input});
   }
 
+  verificationCredentialName() {
+    required(/^[a-f0-9]{24}$/.test(this.candidate.id), 'public-upgrade-native-operation-invalid');
+    return 'disposable-public-upgrade-' + this.candidate.id;
+  }
+
   async createCredential() {
+    if (this.token) return;
+    const name = this.verificationCredentialName();
     const scope = guidedFixtureEdge(this.candidate.spec.publicUpgrade.edge) ? 'read_api' : 'api';
-    if (!this.token) this.token = await this.candidate.rails("require 'json';u=User.find_by_username('root');t=u.personal_access_tokens.create!(name:'disposable-public-upgrade',scopes:['" + scope + "'],expires_at:Date.current + 2);puts JSON.generate(token:t.token,root_id:u.id)");
+    this.credentialRequested = true;
+    const token = await this.candidate.rails("require 'json';u=User.find_by_username('root');t=u.personal_access_tokens.create!(name:'" +
+      name + "',scopes:['" + scope + "'],expires_at:Date.current + 2);puts JSON.generate(token:t.token,root_id:u.id)");
+    required(typeof token?.token === 'string' && token.token.length > 0 &&
+      Number.isSafeInteger(token.root_id) && token.root_id > 0, 'public-upgrade-fixture-credential-unverified');
+    this.token = token;
   }
 
   async initialize(baseline, expected, beforeMigration = false) {
@@ -534,10 +547,24 @@ class NativeCLI {
   }
 
   async revokeCredential() {
-    if (!this.token) return;
-    try {await this.candidate.api('/personal_access_tokens/self', this.token.token, 'DELETE');}
-    catch {await this.candidate.rails("User.find_by_username('root').personal_access_tokens.where(name:'disposable-public-upgrade',revoked:false).find_each(&:revoke!);puts '{}'");}
-    finally {this.token = undefined;}
+    if (!this.token && !this.credentialRequested) return;
+    const name = this.verificationCredentialName();
+    let revoked = false;
+    if (this.token) {
+      try {
+        await this.candidate.api('/personal_access_tokens/self', this.token.token, 'DELETE');
+        revoked = true;
+      } catch {
+        // A lost API reply can be reconciled by the exact fixture-owned name.
+      } finally {
+        this.token = undefined;
+      }
+    }
+    if (!revoked) {
+      await this.candidate.rails("rows=User.find_by_username('root').personal_access_tokens.where(name:'" +
+        name + "',revoked:false);rows.find_each(&:revoke!);raise if rows.exists?;puts '{}'");
+    }
+    this.credentialRequested = false;
   }
 }
 async function verifyGuidedBackup(native, operate, applied, status, confirmation) {
@@ -547,7 +574,7 @@ async function verifyGuidedBackup(native, operate, applied, status, confirmation
 
   let refused = false;
   try { await operate('backup', confirmation, native.backupFile('before')); } catch (error) {
-    if (error.message !== 'public-upgrade-native-guided-backup-backup-path-invalid') throw error;
+    if (error.message !== 'public-upgrade-native-guided-backup-guided-upgrade-backup-filenames-must-differ') throw error;
     refused = true;
   }
   required(refused && offered(await operate('status')), 'public-upgrade-guided-backup-refusal-changed-upgrade');
@@ -582,9 +609,9 @@ async function run(candidate, expected, dependencies = {}) {
     const files = await read(candidate), before = preserved(files);
     const native = dependencies.native || candidate.publicUpgradeNative || new NativeCLI(candidate), storage = dependencies.storage || require('./local-storage');
     const guided = guidedFixtureEdge(fixture.edge);
-    await native.createCredential();
     let evidence, failure;
     try {
+      await native.createCredential();
       verificationAuth = native.token;
       const sample = dependencies.dataSample || (() => require('./public-upgrade-data').sample(candidate, verificationAuth));
       let dataBefore = guided ? undefined : await sample();
@@ -692,7 +719,12 @@ async function prepareGitlabMigration(candidate,expected) {
   const native=new NativeCLI(candidate);
   native.originalFiles=await configuration(candidate);
   native.originalBaseline=JSON.parse(await candidate.inner(['inspect','system_bootstrapper_1']))[0];
-  await native.initialize(native.originalBaseline,expected,true);
+  try {
+    await native.initialize(native.originalBaseline,expected,true);
+  } catch (error) {
+    try { await native.revokeCredential(); } catch { /* the owned candidate is torn down by its caller */ }
+    throw error;
+  }
   native.preparedMigration=true;
   candidate.publicUpgradeNative=native;
   return native;

@@ -464,7 +464,7 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
       }
       if (operation === 'backup') {
         assert.equal(confirmation, 'a'.repeat(64));
-        if (filename === native.backupFile('before')) throw Error('public-upgrade-native-guided-backup-backup-path-invalid');
+        if (filename === native.backupFile('before')) throw Error('public-upgrade-native-guided-backup-guided-upgrade-backup-filenames-must-differ');
         assert.equal(filename, native.backupFile('after'));
         postBackup = {state: 'verified', file: filename, operation: 'a'.repeat(32), receiptSha256: 'f'.repeat(64)};
       }
@@ -910,6 +910,26 @@ test('fixture credential revocation uses the authenticated API before any Rails 
   candidate.api=async()=>{throw Error('unavailable');};
   native.token={token:'fixture-token',root_id:1};
   await native.revokeCredential();assert.equal(rails,1);
+});
+
+test('a lost verifier credential response reconciles only the owned fixture credential', async () => {
+  const scripts = [];
+  const candidate = {id: 'a'.repeat(24), spec: {restore: {base: '/recovered-data/platform'},
+    publicUpgrade: {edge: {from: '2.0.1', to: '2.1.0', kind: 'controller-wizard', databaseMigration: false}}},
+  rails: async script => {
+    scripts.push(script);
+    if (scripts.length === 1) throw Error('fixture reply lost');
+    return {};
+  }, api: async () => assert.fail('lost response supplies no token')};
+  const native = new NativeCLI(candidate);
+  await assert.rejects(native.createCredential(), /fixture reply lost/);
+  await native.revokeCredential();
+  await native.revokeCredential();
+  assert.equal(scripts.length, 2);
+  const exact = "name:'disposable-public-upgrade-" + candidate.id + "'";
+  assert(scripts.every(script => script.includes(exact)));
+  assert(scripts[0].includes("scopes:['read_api']"));
+  assert(scripts[1].includes('raise if rows.exists?'));
 });
 
 test('native fixture selection adapts only the exact candidate and preserves original selection bytes', () => {

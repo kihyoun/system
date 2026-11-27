@@ -7,6 +7,12 @@ import type { ReleaseAssets } from './githubPresentation';
 import type { CandidateProof, SuccessorRelease, LifecycleEvidencePort } from './types';
 import type { createEvidence } from './evidence';
 import { publicationRecord as record } from './githubTransport';
+import {
+  hasGuidedPublicUpgradeProofs,
+  hasGuidedPublicUpgradeRoute,
+  isGuidedPublicUpgradeEdge,
+  sanitizePublicUpgradeEvidence,
+} from './publicUpgradeEvidence';
 export interface PublicUpgradePolicy {
   evidence: Pick<ReturnType<typeof createEvidence>, 'validateEvidence' | 'sanitizeGuidedReceipt'>;
   lifecycle: Pick<LifecycleEvidencePort, 'sanitize'>;
@@ -32,9 +38,19 @@ export function publicUpgradeAssets(
     throw Error('Reviewed upgrade graph required.');
   }
 
-  for (const edge of graph.transitions.filter((row) => row.to === metadata.version)) {
+  const transitions = (graph.transitions ?? []).filter((row) => row.to === metadata.version);
+
+  if (!hasGuidedPublicUpgradeRoute(metadata.version, transitions)) {
+    throw Error('Reviewed guided public upgrade transition is required.');
+  }
+
+  for (const edge of transitions) {
     const stage = proof.results.filter((row) => row.name === edge.requiredStage);
     const tested = proof.evidence.publicUpgrade ? record(proof.evidence.publicUpgrade) : undefined;
+
+    if (isGuidedPublicUpgradeEdge(edge.from, edge.to) && !hasGuidedPublicUpgradeProofs(tested)) {
+      throw Error('Passing guided public upgrade candidate proof is required.');
+    }
 
     if (
       edge.databaseMigration &&
@@ -81,6 +97,7 @@ export function publicUpgradeAssets(
     }
   }
 
+  const publicUpgrade = sanitizePublicUpgradeEvidence(proof.evidence.publicUpgrade);
   const evidence = {
     ...(monorepo
       ? {
@@ -139,25 +156,7 @@ export function publicUpgradeAssets(
           ? { representative: representativeEvidence(proof.evidence.gitlabUpgrade.representative) }
           : {}),
       },
-      ...(proof.evidence.publicUpgrade
-        ? {
-            publicUpgrade: pick(proof.evidence.publicUpgrade, [
-              'fromVersion',
-              'toVersion',
-              'fromSourceRevision',
-              'fromControllerImageId',
-              'fromWizardImageId',
-              'dataPreserved',
-              'configurationPreserved',
-              'runnerRegistryVerified',
-              'rollbackVerified',
-              'gitlabPrerequisiteVerified',
-              'gitlabCheckpointSha256',
-              'gitlabFromVersion',
-              'gitlabToVersion',
-            ]),
-          }
-        : {}),
+      ...(publicUpgrade ? { publicUpgrade } : {}),
     },
   };
   const evidenceBytes = bytes(evidence);

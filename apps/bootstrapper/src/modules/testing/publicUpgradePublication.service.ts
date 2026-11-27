@@ -9,6 +9,10 @@ import {
   selectedRestoreEvidence,
   storageMigrationStages,
 } from '../release/storageMigrationEvidence';
+import {
+  guidedPublicUpgradeProofs,
+  isGuidedPublicUpgradeEdge,
+} from '../release/publicUpgradeEvidence';
 import { hostRequiredJobs, hostComponents } from '../host/releaseAuthority.service';
 import { requireValue as ensure } from '../host/install';
 import { bytesSha } from '../host/releaseSelection.service';
@@ -115,6 +119,16 @@ export class PublicUpgradePublicationService {
       runnerRegistryVerified: true,
       rollbackVerified: true,
     };
+
+    if (isGuidedPublicUpgradeEdge(edge.from, edge.to)) {
+      // This isolated transport models future acceptance. These facts never
+      // enter the operational candidate receipt.
+      Object.assign(
+        publicUpgrade,
+        Object.fromEntries(guidedPublicUpgradeProofs.map((key) => [key, true])),
+      );
+    }
+
     const security: unknown = JSON.parse(
       fs.readFileSync(checkoutResource(checkout, 'config/gitlab/security-release.json'), 'utf8'),
     );

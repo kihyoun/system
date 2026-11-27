@@ -583,9 +583,14 @@ export class GuidedUpgradeService {
     file: string,
   ) {
     ensure(state.phase === 'verified', 'guided-upgrade-verification-required-before-backup');
+    ensure(
+      file !== plan.backupFile && file !== plan.pairedBackupFile,
+      'guided-upgrade-backup-filenames-must-differ',
+    );
     const old = state.postBackup;
 
     if (old?.state === 'verified') {
+      ensure(file === old.file, 'guided-post-backup-already-verified-for-another-path');
       this.verifyBackup(config, old.directory, old.file);
       return;
     }
@@ -600,6 +605,7 @@ export class GuidedUpgradeService {
           state: 'verified',
         };
         this.save(input, state, 'verified');
+        ensure(file === old.file, 'guided-post-backup-already-verified-for-another-path');
         return;
       }
 
