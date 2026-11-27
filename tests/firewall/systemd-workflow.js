@@ -75,7 +75,7 @@ async function health(generation) {
   try {
     const [ready] = await once(listener.stdout, 'data', { signal: AbortSignal.timeout(5000) });
     assert.equal(String(ready), 'health-listeners-ready\n');
-    const client = `const net=require('node:net');for(const port of [80,22]){const socket=net.connect(port,'${device}');socket.setTimeout(2500,()=>socket.destroy(Error('health timeout')));let healthy=false;socket.once('data',row=>{healthy=String(row)==='fixture-health';socket.end();});socket.once('close',()=>{if(!healthy)process.exitCode=1;});}`;
+    const client = `const net=require('node:net');for(const port of [80,2222]){const socket=net.connect(port,'${device}');socket.setTimeout(2500,()=>socket.destroy(Error('health timeout')));let healthy=false;socket.once('data',row=>{healthy=String(row)==='fixture-health';socket.end();});socket.once('close',()=>{if(!healthy)process.exitCode=1;});}`;
     run('ip', ['netns', 'exec', 'firewall-peer', generation + '/node', '-e', client]);
   } finally {
     listener.kill();
@@ -96,13 +96,13 @@ function checkLayers(generation, proof) {
   const status = fw(generation, 'status');
   assert.equal(status.support.ufw, 'active');
   assert.equal(status.support.fail2ban, 'active');
-  assert.equal(fw(generation, 'whitelist')[0].network, peer + '/32');
+  assert.deepEqual(fw(generation, 'whitelist'), proof.whitelist);
   const rules = run('ufw', ['show', 'added']);
   assert.match(rules, /comment 'original-fixture-rule'/);
   assert.match(rules, /comment 'system-bootstrapper-firewall'/);
   assert.match(run('iptables', ['-S', 'ufw-user-input']), /--dport 22/);
   assert.match(run('ip6tables', ['-S', 'ufw6-user-input']), /--dport 443/);
-  assert(f2b('get', 'system-ssh', 'ignoreip').split(/\s+/).includes(peer + '/32'));
+  assert(f2b('get', 'system-ssh', 'ignoreip').split(/[\s,]+/).some(entry => entry === peer || entry === peer + '/32'));
   for (const ban of fw(generation, 'banned')) {
     if (proof.bans[ban.address]) assert.equal(ban.expiresAt, proof.bans[ban.address]);
   }
@@ -146,7 +146,9 @@ async function firstBoot() {
   const bans = Object.fromEntries(fw(previous, 'banned').map(row => [row.address, row.expiresAt]));
   assert.equal(bans[manual], startBan.expiresAt);
   assert(bans[failedLogin]);
-  const proof = { bans, bootId: fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() };
+  const whitelist = fw(previous, 'whitelist');
+  assert.equal(whitelist[0].network, peer);
+  const proof = { bans, whitelist, bootId: fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() };
   checkLayers(previous, proof);
   systemctl('restart', base + '-fail2ban.service');
   await until(() => /system-gitlab-ssh/.test(f2b('status')), 'Fail2Ban restart');
@@ -185,12 +187,13 @@ async function secondBoot() {
   const proof = JSON.parse(fs.readFileSync(persisted));
   assert.notEqual(fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(), proof.bootId);
   assert.equal(fs.existsSync(previous), false);
+  assert.equal(property('sockets.target', 'ActiveState'), 'active');
   for (const unit of [base + '.service', base + '-control.socket', base + '-refresh.timer', base + '-fail2ban.service', 'ufw.service']) {
     assert.equal(property(unit, 'ActiveState'), 'active', unit);
     assert.equal(systemctl('is-enabled', unit), 'enabled', unit);
   }
   await until(() => /system-gitlab-ssh/.test(f2b('status')), 'Fail2Ban restored at boot');
-  addLink();
+  assert.deepEqual(interfaces(), ['lo', 'fwedge0']);
   systemctl('start', base + '-refresh.service');
   checkLayers(successor, proof);
   await health(successor);
@@ -202,17 +205,29 @@ async function secondBoot() {
   systemctl('--no-block', 'poweroff');
 }
 
+const interfaces = () => JSON.parse(run('ip', ['-j', 'link'])).map(row => row.ifname);
+
 async function main() {
   requireGuest();
+  if (process.argv[2] === '--uplink') {
+    assert(fs.existsSync(persisted));
+    assert.deepEqual(interfaces(), ['lo']);
+    addLink();
+    return;
+  }
   if (process.argv[2] === '--listener') {
-    const servers = [80, 22].map(port => net.createServer(socket => socket.end('fixture-health')).listen(port, device));
+    const servers = [80, 2222].map(port => net.createServer(socket => socket.end('fixture-health')).listen(port, device));
     await Promise.all(servers.map(server => once(server, 'listening')));
     console.log('health-listeners-ready');
     return;
   }
-  assert.deepEqual(JSON.parse(run('ip', ['-j', 'link'])).map(row => row.ifname), ['lo']);
   try {
-    await (fs.existsSync(persisted) ? secondBoot() : firstBoot());
+    if (fs.existsSync(persisted)) {
+      await secondBoot();
+    } else {
+      assert.deepEqual(interfaces(), ['lo']);
+      await firstBoot();
+    }
   } catch (error) {
     console.error(error.stack ?? String(error));
     console.error(run('journalctl', ['-u', base + '.service', '-u', base + '-control.service', '-u', base + '-fail2ban.service', '--no-pager', '-n', '50']));

@@ -95,6 +95,13 @@ function prepare(rootfs, input, nonce) {
   ].join('\n'));
   const wants = guestPath(rootfs, '/etc/systemd/system/graphical.target.wants/firewall-fixture.service');
   fs.symlinkSync('../firewall-fixture.service', wants);
+  write(rootfs, '/etc/systemd/system/firewall-fixture-uplink.service', [
+    '[Unit]', 'After=local-fs.target', 'Before=network-online.target',
+    'ConditionPathExists=' + guestState + '/verified-before-reboot.json', '[Service]',
+    'Type=oneshot', 'ExecStart=/opt/firewall-successor/node ' + guestTest + ' --uplink', '',
+  ].join('\n'));
+  const uplink = guestPath(rootfs, '/etc/systemd/system/network-online.target.wants/firewall-fixture-uplink.service');
+  fs.symlinkSync('../firewall-fixture-uplink.service', uplink);
   for (const name of ['systemd-networkd-wait-online.service', 'systemd-networkd-wait-online@.service', 'serial-getty@ttyS0.service']) {
     const filename = guestPath(rootfs, '/etc/systemd/system/' + name);
     fs.rmSync(filename, { force: true });
