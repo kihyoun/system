@@ -96,8 +96,12 @@ releases also require the package test; historical Gitlink releases retain their
 existing gates. The npm registry is fixed to `https://registry.npmjs.org/`.
 Publication uses a private temporary copy of the verified tarball and credential
 file, excludes inherited npm configuration and unrelated secrets from the child
-environment, disables package scripts, and removes temporary credentials on all
-exit paths. Existing versions and interrupted retries succeed only when the public
+environment and disables package scripts. It cleans up the private directory
+before waiting for registry propagation. If cleanup remains unconfirmed after a
+publish attempt, one immediate registry read distinguishes a verified version,
+a conflicting version and an unconfirmed outcome. The job reports the cleanup
+failure even when the package is already public. Existing versions and
+interrupted retries succeed only when the public
 name, version and integrity match exactly; conflicting versions are never replaced.
 `node tests/gitlab/npm-publication.js` exercises these paths with injected ports
 and no network or live publication. The public CI entry points require the built

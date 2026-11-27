@@ -10,6 +10,7 @@ import {
   environmentId,
   hash,
   integrity,
+  NpmPublicationError,
   readNpmReceipt,
   record,
   requireNpm,
@@ -208,8 +209,9 @@ export class NpmPublicationService {
 
     let failure = 'public-npm-package-verification-failed';
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'system-npm-'));
-    fs.chmodSync(temporary, 0o700);
+    let preparationFailure: { error: unknown } | undefined;
     try {
+      fs.chmodSync(temporary, 0o700);
       const credential = this.ports.token(env);
       requireNpm(
         typeof credential === 'string' && /^[A-Za-z0-9_-]+$/.test(credential),
@@ -251,10 +253,65 @@ export class NpmPublicationService {
         // A lost command response may follow a successful immutable publication.
         failure = 'npm-publication-failed';
       }
-    } finally {
-      fs.rmSync(temporary, { recursive: true, force: true });
+    } catch (error) {
+      preparationFailure = { error };
     }
-    requireNpm(await this.awaitRegistry(receipt), failure);
+    let cleanupFailure: Error | undefined;
+    try {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    } catch (error) {
+      try {
+        if (fs.lstatSync(temporary, { throwIfNoEntry: false })) {
+          cleanupFailure = Error('npm-private-directory-cleanup-unconfirmed', { cause: error });
+        }
+      } catch (readbackError) {
+        cleanupFailure = new AggregateError(
+          [error, readbackError],
+          'npm-private-directory-cleanup-unconfirmed',
+          { cause: error },
+        );
+      }
+    }
+    try {
+      if (preparationFailure) {
+        throw preparationFailure.error;
+      }
+
+      // Preserve the remote outcome without a propagation wait while credentials may remain.
+      if (cleanupFailure) {
+        requireNpm(await this.registryState(receipt), 'npm-publication-unconfirmed');
+      } else {
+        requireNpm(await this.awaitRegistry(receipt), failure);
+      }
+    } catch (error) {
+      if (cleanupFailure) {
+        let outcome = preparationFailure ? 'npm-preparation-failed' : 'npm-publication-unconfirmed';
+
+        if (
+          error instanceof NpmPublicationError &&
+          error.code === 'existing-public-npm-version-differs'
+        ) {
+          outcome = 'npm-publication-version-conflict';
+        }
+
+        throw new AggregateError(
+          [error, cleanupFailure],
+          outcome + '-and-private-cleanup-unconfirmed',
+          {
+            cause: error,
+          },
+        );
+      }
+
+      throw error;
+    }
+
+    if (cleanupFailure) {
+      throw Error('npm-publication-verified-private-cleanup-unconfirmed', {
+        cause: cleanupFailure,
+      });
+    }
+
     return receipt;
   }
 }
