@@ -99,3 +99,147 @@ test('platform job retains preparation, independent cleanup and artifact reserve
   assert.match(job,/after_script:\n\s+- export PATH="\$CI_PROJECT_DIR\/\.ci-cli\/node_modules\/\.bin:\$PATH"\n\s+- system-bootstrapper ci finish-job "\$CI_PROJECT_DIR" platform/);
   assert.match(job,/allow_failure: false/);
 });
+
+function representativeFixture(){
+  const workload=require('../e2e/representative-migration');
+  const dataset=Array.from({length:workload.objects},(_,index)=>({bytes:workload.objectBytes,sha256:String(index).repeat(64)}));
+  const transfer={maxKiBps:workload.maxKiBps,bytes:workload.totalBytes,milliseconds:41000};
+  const interruption={maxKiBps:workload.interruptedKiBps,milliseconds:workload.interruptionMilliseconds,
+    elapsedMilliseconds:3250,nativeTimeout:true,checkpointUnpublished:true,leasesRetained:true};
+  return {workload,dataset,transfer,interruption};
+}
+
+test('representative bytes are checked around native interruption, migration and cold rollback',async()=>{
+  const {candidate,dependencies}=fixture(), {dataset,transfer,interruption}=representativeFixture();
+  candidate.spec.representativeMigration=true;
+  candidate.spec.fullAcceptance=true;
+  const original=dependencies.invoke;
+  dependencies.representative={
+    prepare:async()=>{candidate.events.push('upload');return dataset;},
+    verify:async(_candidate,_expected,actual)=>{assert.equal(actual,dataset);candidate.events.push('download');}
+  };
+  dependencies.invoke=async(c,action,sha)=>{
+    if(action==='interrupt'||action==='abort'){
+      candidate.events.push(action);
+      return action==='interrupt'?{status:'interrupted-checkpoint-copy',interruption}:{status:'previous-generation-resumed'};
+    }
+    return {...await original(c,action,sha),transfer};
+  };
+  await run(candidate,dependencies);
+  assert.deepEqual(candidate.events.filter(event=>['upload','download','interrupt','abort','migrate','rollback'].includes(event)),
+    ['upload','download','interrupt','abort','download','migrate','download','rollback','download']);
+  const proof=candidate.evidence.gitlabUpgrade.representative;
+  assert.equal(proof.bytes,2415919104);
+  assert.equal(proof.interruption.previousGenerationResumed,true);
+  assert.deepEqual(sanitizeEvidence(candidate.evidence.gitlabUpgrade).representative,proof);
+});
+
+test('a declared public database migration must recover its interrupted native copy when pressure evidence is missing',async()=>{
+  const {candidate,dependencies}=fixture(),{dataset,interruption}=representativeFixture();
+  candidate.spec.representativeMigration=true;
+  candidate.spec.fullAcceptance=true;
+  candidate.spec.publicUpgrade={edge:{databaseMigration:true}};
+  dependencies.representative={
+    prepare:async()=>dataset,
+    verify:async()=>candidate.events.push('download')
+  };
+  dependencies.invoke=async(_candidate,action)=>{
+    candidate.events.push(action);
+    return action==='interrupt'?{status:'interrupted-checkpoint-copy',interruption}:{status:'previous-generation-resumed'};
+  };
+  await assert.rejects(()=>run(candidate,dependencies),/representative-migration-checkpoint-evidence-invalid/);
+  assert.deepEqual(candidate.events.filter(event=>['download','interrupt','abort'].includes(event)),
+    ['download','interrupt','abort','download']);
+  assert.equal(candidate.evidence.gitlabUpgrade,undefined);
+});
+
+test('package streaming writes and verifies bounded distinct data through real loopback HTTP',async t=>{
+  const http=require('node:http'),crypto=require('node:crypto');
+  const {packageTransfer}=representativeFixture().workload;
+  const stored=new Map(),token=crypto.randomBytes(16).toString('hex');
+  const server=http.createServer(async(req,res)=>{
+    if(req.headers['private-token']!==token){res.writeHead(401).end();return;}
+    if(req.method==='PUT'){
+      const chunks=[];
+      for await(const chunk of req)chunks.push(chunk);
+      stored.set(req.url,Buffer.concat(chunks));
+      res.writeHead(201).end('{}');
+    }else if(stored.has(req.url)){
+      res.writeHead(200).end(stored.get(req.url));
+    }else{
+      res.writeHead(302,{location:'http://127.0.0.1/redirected'}).end();
+    }
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const request={address:'127.0.0.1',port:server.address().port,route:'/api/fixture-0',token,bytes:2*1024**2+11,milliseconds:5000};
+  const send=(method,patch={})=>packageTransfer({...request,method,...patch},()=>{});
+  const first=await send('PUT');
+  assert.deepEqual(await send('GET'),first);
+  assert.equal(first.sha256,crypto.createHash('sha256').update(stored.get(request.route)).digest('hex'));
+  assert.notEqual((await send('PUT',{route:'/api/fixture-1'})).sha256,first.sha256);
+  stored.get(request.route)[47]^=1;
+  assert.notEqual((await send('GET')).sha256,first.sha256);
+  await assert.rejects(()=>send('GET',{bytes:request.bytes+1}));
+  await assert.rejects(()=>send('GET',{route:'/redirect'}));
+});
+
+test('only the exact native data copy is throttled and measured through the real rsync watchdog',()=>{
+  const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+  const {Upgrade}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/compatibility');
+  const {activeGroup}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/childProcess');
+  const {workload}=representativeFixture();
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'migration-throughput-'));
+  try{
+    const source=path.join(temp,'live'),checkpoint=path.join(temp,'cold'),state=path.join(temp,'state');
+    const certbot=path.join(temp,'certbot');
+    for(const dir of [source+'/data',checkpoint+'/gitlab',state+'/.projects.env',certbot])fs.mkdirSync(dir,{recursive:true});
+    fs.writeFileSync(source+'/data/fixture',Buffer.alloc(768*1024,1));
+    const engine=new Upgrade({sourceRevision:'b'.repeat(40),stateDir:'/state',persistentDir:'/operator/platform',
+      checkpointDir:'/state/gitlab-upgrades/test',evidence:'/state/input.json',readyTimeoutSeconds:600});
+    Object.assign(engine,{serviceData:source,checkpoints:checkpoint,state,certbot});
+    const calls=[],real=engine.ownedRun.bind(engine);
+    engine.ownedRun=(binary,args,options)=>{
+      calls.push({binary,args,options});
+      return real(binary,args,options);
+    };
+    engine.lock('9'.repeat(64));
+    const limits={maxKiBps:512,interruptedKiBps:64,interruptionMilliseconds:250,boundedTransferMilliseconds:5000};
+    const completed=workload.instrumentCheckpoint(engine,limits,false);
+    engine.run('du',['-sb',source],{timeout:null});
+    engine.run('rsync',['-a','--fsync',source+'/data/',checkpoint+'/gitlab/data/'],{timeout:null});
+    assert.match(calls[1].args[0],/^--bwlimit=512$/);
+    assert(calls[1].args.includes('--stats'));
+    assert.equal(calls[1].options.timeout,5000);
+    assert.equal(completed.transfer().bytes,768*1024);
+    assert(completed.transfer().milliseconds>=1200);
+    assert.deepEqual(fs.readFileSync(checkpoint+'/gitlab/data/fixture'),fs.readFileSync(source+'/data/fixture'));
+    fs.rmSync(checkpoint+'/gitlab/data',{recursive:true});
+    const partial=workload.instrumentCheckpoint(engine,limits,true);
+    assert.throws(()=>engine.run('rsync',['-a','--fsync',source+'/data/',checkpoint+'/gitlab/data/'],{timeout:null}),
+      {message:'upgrade-command-checkpoint-timeout',failureKind:'timeout'});
+    assert(calls[2].args.includes('--partial'));
+    assert.equal(calls[2].options.timeout,250);
+    assert.equal(partial.transfer(),undefined);
+    assert(partial.elapsed()>=250);
+    assert(fs.readdirSync(checkpoint+'/gitlab/data/').length>0);
+    const journal=JSON.parse(fs.readFileSync(path.join(engine.held[0],'child.json'),'utf8'));
+    assert.equal(journal.phase,'completed');
+    assert(!activeGroup(journal.group));
+    assert.equal(engine.held.length,4);
+    engine.unlock();
+  }finally{fs.rmSync(temp,{recursive:true,force:true});}
+});
+
+test('admission measures capacity before reading service credentials and reports safe refusal',async()=>{
+  const {candidate}=fixture(),{workload}=representativeFixture();
+  const {failureReason}=require('./stage-diagnostics');
+  candidate.spec.representativeMigration=true;
+  candidate.spec.fullAcceptance=true;
+  const ports={node:async(_candidate,_action,input)=>{
+    assert.equal(input.required,16*1024**3);
+    return '{"admitted":false}';
+  },rootToken:async()=>assert.fail('admission must precede any credential or upload')};
+  await assert.rejects(()=>workload.prepare(candidate,{projectId:1},ports),/representative-migration-capacity-below-floor/);
+  assert.equal(failureReason('representative-migration-capacity-below-floor'),'representative-migration-capacity-below-floor');
+});

@@ -536,6 +536,28 @@ gepatchte Version und prüft diese Identitäten. Ein neuer Runner-Job lädt eine
 Image-Blob und führt ihn aus. Abschließend stellt es den exakten kalten
 Checkpoint und das alte Image wieder her und wiederholt die Identitätsprüfungen.
 
+Der vollständige Plattformtest lädt vier unterschiedliche Dateien à 576 MiB in die
+Generic Package Registry des wiederhergestellten Projekts hoch. Vor dem Schreiben
+der Testdaten prüft er mindestens 16 GiB freien Platz auf jedem tatsächlich genutzten
+Dateisystem für die GitLab-Daten und den Controller-Zustand. Die Dateien werden
+einzeln gestreamt. Der Test vergleicht Größe und SHA-256 jeder Datei vor der Migration,
+nach der Wiederaufnahme infolge des unterbrochenen Kopiervorgangs, nach der Migration
+und nach dem physischen Rollback.
+
+Der Test unterbricht den nativen Kopiervorgang bei gestoppten Diensten nach drei
+Sekunden mit einer Begrenzung auf 8 MiB/s. Er prüft, dass die Operation ihre Sperren
+behält, für die unvollständige Kopie kein Checkpoint veröffentlicht wurde und der
+native Abbruch die vorherige Generation mit ihren Daten wieder in Betrieb nimmt.
+Die vollständige native Kopie läuft mit höchstens 64 MiB/s und bis zu fünfzehn
+Minuten für den Datentransfer. Wenn die öffentliche CLI ihre eigene Datenbankmigration
+ausführt, verwendet die Prüfung bei 64 MiB/s einen separat benannten kalten
+Checkpoint, während die Dienste bereits gestoppt sind. Die öffentliche CLI erstellt
+und verwendet ihren eigenen Migrations-Checkpoint. Der Beleg enthält zusätzlich
+`gitlab-upgrade-representative-data`, `gitlab-upgrade-representative-interrupted-checkpoint`
+und fest begrenzte Felder unter `evidence.gitlabUpgrade.representative` für die
+Anzahl der Dateien, die Bytezahl, den gemeinsamen SHA-256-Wert, die gemessene
+Kopiermenge und -dauer sowie die Prüfung von Zeitlimit und Wiederaufnahme.
+
 Der Beleg des wiederhergestellten Kandidaten enthält die drei erforderlichen Phasen
 `gitlab-upgrade-migrated-data`, `gitlab-upgrade-registry-ci` und
 `gitlab-upgrade-restored-checkpoint` sowie begrenzte Image-Identitäten und Abschlusskennzeichen unter `evidence.gitlabUpgrade`.

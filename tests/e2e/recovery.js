@@ -876,3 +876,4 @@ async function run(original,reportDirectory,dependencies={}) {
   }
 }
 module.exports={runnerIdentity,assertRunnerIdentity,capture,bootstrapRestore,verifyRestore,verifyServiceIdentity,verifyPrivateWizard,verifyRegistryBlob,run,exporter,tlsProbe,httpProbe,verifyAliasRouting,verifyAliasLifecycle,syncFetch,hashFile,updateConfiguration,privateWizardDescriptor,recordIdentity,registryTag,verifyConfiguration,readyResponse,captureSeed,HARVEST_FAILURE_CODES,SEED_RESTORE_FAILURE_CODES,BASE,SEED,WIZARD_ALIAS,ALIAS_ROUTE};
+Object.assign(module.exports,{node,rootToken,revoke});

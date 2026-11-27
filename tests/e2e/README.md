@@ -513,6 +513,26 @@ patched version and verifies those identities. A new runner job pulls and runs
 an image blob published before the upgrade. Finally it restores the exact cold
 checkpoint and old image and repeats the identity checks.
 
+The full platform gate uploads four distinct 576 MiB files to the restored
+project's Generic Package Registry. It requires 16 GiB of available space on
+each of the actual GitLab data and Controller state filesystems before it writes
+the fixture. Transfers stream one object at a time. The gate checks every file's
+size and SHA-256 before migration, after recovering the interrupted checkpoint
+copy, after migration and after physical rollback.
+
+The test interrupts the real native cold copy after three seconds at an 8
+MiB/s limit. It checks that the operation still holds its leases, that the
+partial copy has no published checkpoint, and that native abort restores the
+previous generation and its data. A completed native copy runs at a 64 MiB/s
+limit with up to fifteen minutes for the data transfer. When the public CLI runs
+its own database migration, the 64 MiB/s check uses a separately named cold
+checkpoint while the services are already stopped. The public CLI creates and
+uses its own migration checkpoint. The receipt adds
+`gitlab-upgrade-representative-data`, `gitlab-upgrade-representative-interrupted-checkpoint`
+and bounded `evidence.gitlabUpgrade.representative` fields for the file count,
+byte count, aggregate SHA-256, measured copy size and duration, timeout and
+recovery verification.
+
 The restored candidate's receipt contains the three required stages
 `gitlab-upgrade-migrated-data`, `gitlab-upgrade-registry-ci` and
 `gitlab-upgrade-restored-checkpoint`, plus bounded `evidence.gitlabUpgrade`
