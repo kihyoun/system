@@ -16,28 +16,38 @@ const { defaultPolicy, whitelistEntry } = require(native + 'policy');
 const { renderFirewall } = require(native + 'rules');
 
 const namespace = (type, pid = 'self') => fs.readlinkSync('/proc/' + pid + '/ns/' + type);
-function ancestor(target) {
-  let cursor=process.ppid;
-  for(let depth=0;cursor>1&&depth<32;depth++){
-    if(cursor===target)return true;
-    const value=fs.readFileSync('/proc/'+cursor+'/stat','utf8');
-    cursor=Number(value.slice(value.lastIndexOf(') ')+2).split(' ')[1]);
+function processParent(pid) {
+  const stat = fs.readFileSync('/proc/' + pid + '/stat', 'utf8');
+  return Number(stat.slice(stat.lastIndexOf(') ') + 2).split(' ')[1]);
+}
+
+function launcherAncestor(target, cursor = process.ppid, readParent = processParent) {
+  if (!Number.isSafeInteger(target) || target < 1) return false;
+  const seen = new Set();
+  while (Number.isSafeInteger(cursor) && cursor > 0 && seen.size < 32 && !seen.has(cursor)) {
+    if (cursor === target) return true;
+    if (cursor === 1) break;
+    seen.add(cursor);
+    cursor = readParent(cursor);
   }
   return false;
 }
 const types=['net','mnt','user'];
 let outsideNet;
-if (process.argv[2] !== '--private') {
-  const guard = ['--private', String(process.pid)];
-  const descriptors=types.map((type)=>fs.openSync('/proc/self/ns/'+type,fs.constants.O_RDONLY));
-  const child = spawn('unshare', ['--user','--map-root-user','--net','--mount','--fork',
-    process.execPath, __filename, ...guard], {stdio:['inherit','inherit','inherit',...descriptors]});
-  descriptors.forEach((fd)=>fs.closeSync(fd));
-  child.on('exit', (status) => { process.exitCode = status ?? 1; });
-  child.on('error', (error) => {console.error(error.message);process.exitCode=1;});
-} else {
+
+function main() {
+  if (process.argv[2] !== '--private') {
+    const guard = ['--private', String(process.pid)];
+    const descriptors=types.map((type)=>fs.openSync('/proc/self/ns/'+type,fs.constants.O_RDONLY));
+    const child = spawn('unshare', ['--user','--map-root-user','--net','--mount','--fork',
+      process.execPath, __filename, ...guard], {stdio:['inherit','inherit','inherit',...descriptors]});
+    descriptors.forEach((fd)=>fs.closeSync(fd));
+    child.on('exit', (status) => { process.exitCode = status ?? 1; });
+    child.on('error', (error) => {console.error(error.message);process.exitCode=1;});
+    return;
+  }
   const parent=Number(process.argv[3]);
-  assert(Number.isSafeInteger(parent)&&ancestor(parent),'firewall fixture requires its live launcher ancestor');
+  assert(launcherAncestor(parent),'firewall fixture requires its live launcher ancestor');
   for (const [index,type] of types.entries()) {
     const handle=fs.readlinkSync('/proc/self/fd/'+(index+3));
     assert.match(handle,new RegExp('^'+type+':'));
@@ -188,3 +198,6 @@ async function verify() {
     await childClosed;
   }
 }
+
+if (require.main === module) main();
+module.exports = { launcherAncestor };
