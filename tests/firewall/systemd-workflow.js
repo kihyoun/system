@@ -1,0 +1,223 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+const { once } = require('node:events');
+const { execFileSync, spawn } = require('node:child_process');
+const { setTimeout: delay } = require('node:timers/promises');
+
+const previous = '/opt/firewall-previous';
+const successor = '/opt/firewall-successor';
+const live = '/var/lib/system-bootstrapper/firewall-fixture';
+const state = live + '/configuration';
+const persisted = live + '/verified-before-reboot.json';
+const persistence = live + '/persistence.env';
+const base = 'system-bootstrapper-firewall';
+const nativeSocket = '/run/system-bootstrapper-firewall/fail2ban.sock';
+const peer = '192.0.2.20';
+const device = '192.0.2.1';
+const manual = '198.51.100.10';
+const failedLogin = '198.51.100.20';
+const awaitLimit = 25_000;
+
+function run(binary, args, options = {}) {
+  return execFileSync(binary, args, { encoding: 'utf8', timeout: 65_000, maxBuffer: 2 * 1024 ** 2, ...options }).trim();
+}
+
+const systemctl = (...args) => run('systemctl', args);
+const f2b = (...args) => run('fail2ban-client', ['-s', nativeSocket, ...args]);
+const property = (unit, name) => systemctl('show', unit, '--property=' + name, '--value');
+const cli = (generation, args, options) => run(generation + '/node', [
+  generation + '/apps/bootstrapper/dist/cli/main.js', 'firewall', args[0], '--checkout', generation,
+  '--persistence-env', persistence, ...args.slice(1),
+], options);
+const fw = (generation, ...args) => JSON.parse(cli(generation, args));
+
+function requireGuest() {
+  assert.equal(process.getuid(), 0);
+  const nonce = fs.readFileSync(live + '/guest-token', 'utf8').trim();
+  assert.match(nonce, /^system-firewall-[a-f0-9]{32}$/);
+  assert.equal(fs.readFileSync('/sys/class/dmi/id/product_serial', 'utf8').trim(), nonce);
+  assert.equal(fs.readFileSync('/proc/1/comm', 'utf8').trim(), 'systemd');
+  assert.equal(run('findmnt', ['--noheadings', '--output', 'SOURCE', '--target', '/']), '/dev/vda');
+  assert.equal(fs.existsSync('/run/docker.sock'), false);
+}
+
+async function until(check, name) {
+  const finish = Date.now() + awaitLimit;
+  while (Date.now() < finish) {
+    try {
+      const data = check();
+      if (data) return data;
+    } catch {
+      // systemd may report before a fresh Unix socket is listening.
+    }
+    await delay(200);
+  }
+  throw Error(name + ' did not settle');
+}
+
+function addLink() {
+  const ip = (...args) => run('ip', args);
+  ip('netns', 'add', 'firewall-peer');
+  ip('link', 'add', 'fwedge0', 'type', 'veth', 'peer', 'name', 'fixture0', 'netns', 'firewall-peer');
+  ip('addr', 'add', device + '/24', 'dev', 'fwedge0');
+  ip('link', 'set', 'fwedge0', 'up');
+  ip('route', 'add', 'default', 'dev', 'fwedge0');
+  ip('-n', 'firewall-peer', 'addr', 'add', peer + '/24', 'dev', 'fixture0');
+  ip('-n', 'firewall-peer', 'link', 'set', 'fixture0', 'up');
+}
+
+async function health(generation) {
+  const listener = spawn(generation + '/node', [__filename, '--listener'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    const [ready] = await once(listener.stdout, 'data', { signal: AbortSignal.timeout(5000) });
+    assert.equal(String(ready), 'health-listeners-ready\n');
+    const client = `const net=require('node:net');for(const port of [80,22]){const socket=net.connect(port,'${device}');socket.setTimeout(2500,()=>socket.destroy(Error('health timeout')));let healthy=false;socket.once('data',row=>{healthy=String(row)==='fixture-health';socket.end();});socket.once('close',()=>{if(!healthy)process.exitCode=1;});}`;
+    run('ip', ['netns', 'exec', 'firewall-peer', generation + '/node', '-e', client]);
+  } finally {
+    listener.kill();
+  }
+}
+
+async function control(expected) {
+  const { firewallControl } = require(successor + '/apps/bootstrapper/dist/modules/firewall/control');
+  const status = await firewallControl(state, 'status');
+  assert.equal(status.support.ufw, 'active');
+  await assert.rejects(firewallControl(state, 'host-provision'), /firewall-invalid-operation/);
+  const pid = Number(property(base + '-control.service', 'MainPID'));
+  assert(pid > 1);
+  assert.equal(fs.readlinkSync('/proc/' + pid + '/exe'), expected + '/node');
+}
+
+function checkLayers(generation, proof) {
+  const status = fw(generation, 'status');
+  assert.equal(status.support.ufw, 'active');
+  assert.equal(status.support.fail2ban, 'active');
+  assert.equal(fw(generation, 'whitelist')[0].network, peer + '/32');
+  const rules = run('ufw', ['show', 'added']);
+  assert.match(rules, /comment 'original-fixture-rule'/);
+  assert.match(rules, /comment 'system-bootstrapper-firewall'/);
+  assert.match(run('iptables', ['-S', 'ufw-user-input']), /--dport 22/);
+  assert.match(run('ip6tables', ['-S', 'ufw6-user-input']), /--dport 443/);
+  assert(f2b('get', 'system-ssh', 'ignoreip').split(/\s+/).includes(peer + '/32'));
+  for (const ban of fw(generation, 'banned')) {
+    if (proof.bans[ban.address]) assert.equal(ban.expiresAt, proof.bans[ban.address]);
+  }
+  const bans = fw(generation, 'banned');
+  assert(bans.some(row => row.address === manual));
+  assert(bans.some(row => row.address === failedLogin));
+}
+
+async function firstBoot() {
+  const packageDir = '/opt/firewall-fixture/packages';
+  const packages = fs.readdirSync(packageDir).map(name => path.join(packageDir, name));
+  run('dpkg', ['--force-unsafe-io', '--install', ...packages], {
+    timeout: 100_000,
+    env: { ...process.env, DEBIAN_FRONTEND: 'noninteractive' },
+  });
+  systemctl('disable', '--now', 'fail2ban.service');
+  fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(persistence, 'PERSISTENCE_MODE=local\nPERSISTENT_MOUNT=/\nPERSISTENT_DIR=' + live + '\n', { mode: 0o600 });
+  addLink();
+  run('ufw', ['allow', '8070/tcp', 'comment', 'original-fixture-rule']);
+  assert.throws(() => cli(previous, ['install'], {
+    env: { ...process.env, SSH_CONNECTION: `${peer} 53000 ${device} 22` },
+  }), /firewall-would-lock-out-ssh/);
+  assert(!run('nft', ['list', 'tables']).includes('system_bootstrapper_firewall'));
+  assert.match(run('ufw', ['status']), /^Status: inactive/);
+  const gitlabLog = live + '/gitlab/logs/sshd/current';
+  fs.mkdirSync(path.dirname(gitlabLog), { recursive: true });
+  fs.writeFileSync(gitlabLog, '');
+  fw(previous, 'allow', '--network', peer + '/32', '--description', 'Fixture console management');
+  fw(previous, 'install');
+  await until(() => /system-gitlab-ssh/.test(f2b('status')), 'scoped SSH and GitLab Fail2Ban jails');
+  systemctl('start', base + '-refresh.service');
+  await health(previous);
+  await control(previous);
+  const startBan = fw(previous, 'ban', manual);
+  const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const line = `${stamp} test-gitlab sshd[2376]: Failed password for invalid user fixture from ${failedLogin} port 50123 ssh2\n`;
+  fs.appendFileSync(gitlabLog, line.repeat(3));
+  await until(() => f2b('get', 'system-gitlab-ssh', 'banip').split(/\s+/).includes(failedLogin), 'GitLab SSH failure detection');
+  systemctl('start', base + '-refresh.service');
+  const bans = Object.fromEntries(fw(previous, 'banned').map(row => [row.address, row.expiresAt]));
+  assert.equal(bans[manual], startBan.expiresAt);
+  assert(bans[failedLogin]);
+  const proof = { bans, bootId: fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() };
+  checkLayers(previous, proof);
+  systemctl('restart', base + '-fail2ban.service');
+  await until(() => /system-gitlab-ssh/.test(f2b('status')), 'Fail2Ban restart');
+  systemctl('start', base + '-refresh.service');
+  checkLayers(previous, proof);
+
+  const unit = successor + '/infrastructure/firewall/' + base + '-control.service';
+  const original = fs.readFileSync(unit, 'utf8');
+  try {
+    fs.writeFileSync(unit, original.replace(/^ExecStart=.*$/m, 'ExecStart=/opt/fixture-missing-executable'));
+    assert.throws(() => cli(successor, ['install']), /restart|provision/i);
+  } finally {
+    fs.writeFileSync(unit, original);
+  }
+  await control(previous);
+  assert.equal(fs.existsSync(state + '/.firewall/provision-recovery.json'), false);
+  checkLayers(previous, proof);
+  fw(successor, 'install');
+  await control(successor);
+  fs.renameSync(previous, previous + '-retired');
+  assert(property(base + '.service', 'ExecStart').includes(successor + '/node'));
+  assert(property(base + '.service', 'ExecStop').includes(successor + '/node'));
+  systemctl('restart', base + '.service');
+  systemctl('start', base + '-control.socket', base + '-fail2ban.service');
+  await until(() => /system-gitlab-ssh/.test(f2b('status')), 'successor Fail2Ban restart');
+  systemctl('start', base + '-refresh.service');
+  await health(successor);
+  await control(successor);
+  checkLayers(successor, proof);
+  fs.writeFileSync(persisted, JSON.stringify(proof), { mode: 0o600, flush: true });
+  console.log('firewall-systemd-guest-rebooting');
+  systemctl('--no-block', 'reboot');
+}
+
+async function secondBoot() {
+  const proof = JSON.parse(fs.readFileSync(persisted));
+  assert.notEqual(fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(), proof.bootId);
+  assert.equal(fs.existsSync(previous), false);
+  for (const unit of [base + '.service', base + '-control.socket', base + '-refresh.timer', base + '-fail2ban.service', 'ufw.service']) {
+    assert.equal(property(unit, 'ActiveState'), 'active', unit);
+    assert.equal(systemctl('is-enabled', unit), 'enabled', unit);
+  }
+  await until(() => /system-gitlab-ssh/.test(f2b('status')), 'Fail2Ban restored at boot');
+  addLink();
+  systemctl('start', base + '-refresh.service');
+  checkLayers(successor, proof);
+  await health(successor);
+  await control(successor);
+  console.log(JSON.stringify({ format: 'system-firewall-host-reboot-v1', freshSshGuard: true,
+    nativeUfw: true, nativeFail2Ban: true, successorRuntime: true, rejectedRuntimeRolledBack: true,
+    restarted: true, rebooted: true, originalBanExpiry: true, whitelistPreserved: true,
+    permittedHealth: true }));
+  systemctl('--no-block', 'poweroff');
+}
+
+async function main() {
+  requireGuest();
+  if (process.argv[2] === '--listener') {
+    const servers = [80, 22].map(port => net.createServer(socket => socket.end('fixture-health')).listen(port, device));
+    await Promise.all(servers.map(server => once(server, 'listening')));
+    console.log('health-listeners-ready');
+    return;
+  }
+  assert.deepEqual(JSON.parse(run('ip', ['-j', 'link'])).map(row => row.ifname), ['lo']);
+  try {
+    await (fs.existsSync(persisted) ? secondBoot() : firstBoot());
+  } catch (error) {
+    console.error(error.stack ?? String(error));
+    console.error(run('journalctl', ['-u', base + '.service', '-u', base + '-control.service', '-u', base + '-fail2ban.service', '--no-pager', '-n', '50']));
+    systemctl('--no-block', 'poweroff');
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

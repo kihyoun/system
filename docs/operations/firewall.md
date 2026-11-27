@@ -108,7 +108,28 @@ and native host dependencies. When provisioning a successor changes the managed
 units, the installer refreshes enforcement with the selected CLI and restarts
 an active control service on that runtime. At boot the private socket can open
 early. Requests wait for enforcement before the control service handles them.
-An ambiguous pre-existing firewall is retained.
+
+Updating the platform images leaves the host
+Node and CLI installation independent. Before removing an older host runtime,
+run the installed firewall provisioner with the reviewed successor's Node,
+CLI and checkout. Keep the selected persistence environment and configuration
+state the same across the change.
+
+```bash
+sudo /opt/reviewed-runtime/node \
+  /opt/reviewed-runtime/cli/node_modules/@systembootstrapper/cli/dist/cli/main.js \
+  firewall install --checkout /absolute/reviewed-checkout \
+  --persistence-env /etc/system-bootstrapper/persistence.env
+sudo systemctl show system-bootstrapper-firewall.service -p ExecStart -p ExecStop
+sudo systemctl status system-bootstrapper-firewall-control.socket \
+  system-bootstrapper-firewall-fail2ban.service
+```
+
+The paths are examples. Use the root-owned runtime and source selected for your
+installation. After provisioning, verify the successor CLI path and retrieve
+Firewall & Security status through the authenticated Wizard before retiring the
+predecessor. Use the console or retain the protected SSH session details during
+these checks. An ambiguous pre-existing firewall is retained.
 The recognized legacy policy has a separate review and migration command.
 Run it from the host console if another management path is unavailable.
 
@@ -158,3 +179,63 @@ node tests/firewall/namespace.js
 
 The namespace fixture refuses to program the firewall without separate user,
 network and mount namespaces. It uses only its private links and addresses.
+
+### Reboot and successor verification
+
+`tests/firewall/systemd-guest.js` runs a separate host lifecycle check in an
+offline x86-64 QEMU guest. Use a Linux verifier with QEMU and its BIOS,
+`e2fsprogs`, GNU tar with XZ support, Node and two CPU slots. The check starts
+one VM at a time with 896 MiB of memory and a private sparse 2 GiB disk. It
+boots twice, with a four-minute timeout per boot. Allocate the same runner
+lease used for other guest checks on that verifier. The guest has no virtual NIC,
+shared host filesystems or Docker socket. It creates its own veth link and uses
+only documentation addresses for the permitted TCP health connections.
+
+Select the Ubuntu 26.04 Minimal Cloud `amd64-root.tar.xz` image and verify
+its signed SHA256 list. [Ubuntu cloud image releases](https://cloud-images.ubuntu.com/minimal/releases/resolute/)
+
+Stage the QEMU binaries and firmware from your verifier distribution. Use an Ubuntu
+generic kernel with virtio PCI, virtio block and ext4 built in, with the exact
+matching package module directory. Stage Ubuntu `ufw`, `fail2ban`, `nftables`
+and their dependencies as offline `.deb` files for that root archive. Resolve
+them with the guest's package status against your prepared Ubuntu 26.04 package
+index. These commands write only to a test workspace and download the packages
+without installing on the verifier:
+
+```bash
+mkdir -p /absolute/fixture/debs /absolute/fixture/status
+archive=/absolute/fixture/ubuntu-26.04-minimal-cloudimg-amd64-root.tar.xz
+tar -xf "$archive" -C /absolute/fixture/status var/lib/dpkg/status
+apt-get -o Debug::NoLocking=1 \
+  -o Dir::State::status=/absolute/fixture/status/var/lib/dpkg/status \
+  -o Dir::Cache::archives=/absolute/fixture/debs \
+  --download-only --assume-yes --no-install-recommends \
+  install ufw fail2ban nftables iproute2 kmod procps
+```
+
+Build the current checkout and a reviewed firewall-capable predecessor with
+`npm --prefix apps/bootstrapper ci` and `npm --prefix apps/bootstrapper run build`
+in each checkout. When testing only runtime relocation, the current checkout
+can provide both independent runtime locations. Set the absolute paths of the
+selected verifier inputs and run from the current checkout. QEMU uses TCG by
+default. Set `SYSTEM_TEST_GUEST_ACCELERATOR=kvm` on a verifier configured for
+KVM.
+
+```bash
+SYSTEM_TEST_ISOLATED=1 \
+SYSTEM_TEST_GUEST_UBUNTU_ROOT="$archive" \
+SYSTEM_TEST_GUEST_APT_ARCHIVES=/absolute/fixture/debs \
+SYSTEM_TEST_GUEST_KERNEL=/absolute/fixture/vmlinuz-KERNEL_VERSION \
+SYSTEM_TEST_GUEST_MODULES=/absolute/fixture/modules/KERNEL_VERSION \
+SYSTEM_TEST_GUEST_QEMU=/usr/bin/qemu-system-x86_64 \
+SYSTEM_TEST_GUEST_BIOS=/usr/share/seabios/bios-256k.bin \
+SYSTEM_TEST_GUEST_FIRMWARE=/usr/share/qemu \
+SYSTEM_TEST_GUEST_PREDECESSOR=/absolute/previous-checkout \
+node tests/firewall/systemd-guest.js
+```
+
+A successful `system-firewall-host-reboot-v1` receipt covers the fresh install
+SSH guard, actual native UFW and scoped Fail2Ban, systemd restart and reboot,
+absolute ban deadlines, whitelist retention, successful runtime relocation
+and rollback of an unusable successor unit. Use the full candidate platform
+tests for Docker, GitLab, runner and public domain connectivity.
