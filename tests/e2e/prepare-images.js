@@ -147,8 +147,11 @@ async function prepare(){
   require('../persistence/http01-nginx-probe').run({helperImage:tags.candidate,nginxImage:defaults.nginx});
   const hasFirewall=trackedManifest.files.includes(contextSourcePath(sourceLayout,'src/modules/firewall/rules.ts'));
   if(hasFirewall){
-    if(!trackedManifest.files.includes('tests/firewall/namespace.js'))throw Error('firewall-native-fixture-required');
+    for(const fixture of ['namespace.js','prepare-guest.js','systemd-guest.js','systemd-workflow.js']){
+      if(!trackedManifest.files.includes('tests/firewall/'+fixture))throw Error('firewall-native-fixture-required');
+    }
     await build(['build','--provenance=false','--sbom=false','--target','firewall-verifier',...ownerLabels,
+      '--label','org.system-bootstrapper.source-revision='+source.sourceRevision,
       '--label','org.system-bootstrapper.source-tree='+sourceTree,
       '-f',contextSourcePath(sourceLayout,controllerDockerfile),'-t',tags.firewall,'-'],archive);
   }

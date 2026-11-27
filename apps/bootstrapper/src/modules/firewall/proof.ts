@@ -4,6 +4,7 @@ import { originalCandidateProof } from '../release/originalCandidateProof';
 import type { CandidateProof, Execute, PublicationContext, SourceIdentity } from '../release/types';
 
 export const firewallStage = 'firewall-native-private-ingress';
+export const firewallHostStage = 'firewall-native-host-reboot';
 export const firewallWebStages = {
   https: 'firewall-candidate-https-dns-hairpin',
   active: 'firewall-candidate-rules-active-through-ci',
@@ -21,17 +22,42 @@ const checks = [
 ] as const;
 
 export function firewallReceipt(value: unknown) {
+  return validatedFirewallReceipt(value, 'system-firewall-native-v1', checks);
+}
+
+const hostChecks = [
+  'freshSshGuard',
+  'nativeUfw',
+  'nativeFail2Ban',
+  'successorRuntime',
+  'rejectedRuntimeRolledBack',
+  'restarted',
+  'rebooted',
+  'originalBanExpiry',
+  'whitelistPreserved',
+  'permittedHealth',
+] as const;
+
+export function firewallHostReceipt(value: unknown) {
+  return validatedFirewallReceipt(value, 'system-firewall-host-reboot-v1', hostChecks);
+}
+
+function validatedFirewallReceipt(
+  value: unknown,
+  format: string,
+  requiredFields: readonly string[],
+) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return undefined;
   }
 
   const row = firewallObject(value);
 
-  if (row.format !== 'system-firewall-native-v1' || !checks.every((key) => row[key] === true)) {
+  if (row.format !== format || !requiredFields.every((key) => row[key] === true)) {
     return undefined;
   }
 
-  return { format: row.format, ...Object.fromEntries(checks.map((key) => [key, true])) };
+  return { format: row.format, ...Object.fromEntries(requiredFields.map((key) => [key, true])) };
 }
 
 /** Require the kernel proof of the accepted original host, using its committed source feature. */
@@ -73,8 +99,10 @@ export function requireFirewallCandidate(
   }
 
   const requireWeb = releaseVersion === '2.1.0' || tracked('tests/e2e/firewall-web.js');
+  const requireHost = releaseVersion === '2.1.0' || tracked('tests/firewall/systemd-guest.js');
   const required: string[] = [
     firewallStage,
+    ...(requireHost ? [firewallHostStage] : []),
     ...(requireWeb ? Object.values(firewallWebStages) : []),
   ];
   const original = originalCandidateProof(root, source, ci, selected);
@@ -83,7 +111,8 @@ export function requireFirewallCandidate(
   firewallRequire(
     verifiedStages.length === required.length &&
       verifiedStages.every((stage, index) => stage.name === required[index]) &&
-      firewallReceipt(original.evidence.firewallNative),
+      firewallReceipt(original.evidence.firewallNative) &&
+      (!requireHost || firewallHostReceipt(original.evidence.firewallHost)),
     'firewall-candidate-required-proof-unavailable',
   );
 }

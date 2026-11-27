@@ -113,7 +113,7 @@ test('real CLI verification validates candidate policy without selecting any liv
 });
 
 test('release gate binds the proof to the exact committed source and accepted original run', (t) => {
-  const { requireFirewallCandidate, firewallStage, firewallWebStages } = require(source + 'proof');
+  const { requireFirewallCandidate, firewallStage, firewallHostStage, firewallWebStages } = require(source + 'proof');
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'firewall-proof-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8'}).trim();
@@ -170,11 +170,14 @@ test('release gate binds the proof to the exact committed source and accepted or
   assert.doesNotThrow(()=>check(fixture));
   const current=(proof=choice)=>requireFirewallCandidate(root,sourceIdentity,ci,proof,execute,'2.1.0');
   assert.throws(()=>current(),/required-proof-unavailable/,
-    '2.1.0 requires the completed web-stage group even without a source marker');
+    '2.1.0 requires the completed host and web stages even without fixture markers');
 
   const webMarker=path.join(root,'tests/e2e/firewall-web.js');
-  fs.mkdirSync(path.dirname(webMarker),{recursive:true});fs.writeFileSync(webMarker,'tracked web fixture');
-  git('add',webMarker);git('commit','--quiet','-m','Committed web fixture');
+  const hostMarker=path.join(root,'tests/firewall/systemd-guest.js');
+  for (const stageMarker of [webMarker,hostMarker]) {
+    fs.mkdirSync(path.dirname(stageMarker),{recursive:true});fs.writeFileSync(stageMarker,'tracked fixture');
+  }
+  git('add',webMarker,hostMarker);git('commit','--quiet','-m','Committed host and web fixtures');
   const refresh=()=>{
     sourceIdentity.sourceRevision=git('rev-parse','HEAD');
     ci.sourceRevision=sourceIdentity.sourceRevision;
@@ -182,8 +185,15 @@ test('release gate binds the proof to the exact committed source and accepted or
     Object.assign(choice,sourceIdentity);
   };
   refresh();
-  const stages=Object.values(firewallWebStages).map(name=>({name,status:'passed'}));
-  const complete={...fixture,results:[...fixture.results,...stages]};
+  const stages=[firewallHostStage,...Object.values(firewallWebStages)].map(name=>({name,status:'passed'}));
+  const firewallHost={format:'system-firewall-host-reboot-v1',freshSshGuard:true,nativeUfw:true,nativeFail2Ban:true,
+    successorRuntime:true,rejectedRuntimeRolledBack:true,restarted:true,rebooted:true,originalBanExpiry:true,
+    whitelistPreserved:true,permittedHealth:true};
+  const complete={...fixture,results:[...fixture.results,...stages],evidence:{...fixture.evidence,firewallHost}};
+  save(origin,{...complete,evidence:fixture.evidence});
+  assert.throws(()=>check(),/required-proof-unavailable/,'the native reboot stage requires its verified readback');
+  save(origin,{...complete,evidence:{...complete.evidence,firewallHost:{...firewallHost,rebooted:false}}});
+  assert.throws(()=>current(),/required-proof-unavailable/);
   for(const stage of stages){
     save(origin,{...complete,results:complete.results.filter(row=>row.name!==stage.name)});
     assert.throws(()=>check(),/required-proof-unavailable/);
@@ -206,7 +216,7 @@ test('release gate binds the proof to the exact committed source and accepted or
   assert.doesNotThrow(()=>check());
   assert.doesNotThrow(()=>current());
 
-  git('rm',webMarker);git('commit','--quiet','-m','Remove web fixture');
+  git('rm',webMarker,hostMarker);git('commit','--quiet','-m','Remove host and web fixtures');
   refresh();
   save(origin,fixture);
   assert.doesNotThrow(()=>check());
@@ -254,4 +264,47 @@ test('a previously imported Fail2Ban ticket cannot extend an original kernel exp
   f.jails.set(address,next);
   f.service.refresh();
   assert.deepEqual(f.run('banned').map((ban)=>ban.expiresAt),[next.expiresAt]);
+});
+
+test('candidate host reboot uses its source-bound verifier without native host access', async (t) => {
+  const { runHost } = require('../e2e/firewall-native');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'firewall-candidate-host-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const archive = path.join(directory, 'verifier.tar');
+  fs.writeFileSync(archive, 'fixture image');
+  const id = 'c'.repeat(24), daemon = 'd'.repeat(64), imageId = 'sha256:' + 'e'.repeat(64);
+  const name = 'system-candidate-' + id;
+  const spec = { sourceRevision: 'a'.repeat(40), sourceTree: 'b'.repeat(40),
+    ciIdentity: { projectId: 5, pipelineId: 6, candidateJobId: 7 }, daemonImage: 'fixture-daemon',
+    firewallVerifier: { id: imageId, archive } };
+  const labels = { 'org.system-bootstrapper.source-revision': spec.sourceRevision,
+    'org.system-bootstrapper.source-tree': spec.sourceTree, 'org.system-bootstrapper.test-kind': 'platform',
+    'org.system-bootstrapper.test-project': '5', 'org.system-bootstrapper.test-job': '7' };
+  const proof = { format: 'system-firewall-host-reboot-v1', freshSshGuard: true, nativeUfw: true,
+    nativeFail2Ban: true, successorRuntime: true, rejectedRuntimeRolledBack: true, restarted: true,
+    rebooted: true, originalBanExpiry: true, whitelistPreserved: true, permittedHealth: true };
+  const calls=[];
+  const candidate = { id, name, daemon, spec, resources: [{kind:'container',name,id:daemon},{kind:'volume',name,id:name}],
+    async call(args) {
+      assert.deepEqual(args, ['container','inspect',daemon]);
+      return JSON.stringify([{ Id: daemon, Name: '/' + name, State: { Running: true },
+        HostConfig: { Privileged: true, PortBindings: {} }, Mounts: [{Type:'volume',Name:name,Destination:'/var/lib/docker'}],
+        Config: { Image: spec.daemonImage, Cmd: ['--host=unix:///var/run/docker.sock'],
+          Labels: { 'com.system-bootstrapper.test-run': id } } }]);
+    },
+    async inner(args, options) {
+      calls.push(args);
+      assert(options.boundedTransport);
+      return JSON.stringify(args[0]==='image'?[{ Id:imageId, Config:{Labels:labels} }]:proof);
+    },
+  };
+  await runHost(candidate);
+  assert.deepEqual(candidate.evidence.firewallHost, proof);
+  assert.deepEqual(calls[1], ['run','--rm','--pull','never','--network','none','--read-only',
+    '--memory','4g','--cpus','2','--pids-limit','256','--cap-drop','ALL',
+    '--security-opt','no-new-privileges','--tmpfs','/tmp:rw,size=3g,mode=1777',
+    '--entrypoint','node',imageId,'/system/tests/firewall/systemd-guest.js']);
+  labels['org.system-bootstrapper.test-job'] = '42';
+  await assert.rejects(runHost(candidate),/firewall-native-verification-image-mismatch/);
+  assert.equal(calls.filter(args=>args[0]==='run').length,1);
 });

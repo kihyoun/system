@@ -182,6 +182,14 @@ network and mount namespaces. It uses only its private links and addresses.
 
 ### Reboot and successor verification
 
+Candidate CI runs this host lifecycle check after the private nftables check
+and before platform services start. It verifies the test image's source and job
+identity. Both runtime locations in the guest come from the candidate's compiled
+source. The release checks require that original candidate's passing stage and
+versioned reboot receipt. The verifier image prepares the signed Ubuntu input
+and exact matching kernel packages at build time. It boots with TCG in a
+networkless container using its private test disk.
+
 `tests/firewall/systemd-guest.js` runs a separate host lifecycle check in an
 offline x86-64 QEMU guest. Use a Linux verifier with QEMU and its BIOS,
 `e2fsprogs` with libarchive support, GNU tar with XZ support, Node and two CPU slots. The check starts

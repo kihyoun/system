@@ -289,8 +289,11 @@ class Candidate {
     });
     if(cleanupProof)await this.stage('cleanup-native-controlled-growth',()=>cleanupProof.run(this));
     if(this.cleanupOnly)return;
-    if(this.spec.firewallVerifier&&!this.spec.restore)await this.stage('firewall-native-private-ingress',
-      ()=>require('../e2e/firewall-native').run(this));
+    if(this.spec.firewallVerifier&&!this.spec.restore){
+      const firewall=require('../e2e/firewall-native');
+      await this.stage('firewall-native-private-ingress',()=>firewall.run(this));
+      await this.stage('firewall-native-host-reboot',()=>firewall.runHost(this));
+    }
     await this.stage('bootstrap',async()=>{
       if(this.spec.restore)return require('../e2e/recovery').bootstrapRestore(this);
       let config=configuration(this.spec.example,this.secrets);
@@ -636,6 +639,10 @@ function recover(report,exec=docker) {
   if(report.evidence?.firewallNative){
     const proof=require('../e2e/firewall-native').sanitize(report.evidence.firewallNative);
     if(proof)evidence.firewallNative=proof;
+  }
+  if(report.evidence?.firewallHost){
+    const proof=require('../e2e/firewall-native').sanitizeHost(report.evidence.firewallHost);
+    if(proof)evidence.firewallHost=proof;
   }
   if(report.evidence?.cleanupNative){const clean=require('../e2e/cleanup-native').sanitize(report.evidence.cleanupNative);if(clean)evidence.cleanupNative=clean;}
   if(report.evidence?.backupObserverDisconnectVerified===true)evidence.backupObserverDisconnectVerified=true;
