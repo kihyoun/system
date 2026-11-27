@@ -2,8 +2,8 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),path=require('node:path');
 const {spawnSync}=require('node:child_process');
 const fs=require('node:fs'),os=require('node:os');
-require('../../node_modules/reflect-metadata');
-const {NestFactory}=require('../../node_modules/@nestjs/core');
+require('../../apps/bootstrapper/node_modules/reflect-metadata');
+const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core');
 const {GitLabUpgradeModule}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/gitlabUpgrade.module');
 const {GitLabUpgradeService}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/gitlabUpgrade.service');
 const {UpgradeGuardianService}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/guardian.service');
@@ -29,7 +29,7 @@ test('Nest creates independent upgrade sessions and validates options before exe
   fs.writeFileSync(main,'export SYNC_IP="configured-host"\n');
   session.syncIdle();
   assert.equal(captured[0].binary,process.execPath);
-  assert.deepEqual(captured[0].args,[path.resolve(__dirname,'../../dist/cli/main.js'),'gitlab-maintenance','sync-status']);
+  assert.deepEqual(captured[0].args,[path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js'),'gitlab-maintenance','sync-status']);
   assert.equal(captured[0].options.env.SYNC_AUTH_TOKEN,'private-token');
   assert.equal(captured[0].options.env.SYNC_IP,'configured-host');
   assert.equal(captured[0].options.timeout,15000);
@@ -77,7 +77,7 @@ test('persisted/transport shape failures stop before domain use',()=>{
  assert.throws(()=>parseChild({format:'system-gitlab-upgrade-child-v1',operation:'a'.repeat(32),group:'1'}));
 });
 test('legacy executable validates CLI usage through the typed entry without opening maintenance',()=>{
- const result=spawnSync(process.execPath,[path.resolve(__dirname,'../../dist/cli/main.js'),'gitlab-maintenance','promote'],{encoding:'utf8',timeout:10000});
+ const result=spawnSync(process.execPath,[path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js'),'gitlab-maintenance','promote'],{encoding:'utf8',timeout:10000});
  assert.equal(result.status,1);assert.equal(result.stdout,'');assert.match(result.stderr,/upgrade-usage-invalid|GitLab upgrade stopped/);assert(!result.stderr.includes('at '));
 });
 test('public prerequisite runs the accepted helper while preserving the previous controller identity',async t=>{
@@ -283,7 +283,7 @@ test('host prerequisite prepares public recovery payloads and launches only the 
    HostConfig:{RestartPolicy:{Name:'always'}}},
   metadata={version:'2.0.0',images:{controller:{reference:'example/system@'+candidate,imageId:candidate}}},
   previous={version:'1.2.0',images:{controller:{imageId:controller.Image}}},
-  graph=require('../../config/releases/upgrade-paths.json'),
+  graph=require('../../infrastructure/releases/upgrade-paths.json'),
   accepted={metadata,security:release,release:{sourceRevision:base.sourceRevision},graph,
    proofBytes:Buffer.from('public proof'),raw:Buffer.from('public metadata'),evidence:{}},
   calls=[],helper='d'.repeat(64),
@@ -387,8 +387,8 @@ test('future public fixture proves prerequisite authority without exporting unob
  const {PublicUpgradePublicationService}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradePublication.service');
  const {HostReleaseAuthorityService}=require('../../apps/bootstrapper/dist/modules/host/releaseAuthority.service');
  const input=require('../shared/public-upgrade-fixture').publicationFixture(),
-  edge=require('../../config/releases/upgrade-paths.json').transitions.find(row=>row.databaseMigration),
-  security=require('../../config/gitlab/security-release.json');
+  edge=require('../../infrastructure/releases/upgrade-paths.json').transitions.find(row=>row.databaseMigration),
+  security=require('../../infrastructure/gitlab/security-release.json');
  input.previous.version=edge.from;input.previous.tag='v'+edge.from;input.edge=edge;
  input.publicationMode='future-release-before-prerequisite-v1';
  for(const key of ['checkpointVerified','migrationVerified','registryVerified','securityTrustVerified','runnerUpgradeVerified'])delete input.gitlabUpgrade[key];

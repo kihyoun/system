@@ -9,7 +9,7 @@ if (process.env.SYSTEM_TEST_ISOLATED !== '1' || fs.existsSync('/var/run/docker.s
   throw new Error('Run only in a disposable isolated test container without a Docker socket.');
 }
 const root = path.resolve(__dirname, '../..');
-const example = fs.readFileSync(path.join(root, 'config/system/.docker.env.example'), 'utf8');
+const example = fs.readFileSync(path.join(root, 'infrastructure/system/.docker.env.example'), 'utf8');
 const cube = example.slice(0, 1184);
 fs.mkdirSync('/synctemplates', {recursive: true});
 
@@ -20,7 +20,7 @@ function fixture(t, configured = false, reset = false) {
     fs.mkdirSync(path.join(dir, relative), {recursive: true});
   }
   for (const relative of ['config/system/.docker.env.example', 'config/system/.seed.env']) {
-    fs.copyFileSync(path.join(root, relative), path.join(dir, relative));
+    fs.copyFileSync(path.join(root, relative.replace(/^config\//,'infrastructure/')), path.join(dir, relative));
   }
   fs.writeFileSync(path.join(dir,'VERSION'),'2.0.0\n');
   const mount = path.join(dir, 'mounted'), persistent = path.join(mount, 'platform');
@@ -45,7 +45,7 @@ function fixture(t, configured = false, reset = false) {
     START_IMAGE_CAPTURE: path.join(dir, 'image-capture'), START_RELEASE_CAPTURE: path.join(dir, 'release-capture')};
   fs.writeFileSync(path.join(dir,'dist/cli/main.js'), 'require("node:fs").appendFileSync(process.env.START_CAPTURE,"node:"+process.env.SEED_DIR+"\\n");');
   env.SYSTEM_CONFIG_DIR=path.join(dir,'config/system');
-  const run = sync => spawnSync(process.execPath, sync?[path.join(root,'dist/modules/lifecycle/entry.js'),'sync-start',dir]:[path.join(root,'dist/cli/main.js'),'start','--checkout',dir], {
+  const run = sync => spawnSync(process.execPath, sync?[path.join(root,'apps/bootstrapper/dist/modules/lifecycle/entry.js'),'sync-start',dir]:[path.join(root,'apps/bootstrapper/dist/cli/main.js'),'start','--checkout',dir], {
     cwd: dir, env, encoding: 'utf8'
   });
   return {run, hostSeed, savedSeed, capture, canonical, dir, env, imageCapture: env.START_IMAGE_CAPTURE,

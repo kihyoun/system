@@ -13,7 +13,7 @@ const { PublicUpgradeService } = require('../../apps/bootstrapper/dist/modules/h
 function publicFixture(t) {
   t.mock.method(fs, 'statfsSync', () => ({ bavail: 20 * 1024 ** 3, bsize: 1 }));
   const f = fixture(t, { selected: true }),
-    graph = require('../../config/releases/upgrade-paths.json'),
+    graph = require('../../infrastructure/releases/upgrade-paths.json'),
     previous = {
       version: '1.2.0',
       source: { revision: 'd'.repeat(40), tree: 'e'.repeat(40), wizardRevision: 'f'.repeat(40) },
@@ -250,7 +250,7 @@ test('public authority freezes publisher identity without contacting installatio
     } = require('../../apps/bootstrapper/dist/modules/host/releaseAuthority.service'),
     { PairedControllerService } = require('../../apps/bootstrapper/dist/modules/host/pairedController.service');
   const input = require('../shared/public-upgrade-fixture').publicationFixture(),
-    security = require('../../config/gitlab/security-release.json'),
+    security = require('../../infrastructure/gitlab/security-release.json'),
     root = path.resolve(__dirname, '../..'),
     produced = new PublicUpgradePublicationService({
       verify() {

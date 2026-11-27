@@ -18,7 +18,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {NpmPublicationService,ReleaseModule}=require('../../apps/bootstrapper/dist/modules/release');
-const {NestFactory}=require('../../node_modules/@nestjs/core');
+const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core');
 const {publicPackagePayload}=require('../../apps/bootstrapper/dist/common/publicPayload');
 for(const value of [null,[],{...receipt,pipelineId:NaN},{...receipt,pipelineId:9007199254740992},{...receipt,version:'02.0.0'},{...receipt,sourceRevision:'invalid'}])assert.throws(()=>validate(value,metadata,env,bytes));
 assert.throws(()=>validate(receipt,metadata,{...env,CI_DEFAULT_BRANCH:undefined,CI_COMMIT_BRANCH:undefined},bytes));
@@ -79,7 +79,7 @@ for(const failure of [undefined,'dirty','filename','source','pipeline','version'
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'npm-prepare-test-'));
  try{
   fs.mkdirSync(path.join(root,'assets'),{recursive:true});
-  for(const file of [...publicPackagePayload,'assets/public-runtime.json']){fs.mkdirSync(path.dirname(path.join(root,file)),{recursive:true});fs.copyFileSync(path.join(__dirname,'../..',file),path.join(root,file));}
+  for(const file of [...publicPackagePayload,'assets/public-runtime.json']){fs.mkdirSync(path.dirname(path.join(root,file)),{recursive:true});fs.copyFileSync(path.join(__dirname,'../../apps/bootstrapper',file),path.join(root,file));}
   fs.writeFileSync(path.join(root,'VERSION'),'2.0.0\n');
   fs.writeFileSync(path.join(root,'package.json'),JSON.stringify({name:receipt.name,version:failure==='version'?'1.0.0':'2.0.0'}));
   const calls=[];

@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {Upgrade,release,hash,atomic,run,json,INPUT_JSON_MAX_BYTES:inputJsonMaxBytes,CHECKPOINT_JSON_MAX_BYTES:checkpointJsonMaxBytes}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/compatibility');
-const example=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),'utf8');
+const example=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8');
 const old='sha256:'+'b'.repeat(64),next='sha256:'+'c'.repeat(64);
 function fixture(t){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'upgrade-recovery-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -16,7 +16,7 @@ function fixture(t){
       if(args[0]==='stop'){if(!refuseStop)current.State.Running=false;return '';}
       throw Error('unexpected Docker fixture operation');
     }
-    if(binary===process.execPath&&args[0]===path.resolve(__dirname,'../../dist/cli/main.js')&&args[1]==='projects-routing')return '';
+    if(binary===process.execPath&&args[0]===path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js')&&args[1]==='projects-routing')return '';
     if(binary==='rsync'&&failRestore&&args.includes('--delete'))throw Error('injected-restore-copy-failure');
     return run(binary,args,options);
   }});
@@ -197,7 +197,7 @@ test('concurrent recovery contenders cannot both adopt the same stale GitLab own
     input.once('close',()=>{if(engine.held.length)engine.unlock();});
   };
   const contenders=[0,1].map(()=>{
-    const proc=spawn(process.execPath,['-e','('+program.toString()+')(...process.argv.slice(1))',require.resolve('../../dist/modules/gitlab-upgrade/compatibility'),f.state,f.engine.certbot,digest],{stdio:['pipe','pipe','inherit']});
+    const proc=spawn(process.execPath,['-e','('+program.toString()+')(...process.argv.slice(1))',require.resolve('../../apps/bootstrapper/dist/modules/gitlab-upgrade/compatibility'),f.state,f.engine.certbot,digest],{stdio:['pipe','pipe','inherit']});
     const lines=createInterface({input:proc.stdout});
     return {proc,lines,exit:once(proc,'exit')};
   });

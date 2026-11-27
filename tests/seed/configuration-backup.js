@@ -6,7 +6,7 @@ const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 const {validateBackup} = require('../../apps/bootstrapper/dist/modules/storage/configuration');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'configuration-zip-contract-'));
-const cube = fs.readFileSync(path.join(__dirname, '../../config/system/.docker.env.example')).subarray(0, 1184);
+const cube = fs.readFileSync(path.join(__dirname, '../../infrastructure/system/.docker.env.example')).subarray(0, 1184);
 // Python emits actual old/new ZIPs, not a mocked unzip listing.
 function archive(name, entries, link = false) {
   const file = path.join(root, name + '.zip');
@@ -28,7 +28,7 @@ try {
   const malicious = {...old, 'recovery.json': JSON.stringify({savedImages: {controller: {reference: 'attacker/latest'}}, seed: {verified: true}}),
     'RECOVERY.md': 'descriptive only'};
   const input = archive('push', malicious);
-  const pushed = spawnSync(process.execPath, [path.resolve(__dirname,'../../dist/modules/configuration/entry.js'),'push',project,state,input], {cwd: system, env: {...process.env, SYSTEM_CONFIG_DIR: state}, encoding: 'utf8'});
+  const pushed = spawnSync(process.execPath, [path.resolve(__dirname,'../../apps/bootstrapper/dist/modules/configuration/entry.js'),'push',project,state,input], {cwd: system, env: {...process.env, SYSTEM_CONFIG_DIR: state}, encoding: 'utf8'});
   assert.equal(pushed.status, 0, pushed.stderr);
   assert.equal(fs.readFileSync(path.join(state, '.docker.env'), 'utf8'), old['.docker.env']);
   assert.equal(fs.existsSync(path.join(state, 'recovery.json')), false);

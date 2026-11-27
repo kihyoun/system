@@ -3,7 +3,7 @@ const fs = require('node:fs'),
   path = require('node:path'),
   assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '../..'),
-  dist = path.join(root, 'dist');
+  dist = path.join(root, 'apps/bootstrapper/dist');
 const { PairedUpdateService } = require(dist + '/modules/host/pairedUpdate.service'),
   { PairedRuntimeService } = require(dist + '/modules/host/pairedRuntime.service'),
   { ReleaseSelectionService, bytesSha } = require(dist + '/modules/host/releaseSelection.service'),
@@ -34,7 +34,7 @@ function fixture(t, { paired = false, selected = false, stopped = false } = {}) 
     commands = [],
     events = [];
   const raw = Buffer.concat([
-    fs.readFileSync(path.join(root, 'config/system/.docker.env.example')).subarray(0, 1184),
+    fs.readFileSync(path.join(root, 'infrastructure/system/.docker.env.example')).subarray(0, 1184),
     Buffer.from(
       '\n' +
         Object.entries(config)

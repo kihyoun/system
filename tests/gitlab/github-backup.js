@@ -5,7 +5,7 @@ const path = require('path');
 const { spawnSync, execFile } = require('child_process');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'system-github-backup-'));
-const helper = path.resolve(__dirname, '../../dist/modules/mirror/entry.js');
+const helper = path.resolve(__dirname, '../../apps/bootstrapper/dist/modules/mirror/entry.js');
 const ciHelper = helper;
 const shell = process.env.GITHUB_BACKUP_TEST_SHELL || 'sh';
 const posix = value => value.replace(/\\/g, '/');
@@ -125,7 +125,7 @@ async function main() {
   fs.mkdirSync(privateTemp);
   fs.writeFileSync(knownHosts, 'github.com ' + publicKey + '\n');
   const ciEnvironment = {GITHUB_SSH_PRIVATE_KEY: credential, GITHUB_SSH_KNOWN_HOSTS: knownHosts, TMPDIR: privateTemp};
-  fail(f.ci({...ciEnvironment, WIZARD_GITHUB_SOURCE_PUBLISH_ENABLED: 'true'}), /exact Wizard source tree or historical gitlink is required/);
+  fail(f.ci({...ciEnvironment, WIZARD_GITHUB_SOURCE_PUBLISH_ENABLED: 'true'}), /single tracked Wizard source tree or historical gitlink is required/);
   assert.deepEqual(fs.readdirSync(privateTemp), [], 'missing source layout also cleans the owned credential');
   let result = f.ci(ciEnvironment);
   pass(result); assert.equal(f.tip(), f.sha);

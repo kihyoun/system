@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-require('../../node_modules/reflect-metadata');
+require('../../apps/bootstrapper/node_modules/reflect-metadata');
 const assert = require('node:assert/strict');
 const {createHash} = require('node:crypto');
 const {PreviewSetupService} = require('../../apps/bootstrapper/dist/modules/gitlab-provision/previewSetup.service');
@@ -65,7 +65,7 @@ async function main() {
   assert.equal((await large.execute('/checkout',{...batch,routes:['projects/7','projects/7']})).state,'failed');
   await evidenceContracts();
   await sharedContracts(credentials);
-  const {NestFactory} = require('../../node_modules/@nestjs/core');
+  const {NestFactory} = require('../../apps/bootstrapper/node_modules/@nestjs/core');
   const {GitlabProvisionModule} = require('../../apps/bootstrapper/dist/modules/gitlab-provision/gitlabProvision.module');
   const app = await NestFactory.createApplicationContext(GitlabProvisionModule,{logger:false});
   try {assert(app.get(PreviewSetupService) instanceof PreviewSetupService);} finally {await app.close();}

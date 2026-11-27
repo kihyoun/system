@@ -17,7 +17,7 @@ function fixture(t){
  fs.writeFileSync(path.join(root,'config/gitlab/security-release.json'),JSON.stringify({runner:{helperImage:'helper@sha256:'+'a'.repeat(64)}}));
  const read = fs.readFileSync;
  t.mock.method(fs,'readFileSync',(file,...args)=>file==='/proc/self/mountinfo' ? '1 0 0:1 / '+path.join(root,'state')+' rw - tmpfs tmpfs rw\n' : read(file,...args));
- fs.copyFileSync(path.resolve(__dirname,'../../config/gitlab-runner/docker-compose.yml'),path.join(root,'config/gitlab-runner/docker-compose.yml'));
+ fs.copyFileSync(path.resolve(__dirname,'../../infrastructure/gitlab-runner/docker-compose.yml'),path.join(root,'config/gitlab-runner/docker-compose.yml'));
  const calls=[],children={async run(binary,args,options){calls.push({binary,args,options});return args[0]==='inspect'?'127.0.0.2\n':'';}};
  const configuration=new LiteralConfiguration(),routing={run(value){calls.push({route:value.action});}},runners={async runPools(context,action){calls.push({runner:action});}};
  const context={root,state:path.join(root,'state'),environment:{...process.env,SYSTEM_CONFIG_DIR:path.join(root,'state')}};
@@ -118,10 +118,10 @@ test('verified upgrade children stay in the supervisor process group',async()=>{
 test('native runner entry reuses only the verified parent upgrade lease and leaves every barrier intact',t=>{
  const f=fixture(t),operation='d'.repeat(32),owner={format:'system-gitlab-upgrade-lock-v1',operation,pid:process.pid,start:fs.readFileSync('/proc/self/stat','utf8').split(' ').at(21)};
  const files=['.gitlab-upgrade-lock','.storage-operation-lock','.projects.env/.wizard.env.environments.lock'].map(name=>{const directory=path.join(f.context.state,name);fs.mkdirSync(directory,{recursive:true});const file=path.join(directory,'upgrade-owner.json');fs.writeFileSync(file,JSON.stringify(owner));return file;});
- for(const file of ['docker-compose.yml'])fs.copyFileSync(path.resolve(__dirname,'../../config/gitlab-runner',file),path.join(f.root,'config/gitlab-runner',file));
+ for(const file of ['docker-compose.yml'])fs.copyFileSync(path.resolve(__dirname,'../../infrastructure/gitlab-runner',file),path.join(f.root,'config/gitlab-runner',file));
  fs.mkdirSync(path.join(f.root,'bin'));const marker=path.join(f.root,'called');fs.writeFileSync(path.join(f.root,'bin/docker'),'#!/bin/sh\nprintf called > "$MARKER"\n',{mode:0o755});
  const env={...f.context.environment,PATH:path.join(f.root,'bin')+':'+process.env.PATH,MARKER:marker,SYSTEM_GITLAB_UPGRADE_OPERATION:operation,GITLAB_RUNNER_SCALE:'0',PERSISTENT_DIR:path.join(f.root,'data')};
- const invoke=(extra,action='runner-pool')=>require('node:child_process').spawnSync(process.execPath,[path.resolve(__dirname,'../../dist/cli/main.js'),'lifecycle',action,f.root,'down','runner'],{env:{...env,...extra},encoding:'utf8',timeout:5000});
+ const invoke=(extra,action='runner-pool')=>require('node:child_process').spawnSync(process.execPath,[path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js'),'lifecycle',action,f.root,'down','runner'],{env:{...env,...extra},encoding:'utf8',timeout:5000});
  const good=invoke({});assert.equal(good.status,0,good.stderr);assert(fs.existsSync(marker));for(const file of files)assert.deepEqual(JSON.parse(fs.readFileSync(file)),owner);
  const main=path.join(f.root,'config/system/.docker.env');if(fs.existsSync(main))fs.unlinkSync(main);
  const gitlab=invoke({},'gitlab-start');assert.equal(gitlab.status,0,gitlab.stderr);

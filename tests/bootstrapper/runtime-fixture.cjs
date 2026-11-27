@@ -1,5 +1,5 @@
 // Native runtime policy with the existing paired fixture's external I/O ports.
-require('../../node_modules/reflect-metadata');
+require('../../apps/bootstrapper/node_modules/reflect-metadata');
 const { NativeEntryRuntime } = require('../../apps/bootstrapper/dist/modules/host/nativeEntryRuntime');
 const { HostModule } = require('../../apps/bootstrapper/dist/modules/host/host.module');
 const {

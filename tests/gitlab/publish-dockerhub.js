@@ -6,7 +6,7 @@ const os = require('os');
 const crypto = require('crypto');
 const {createPublicationRuntime,readPublicationProfile}=require('../../apps/bootstrapper/dist/modules/release');
 const {context,readEvidence,manifest,publish}=createPublicationRuntime(readPublicationProfile(path.resolve(__dirname,'../..'))).images;
-const security = require('../../config/gitlab/security-release.json');
+const security = require('../../infrastructure/gitlab/security-release.json');
 const guided = require('../shared/guided-preview-fixture');
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const sha = 'a'.repeat(40), tree = 'b'.repeat(40), wizard = 'c'.repeat(40);

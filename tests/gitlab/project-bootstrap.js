@@ -8,19 +8,22 @@ const http = require('http');
 const vm = require('vm');
 const {spawn} = require('child_process');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'project-bootstrap-'));
-const builtRuntime = path.resolve(__dirname, '../../dist');
+const builtRuntime = path.resolve(__dirname, '../../apps/bootstrapper/dist');
 const api = path.join(root, 'dist/api');
 fs.cpSync(builtRuntime,path.join(root,'dist'),{recursive:true});
 fs.mkdirSync(path.join(root,'bin'));
 fs.mkdirSync(path.join(root,'state'));
-fs.symlinkSync(path.resolve(__dirname,'../../node_modules'),path.join(root,'node_modules'),'dir');
+fs.symlinkSync(path.resolve(__dirname,'../../apps/bootstrapper/node_modules'),path.join(root,'node_modules'),'dir');
 const sourceRoot=path.resolve(__dirname,'../..');
 const {publicPackagePayload,verifyPublicPayload}=require('../../apps/bootstrapper/dist/common/publicPayload');
-for(const name of [...publicPackagePayload,'assets/public-runtime.json','assets/wizard-source/snapshot.json']){
- const target=path.join(root,name);fs.mkdirSync(path.dirname(target),{recursive:true});fs.copyFileSync(path.join(sourceRoot,name),target);
+for(const [directory,names] of [[path.dirname(builtRuntime),[...publicPackagePayload,'assets/public-runtime.json']],
+  [sourceRoot,['assets/wizard-source/snapshot.json']]]){
+ for(const name of names){
+  const target=path.join(root,name);fs.mkdirSync(path.dirname(target),{recursive:true});fs.copyFileSync(path.join(directory,name),target);
+ }
 }
 assert.equal(verifyPublicPayload(root).length,publicPackagePayload.length,'Relocated application runs with the complete regular-file public payload.');
-fs.symlinkSync(path.join(sourceRoot,'tools'),path.join(root,'tools'),'dir');
+fs.symlinkSync(path.join(sourceRoot,'infrastructure'),path.join(root,'tools'),'dir');
 fs.renameSync(path.join(root,'dist/cli/main.js'),path.join(root,'dist/cli/native-main.js'));
 const routingStatus=path.join(root,'routing-status');fs.writeFileSync(routingStatus,'0');
 process.env.SYSTEM_CONFIG_DIR=path.join(root,'state');
@@ -53,11 +56,11 @@ const logo = require(path.join(root,'dist/common/configurationSignature')).defau
 // browser/storage dependencies and MobX observation are inert in this fixture.
 const snapshot = require('../../apps/bootstrapper/dist/modules/source-preparation/wizardSource.service').validate(JSON.parse(fs.readFileSync(
   path.resolve(__dirname, '../../assets/wizard-source/snapshot.json'), 'utf8')));
-const ts = require('../../node_modules/typescript');
+const ts = require('../../apps/bootstrapper/node_modules/typescript');
 const wizardModules = new Map();
 const wizardStubs = {
   'file-saver': {}, jszip: {}, mobx: {makeAutoObservable: () => {}, observable: value => value, runInAction: operation => operation()},
-  uuid: {v4: () => 'fixture-wizard'}, md5: {__esModule: true, default: require('../../node_modules/md5')},
+  uuid: {v4: () => 'fixture-wizard'}, md5: {__esModule: true, default: require('../../apps/bootstrapper/node_modules/md5')},
   './MainConfig': {__esModule: true, default: class {}}, './SyncServer': {__esModule: true, default: class {}}, './Recovery': {}, './PreviewSetupIntent': {}
 };
 function wizardModule(name) {
@@ -298,7 +301,7 @@ async function nativeProvisionContracts() {
   for(const exists of [false,true]){f=fixture();f.state.exists=exists;assert.equal((await f.invoke({...payload,action:'availability'})).availability,exists?'occupied':'available');assert(f.state.requests.every(row=>row.method==='GET'));}
   for(const status of [400,409,403]){f=fixture();f.state.exists=false;f.state.createStatus=status;const result=await f.invoke();assert.equal(result.state,'failed');assert.equal(result.conflict,status!==403);assert.equal(f.state.requests.filter(row=>row.method!=='GET').length,1);}
   f=fixture();assert.equal((await f.invoke({...payload,projectKey:'application\n'})).state,'failed');assert.equal(f.state.requests.length,0);
-  const {NestFactory}=require('../../node_modules/@nestjs/core');
+  const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core');
   const {GitlabProvisionModule}=require('../../apps/bootstrapper/dist/modules/gitlab-provision/gitlabProvision.module');
   const app=await NestFactory.createApplicationContext(GitlabProvisionModule,{logger:false,abortOnError:false});
   try{assert(app.get(ProjectProvisionService) instanceof ProjectProvisionService);}finally{await app.close();}

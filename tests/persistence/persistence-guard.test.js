@@ -4,7 +4,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const {spawnSync}=require('node:child_process');
 const {HostPersistenceService}=require('../../apps/bootstrapper/dist/modules/host-lifecycle/persistence.service');
 const {ManagedChildProcess}=require('../../apps/bootstrapper/dist/common/runtime/managedChild');
-const script=path.resolve(__dirname,'../../dist/cli/main.js');
+const script=path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js');
 function fixture(t){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'system-storage-guard-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const mount=path.join(root,'mounted'),data=path.join(mount,'platform'),bin=path.join(root,'bin');fs.mkdirSync(mount);fs.mkdirSync(bin);

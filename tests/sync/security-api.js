@@ -20,7 +20,7 @@ function request(route,body,extra={},method=body===undefined?'GET':'POST') {retu
  assert(origin('https://wizard.example.test'));assert(origin('http://127.0.0.1:5173'));
  for(const bad of ['null','https://wizard.example.test.attacker.test','https://wizard.example.test@attacker.test','https://attacker.test/#https://wizard.example.test'])assert(!origin(bad));
  assert.throws(()=>projectConfigPath('../outside'));assert.throws(()=>projectConfigPath(['foo']));
- const child=spawn(process.execPath,['-e', 'require(process.argv[1]).bootstrap().catch(() => { process.exitCode = 1; });', path.resolve(__dirname,'../../dist/api/index.js')],{cwd:path.resolve(__dirname,'../..'),stdio:'ignore',env:{...process.env,SYNC_USER:'fixture',SYNC_PASS:'fixture-secret'}});
+ const child=spawn(process.execPath,['-e', 'require(process.argv[1]).bootstrap().catch(() => { process.exitCode = 1; });', path.resolve(__dirname,'../../apps/bootstrapper/dist/api/index.js')],{cwd:path.resolve(__dirname,'../..'),stdio:'ignore',env:{...process.env,SYNC_USER:'fixture',SYNC_PASS:'fixture-secret'}});
  const closed=new Promise(resolve=>child.once('exit',resolve));
  try {
   let ready=false;for(let i=0;i<100;i++){try{await request('/status');ready=true;break;}catch{await new Promise(r=>setTimeout(r,50));}}

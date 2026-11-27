@@ -19,7 +19,7 @@ class FixtureCollector extends ResourceCollectorService{
  }
 }
 test('passive metrics retain sanitized schema, inventory bounds, literal units and incomplete coverage',async()=>{
- const {NestFactory}=require('../../../node_modules/@nestjs/core'),{ResourcesModule}=require('../../../apps/bootstrapper/dist/modules/resources/resources.module');
+ const {NestFactory}=require('../../../apps/bootstrapper/node_modules/@nestjs/core'),{ResourcesModule}=require('../../../apps/bootstrapper/dist/modules/resources/resources.module');
  const app=await NestFactory.createApplicationContext(ResourcesModule,{logger:false});assert(app.get(ResourceCollectorService));await app.close();
  assert.equal(quantity('1.5GiB'),1610612736);assert.deepEqual(pair('1kB / 2KiB'),[1000,2048]);
  for(const value of ['NaN','Infinity','-1','SECRET','0x10',null,{},'']){assert.equal(number(value),null);assert.equal(quantity(value),null);}

@@ -9,7 +9,7 @@ const {test} = require('node:test');
 test('targeted proxy setup prepares only the selected application without recreating images or removing siblings', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'project-proxy-scope-'));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-  fs.symlinkSync(path.resolve(__dirname,'../../dist'),path.join(root,'dist'),'dir');
+  fs.symlinkSync(path.resolve(__dirname,'../../apps/bootstrapper/dist'),path.join(root,'dist'),'dir');
   for (const directory of ['config/nginx-proxy/.projects', 'config/system/.projects.env', 'bin']) fs.mkdirSync(path.join(root, directory), {recursive: true});
   fs.writeFileSync(path.join(root, 'config/system/.docker.env'), 'NGINX_PROXY_IMAGE="operator-proxy@sha256:' + 'a'.repeat(64) + '"\n');
   for (const key of ['selected', 'unrelated']) fs.writeFileSync(path.join(root, 'config/system/.projects.env/.' + key + '.env'),

@@ -1,5 +1,5 @@
 'use strict';
-require('../../node_modules/reflect-metadata');
+require('../../apps/bootstrapper/node_modules/reflect-metadata');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { WizardSourceImportService, WizardSourcePrimaryStatusService, WizardSourceOperationService } = require('../../apps/bootstrapper/dist/modules/gitlab-provision/wizardSource.service');

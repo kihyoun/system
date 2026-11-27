@@ -14,10 +14,11 @@ const recoverImage=(settings,f)=>new WizardRecoveryService({run:async(command,ar
 const logo=require('../../apps/bootstrapper/dist/common/configurationSignature').default.textLogo;
 const token='synthetic-registry-secret';
 test('the isolated component context and native module contain the exact shared recovery implementation',async()=>{
-  const {includedTest:included}=require('../../apps/bootstrapper/dist/modules/ci/contextSelection');
-  for(const name of ['src/cli/applicationCommands.ts','src/modules/wizard-recovery/wizardRecovery.service.ts','src/modules/wizard-recovery/registry.service.ts'])assert(included(name),name);
-  assert(!included('config/system/.docker.env'));assert(!included('config/system/credentials.json'));
-  const {NestFactory}=require('../../node_modules/@nestjs/core'),{LifecycleModule}=require('../../apps/bootstrapper/dist/modules/lifecycle/lifecycle.module');
+  const {contextSelection}=require('../../apps/bootstrapper/dist/modules/ci/contextSelection');
+  const {includedTest:included}=contextSelection('system-monorepo-v2');
+  for(const name of ['apps/bootstrapper/src/cli/applicationCommands.ts','apps/bootstrapper/src/modules/wizard-recovery/wizardRecovery.service.ts','apps/bootstrapper/src/modules/wizard-recovery/registry.service.ts'])assert(included(name),name);
+  assert(!included('infrastructure/system/.docker.env'));assert(!included('infrastructure/system/credentials.json'));
+  const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core'),{LifecycleModule}=require('../../apps/bootstrapper/dist/modules/lifecycle/lifecycle.module');
   const app=await NestFactory.createApplicationContext(LifecycleModule,{logger:false,abortOnError:false});assert(app.get(WizardRecoveryService));await app.close();
 });
 function fixture(t,options={}){

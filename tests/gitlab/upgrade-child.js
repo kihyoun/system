@@ -108,7 +108,7 @@ test('a native watchdog never reports success after cancellation or input transp
         const wait=setInterval(()=>{if(fs.existsSync(release)){clearInterval(wait);console.log('raced command output');}},10);
       }
     };
-    const watcher=spawn(process.execPath,['-e','('+watch.toString()+')(...process.argv.slice(1))',require.resolve('../../dist/modules/gitlab-upgrade/childProcess'),f.lease,mode,stopping],{stdio:['pipe','pipe','pipe']});
+    const watcher=spawn(process.execPath,['-e','('+watch.toString()+')(...process.argv.slice(1))',require.resolve('../../apps/bootstrapper/dist/modules/gitlab-upgrade/childProcess'),f.lease,mode,stopping],{stdio:['pipe','pipe','pipe']});
     const exit=once(watcher,'close'),file=path.join(f.lease,'child.json');
     let stdout='',stderr='';
     watcher.stdout.on('data',bytes=>{stdout+=bytes;});watcher.stderr.on('data',bytes=>{stderr+=bytes;});
@@ -169,7 +169,7 @@ test('registration faults close and reap the native worker before delivering a j
       }
       require(modulePath).watchdog(lease).catch(error=>{console.error(error.message);process.exitCode=1;});
     };
-    const watcher=spawn(process.execPath,['-e','('+watch.toString()+')(...process.argv.slice(1))',require.resolve('../../dist/modules/gitlab-upgrade/childProcess'),f.lease,fault,spawned],{stdio:['pipe','ignore','pipe']});
+    const watcher=spawn(process.execPath,['-e','('+watch.toString()+')(...process.argv.slice(1))',require.resolve('../../apps/bootstrapper/dist/modules/gitlab-upgrade/childProcess'),f.lease,fault,spawned],{stdio:['pipe','ignore','pipe']});
     const exit=once(watcher,'close');let stderr='';
     watcher.stderr.on('data',bytes=>{stderr+=bytes;});
     watcher.stdin.end(JSON.stringify({binary:process.execPath,args:['-e',"require('fs').writeFileSync(process.argv[1],'unexpected')",ran],timeout:5000}));
@@ -203,7 +203,7 @@ test('an escaped pipe holder cannot extend watchdog observation after its owned 
     cp.spawn=(binary,_args,options)=>start(binary,['-e','('+worker.toString()+')(process.argv[1])',holder],options);
     require(modulePath).watchdog(lease).catch(error=>{console.error(error.message);process.exitCode=1;});
   };
-  const watcher=spawn(process.execPath,['-e','('+watch.toString()+')(...process.argv.slice(1))',require.resolve('../../dist/modules/gitlab-upgrade/childProcess'),f.lease,holder],{stdio:['pipe','pipe','pipe']});
+  const watcher=spawn(process.execPath,['-e','('+watch.toString()+')(...process.argv.slice(1))',require.resolve('../../apps/bootstrapper/dist/modules/gitlab-upgrade/childProcess'),f.lease,holder],{stdio:['pipe','pipe','pipe']});
   const exit=once(watcher,'close');let stdout='',stderr='';
   watcher.stdout.on('data',bytes=>{stdout+=bytes;});watcher.stderr.on('data',bytes=>{stderr+=bytes;});
   watcher.stdin.end(JSON.stringify({binary:'du',args:['-sb',f.state],timeout:null}));
@@ -243,7 +243,7 @@ test('journaled watchdog finishes local copy work even when the invoking helper 
     const job="setTimeout(()=>require('fs').writeFileSync(process.argv[1],'complete'),600)";
     engine.ownedRun(process.execPath,['-e',job,done],{timeout:3000});
   };
-  const parent=spawn(process.execPath,['-e','('+program.toString()+')(...process.argv.slice(1))',require.resolve('../../dist/modules/gitlab-upgrade/compatibility'),JSON.stringify(options),f.state,done],{stdio:'ignore'});
+  const parent=spawn(process.execPath,['-e','('+program.toString()+')(...process.argv.slice(1))',require.resolve('../../apps/bootstrapper/dist/modules/gitlab-upgrade/compatibility'),JSON.stringify(options),f.state,done],{stdio:'ignore'});
   const exited=new Promise(resolve=>parent.once('exit',resolve));
   let witness;for(let i=0;i<100;i++){try{witness=JSON.parse(fs.readFileSync(path.join(f.lease,'child.json'),'utf8'));if(witness.phase==='running')break;}catch{}await pause(20);}
   assert.equal(witness?.phase,'running');assert(activeGroup(witness.group));parent.kill('SIGKILL');await exited;

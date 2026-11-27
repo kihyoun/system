@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('assert');
 const {withRunnerToken: withToken} = require('../../apps/bootstrapper/dist/modules/lifecycle/runner.service');
-const signature = require('fs').readFileSync(require('path').join(__dirname, '../../config/system/.docker.env.example'), 'utf8');
+const signature = require('fs').readFileSync(require('path').join(__dirname, '../../infrastructure/system/.docker.env.example'), 'utf8');
 const updated = withToken(signature, 'glrt-example_token-123');
 assert.strictEqual(updated.slice(0, 1184), signature.slice(0, 1184));
 assert.strictEqual(updated.match(/^GITLAB_RUNNER_TOKEN=.*$/m)[0], "GITLAB_RUNNER_TOKEN='glrt-example_token-123'");
@@ -149,8 +149,8 @@ function startupReconciliation() {
     assert.throws(()=>runnerStartupRecovery(state,operation,state,'1'.repeat(48)),/legacy-or-foreign/);
     const owner=path.join(state,'.storage-operation-lock/startup-owner.json');
     fs.unlinkSync(owner);fs.rmdirSync(path.dirname(owner));
-    const entry=require.resolve('../../dist/modules/lifecycle/runnerStartup');
-    const lease=require.resolve('../../dist/modules/storage/lease');
+    const entry=require.resolve('../../apps/bootstrapper/dist/modules/lifecycle/runnerStartup');
+    const lease=require.resolve('../../apps/bootstrapper/dist/modules/storage/lease');
     const child=spawnSync(process.execPath,['-e',`const {startupBegin}=require(${JSON.stringify(lease)});const {attachRunnerStartup}=require(${JSON.stringify(entry)});const op=startupBegin(${JSON.stringify(state)},process.pid);attachRunnerStartup(${JSON.stringify(state)},op,${JSON.stringify(state)},'provision');console.log(op);`],{encoding:'utf8'});
     assert.equal(child.status,0,child.stderr);
     const interrupted=child.stdout.trim();

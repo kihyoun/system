@@ -9,7 +9,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const nativeBackup = require('../../apps/bootstrapper/dist/modules/storage/coordinatedBackup');
 const {spawn} = require('node:child_process');
-const entry = process.env.SYNC_ENTRY || path.resolve(__dirname, '../../dist/api/index.js');
+const entry = process.env.SYNC_ENTRY || path.resolve(__dirname, '../../apps/bootstrapper/dist/api/index.js');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'operations-api-'));
 const state = path.join(root, 'state');
 fs.mkdirSync(state);

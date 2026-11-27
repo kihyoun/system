@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const {execFileSync} = require('node:child_process');
 const {download, prepare, archiveConfigDigest, prepareSource, run, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI} = require('../e2e/public-upgrade');
 const {preparationFailure} = require('../e2e/prepare-images');
-const edge = require('../../config/releases/upgrade-paths.json').transitions.find(row => row.to === fs.readFileSync(path.join(__dirname, '../../VERSION'), 'utf8').trim());
+const edge = require('../../infrastructure/releases/upgrade-paths.json').transitions.find(row => row.to === fs.readFileSync(path.join(__dirname, '../../VERSION'), 'utf8').trim());
 const id = char => 'sha256:' + char.repeat(64);
 function fixture() {
   const metadata = {format: 'system-accepted-release-v1', version: edge.from, tag: 'v' + edge.from, platform: 'linux/amd64',
@@ -87,7 +87,7 @@ test('controller override retains fixture adapters while native Compose owns ima
   const selected = controllerFixture(baseline, '/recovered-data/platform/fixture').services.bootstrapper;
   assert.deepEqual(Object.keys(selected.environment).sort(), ['GITLAB_OMNIBUS_CONFIG', 'GITLAB_RUNNER_HELPER_IMAGE',
     'SYSTEM_PUBLIC_UPGRADE_FIXTURE', 'SYSTEM_WIZARD_ENVIRONMENT_IMAGE']);
-  const core = fs.readFileSync(path.resolve(__dirname, '../../config/system/docker-compose.yml'), 'utf8');
+  const core = fs.readFileSync(path.resolve(__dirname, '../../infrastructure/system/docker-compose.yml'), 'utf8');
   const environment = core.split('    environment:\n')[1].split('    volumes:\n')[0];
   const nativeKeys = [...environment.matchAll(/^      ([A-Z_]+):/gm)].map(match => match[1]);
   assert(nativeKeys.includes('SYSTEM_BOOTSTRAPPER_STAGED_CONTROLLER'));
@@ -498,8 +498,8 @@ test('registry adapter preserves arguments and disables previous digest transpor
     const reference = 'example/system@' + id('1'), image = id('3');
     fs.writeFileSync(path.join(directory, 'images.tsv'), reference + '\t' + image + '\tprevious\n');
     fs.mkdirSync(path.join(directory,'runtime'));
-    fs.symlinkSync(path.resolve(__dirname,'../../dist'),path.join(directory,'runtime/dist'));
-    fs.symlinkSync(path.resolve(__dirname,'../../node_modules'),path.join(directory,'runtime/node_modules'));
+    fs.symlinkSync(path.resolve(__dirname,'../../apps/bootstrapper/dist'),path.join(directory,'runtime/dist'));
+    fs.symlinkSync(path.resolve(__dirname,'../../apps/bootstrapper/node_modules'),path.join(directory,'runtime/node_modules'));
     fs.writeFileSync(path.join(directory, 'docker.native'), '#!'+process.execPath+'\n'+
       `const fs=require('node:fs');fs.writeFileSync(process.env.SYSTEM_PUBLIC_UPGRADE_FIXTURE+'/arguments',process.argv.slice(2).join('\\n')+'\\n');
        if(process.env.SYSTEM_TEST_NATIVE_INPUT){process.stdout.write(fs.readFileSync(0));process.stderr.write('native-attach-stderr\\n');process.exit(19);}
@@ -758,7 +758,7 @@ test('fixed native diagnostic markers survive the real Docker sanitizer and nati
     fs.writeFileSync(path.join(directory,'docker'),'#!'+process.execPath+'\nconsole.error(process.env.SYSTEM_TEST_PUBLIC_UPGRADE_ERROR);process.exit(7);\n',{mode:0o755});
     process.env.PATH=directory+path.delimiter+previousPath;
     const images=Object.fromEntries(['candidate','wizard','gitlab','runner','nginx'].map(role=>[role,{id:id('7'),archive:'/unused/'+role+'.tar'}]));
-    const candidate=new Candidate({example:fs.readFileSync(path.resolve(__dirname,'../../config/system/.docker.env.example'),'utf8'),
+    const candidate=new Candidate({example:fs.readFileSync(path.resolve(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8'),
       daemonImage:'docker@'+id('8'),images,restore:{base:'/recovered-data/platform'}});
     candidate.daemon='owned-disposable-daemon';
     const native=new NativeCLI(candidate);
@@ -839,7 +839,7 @@ test('native fixture selection adapts only the exact candidate and preserves ori
   try {
     const live = path.join(directory, 'live'), configuration = path.join(live, 'configuration');
     fs.mkdirSync(configuration, {recursive:true});
-    const raw = Buffer.concat([fs.readFileSync(path.join(__dirname, '../../config/system/.docker.env.example')), Buffer.from("\nexport BOOTSTRAPPER_IMAGE='"+id('5')+"'\nexport WIZARD_IMAGE='"+id('6')+"'\n")]);
+    const raw = Buffer.concat([fs.readFileSync(path.join(__dirname, '../../infrastructure/system/.docker.env.example')), Buffer.from("\nexport BOOTSTRAPPER_IMAGE='"+id('5')+"'\nexport WIZARD_IMAGE='"+id('6')+"'\n")]);
     const metadata = fixture(), input = {live,previous:metadata,spec:{images:{candidate:{id:id('5')},wizard:{id:id('6')}}}};
     const main = path.join(configuration,'.docker.env'), profile = path.join(configuration,'.release-images.env');
     fs.writeFileSync(main,raw,{mode:0o600});fs.writeFileSync(profile,'original-profile\n',{mode:0o600});
@@ -876,7 +876,7 @@ test('native fixture selection adapts only the exact candidate and preserves ori
 test('future publication fixture is deterministic and verified by the production authority', () => {
   const {PublicUpgradePublicationService} = require('../../apps/bootstrapper/dist/modules/testing/publicUpgradePublication.service');
   const {HostReleaseAuthorityService} = require('../../apps/bootstrapper/dist/modules/host/releaseAuthority.service');
-  const root=path.resolve(__dirname,'../..'), security=require('../../config/gitlab/security-release.json');
+  const root=path.resolve(__dirname,'../..'), security=require('../../infrastructure/gitlab/security-release.json');
   const input=require('./public-upgrade-fixture').publicationFixture();
   const service=new PublicUpgradePublicationService({verify(){throw Error('unexpected checkpoint');}});
   const first=service.prepare(root,input), second=service.prepare(root,input);
@@ -944,7 +944,7 @@ test('native host fixture keeps diagnostics fixed and runs initialization throug
     input.live=path.join(directory,'live');fs.mkdirSync(path.join(input.live,'configuration'),{recursive:true});
     fs.symlinkSync(root,path.join(directory,'source'),'dir');
     const {publicUpgradeHostMain}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeHostEntry');
-    const factory=require('../../node_modules/@nestjs/core').NestFactory;
+    const factory=require('../../apps/bootstrapper/node_modules/@nestjs/core').NestFactory;
     const previousExitCode=process.exitCode;
     for(const mode of ['bootstrap','request','inner','non-plan']){
       const error=Object.freeze(new Error('private-bootstrap-token:/private/operator'));
@@ -971,8 +971,8 @@ test('native host fixture keeps diagnostics fixed and runs initialization throug
     }
     fs.writeFileSync(path.join(directory,'fixture.json'),JSON.stringify(input),{mode:0o600});
     const main=path.join(input.live,'configuration/.docker.env');
-    fs.writeFileSync(main,Buffer.concat([fs.readFileSync(path.join(root,'config/system/.docker.env.example')),Buffer.from("\nexport BOOTSTRAPPER_IMAGE='"+input.spec.images.candidate.id+"'\nexport WIZARD_IMAGE='"+input.spec.images.wizard.id+"'\n")]),{mode:0o600});
-    const original=fs.readFileSync(main), security=require('../../config/gitlab/security-release.json');
+    fs.writeFileSync(main,Buffer.concat([fs.readFileSync(path.join(root,'infrastructure/system/.docker.env.example')),Buffer.from("\nexport BOOTSTRAPPER_IMAGE='"+input.spec.images.candidate.id+"'\nexport WIZARD_IMAGE='"+input.spec.images.wizard.id+"'\n")]),{mode:0o600});
+    const original=fs.readFileSync(main), security=require('../../infrastructure/gitlab/security-release.json');
     const service=new PublicUpgradeHostService();service.read=()=>input;
     fs.mkdirSync(path.join(input.live,'runners'));
     const aliases=[['GITLAB_IMAGE','candidate-gitlab:under-test',security.fromImage],['GITLAB_RUNNER_IMAGE','candidate-runner:under-test',security.runner.fromImage]];
@@ -1007,14 +1007,14 @@ test('native host fixture keeps diagnostics fixed and runs initialization throug
     new PublicUpgradeRuntimeService().copyApplication(root,path.join(directory,'runtime'));
     const runtime=path.join(directory,'runtime');
     for(const name of ['dist','node_modules','assets'])assert(fs.statSync(path.join(runtime,name)).isDirectory(), 'relocated Root runtime contains '+name);
-    assert(fs.readFileSync(path.join(runtime,'package.json')).equals(fs.readFileSync(path.join(root,'package.json'))));
-    assert(fs.readFileSync(path.join(runtime,'config/gitlab/security-release.json')).equals(fs.readFileSync(path.join(root,'config/gitlab/security-release.json'))));
+    assert(fs.readFileSync(path.join(runtime,'package.json')).equals(fs.readFileSync(path.join(root,'apps/bootstrapper/package.json'))));
+    assert(fs.readFileSync(path.join(runtime,'config/gitlab/security-release.json')).equals(fs.readFileSync(path.join(root,'infrastructure/gitlab/security-release.json'))));
     assert(!fs.existsSync(path.join(runtime,'operations')), 'relocated runtime uses the native Root package');
     assert(!fs.existsSync(path.join(runtime,'gitlab/upgrade-child.js')), 'process watchdog is compiled with the native application');
     const entry=path.join(root,'tests/e2e/public-upgrade-host.js');
     const result=execFileSync(process.execPath,[entry,'initialize'],{env:{...process.env,SYSTEM_PUBLIC_UPGRADE_FIXTURE:directory},encoding:'utf8'});
     assert.deepEqual(JSON.parse(result),{initialized:true});
-    const {NestFactory}=require('../../node_modules/@nestjs/core');
+    const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core');
     const {PublicUpgradeHostModule}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeHost.module');
     const {fixtureHostProcess}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeHost.service');
     const app=await NestFactory.createApplicationContext(PublicUpgradeHostModule.register(directory,root),{logger:false,abortOnError:false});

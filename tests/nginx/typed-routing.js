@@ -1,6 +1,6 @@
 'use strict';
 const {ProxyReloadService}=require('../../apps/bootstrapper/dist/modules/projects-routing/proxyReload.service');
-require('../../node_modules/reflect-metadata');
+require('../../apps/bootstrapper/node_modules/reflect-metadata');
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {ProjectsRoutingService}=require('../../apps/bootstrapper/dist/modules/projects-routing/projectsRouting.service');
 const {LiteralConfiguration}=require('../../apps/bootstrapper/dist/modules/projects-routing/ports');
@@ -20,7 +20,7 @@ function fixture(t){
  return {root,calls,process,service:new ProjectsRoutingService(process,new LiteralConfiguration(),new ProxyReloadService(process)),command:{action:'reload',root,templates:path.join(root,'templates')}};
 }
 test('Nest routing module resolves the typed service and bounded configuration port',async()=>{
- const {NestFactory}=require('../../node_modules/@nestjs/core'),{ProjectsRoutingModule}=require('../../apps/bootstrapper/dist/modules/projects-routing/projectsRouting.module');
+ const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core'),{ProjectsRoutingModule}=require('../../apps/bootstrapper/dist/modules/projects-routing/projectsRouting.module');
  const app=await NestFactory.createApplicationContext(ProjectsRoutingModule,{logger:false});
  try{assert(app.get(ProjectsRoutingService) instanceof ProjectsRoutingService);}finally{await app.close();}
 });
@@ -39,7 +39,7 @@ test('start/reload/apply retain the signed default Wizard, one route, optional f
  const content=wizardConfiguration({WIZARD_HOST:'wizard.example.test',WIZARD_DOMAIN_MODE:'0'})+'\n# BOOTSTRAPPER_PROJECT='+Buffer.from(JSON.stringify(receipt)).toString('base64')+'\n';
  assert.equal(content[807],'$');assert.equal(crypto.createHash('md5').update(content.slice(0,1184)).digest('hex'),'bd4a8426355824593a5e21ad759830c1');
  fs.writeFileSync(project,content);assert.deepEqual(readReceipt(content),receipt);
- const {NestFactory}=require('../../node_modules/@nestjs/core');
+ const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core');
  let closed=0;
  t.mock.method(NestFactory,'createApplicationContext',async()=>({get(token){assert.equal(token,ProjectsRoutingService);return f.service;},async close(){closed++;}}));
  const {main}=require('../../apps/bootstrapper/dist/modules/projects-routing/entry');

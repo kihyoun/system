@@ -160,7 +160,7 @@ test('bootstrap uses only declared binary streams and restores before normal con
 test('native Seed restore records exact public failures through the Docker boundary and redacts other output',async t=>{
   const {Candidate}=require('./disposable-candidate');
   const input=fixture(t),bin=path.join(input.directory,'bin');fs.mkdirSync(bin);
-  const example=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),'utf8');
+  const example=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8');
   const hash='a'.repeat(64),driver=new Candidate({example,daemonImage:'docker:29-dind@sha256:'+hash,
     images:Object.fromEntries(['candidate','wizard','gitlab','runner','nginx'].map(role=>[role,{id:'sha256:'+hash,archive:path.join(input.directory,role+'.tar')}]))});
   const previousPath=process.env.PATH;
@@ -482,7 +482,7 @@ test('failed restored-host cleanup retains authority dependencies and private ar
   assert(!first.events.includes('authority-cleanup'));assert(fs.existsSync(input.configArchive));
 });
 test('Fetch after ACME activation uses authenticated CA-verified HTTPS for all configuration requests',async()=>{
-  const requests=[],logo=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),'utf8').slice(0,1184);
+  const requests=[],logo=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8').slice(0,1184);
   const candidate={secrets:{user:'synthetic-user',password:'synthetic-password'},request:async()=>{throw Error('unsafe HTTP request');},inner:async(args,options)=>{
     if(args[0]==='inspect')return JSON.stringify({bridge:{Gateway:'127.0.0.1'}});
     const input=JSON.parse(options.input);requests.push(input);assert.equal(input.host,'sync.candidate.test');assert.equal(input.certificate,'/ssl/fixture-ca.pem');
@@ -684,7 +684,7 @@ function restoredConfigurationFixture(changes={}) {
   const {Candidate}=require('./disposable-candidate');
   let time=0;
   const stages=[],requests=[];
-  const config=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),'utf8').slice(0,1184)+
+  const config=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8').slice(0,1184)+
     "export SEED_DIR='"+recovery.SEED+"'\nexport RECOVERY_RUNTIME_PROOF=\"literal=one=two \\$HOME\"\n";
   const input={expected:{certificateHash:'a'.repeat(64),accountIdentity:'test-account'}};
   const candidate={spec:{readinessMilliseconds:5000},secrets:{user:'restored-user',password:'restored-password'},
@@ -873,7 +873,7 @@ test('the fresh readonly manifest helper preserves the harvested image check wit
   fs.symlinkSync('snapshots/'+f.status.seed.generation,path.join(seed,'current'));
   const env={...process.env};delete env.GITLAB_IMAGE;
   const execute=environment=>require('child_process').spawnSync(process.execPath,
-    [path.join(__dirname,'../../dist/modules/storage/manifestEntry.js'),'current',seed],{env:environment,encoding:'utf8'});
+    [path.join(__dirname,'../../apps/bootstrapper/dist/modules/storage/manifestEntry.js'),'current',seed],{env:environment,encoding:'utf8'});
   assert.notEqual(execute(env).status,0,'a fresh helper really refuses an undeclared harvested image');
   const inner=f.candidate.inner;
   f.candidate.inner=async(args,options)=>{
@@ -921,7 +921,7 @@ test('cold Seed evidence requires an in-progress disconnect, the same completed 
 });
 test('fixed Harvest failure codes identify internal phases without exposing arbitrary output',async t=>{
   const {failureReason}=require('./stage-diagnostics');
-  const script=fs.readFileSync(path.join(__dirname,'../../src/modules/storage/copy.ts'),'utf8');
+  const script=fs.readFileSync(path.join(__dirname,'../../apps/bootstrapper/src/modules/storage/copy.ts'),'utf8');
   for(const [line,code]of Object.entries(recovery.HARVEST_FAILURE_CODES)){
     assert.equal(failureReason(code),code);
     if(line.startsWith('Harvest phase failed: '))assert(script.includes("phase = '"+line.slice('Harvest phase failed: '.length,-1)+"'"));

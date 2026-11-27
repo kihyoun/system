@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {Upgrade,release,options,imageAssignment,inventory,hash,atomic,run}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/compatibility');
-const example=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),'utf8');
+const example=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8');
 const base={sourceRevision:'a'.repeat(40),evidence:'/state/evidence.json',stateDir:'/state',persistentDir:'/operator/platform',checkpointDir:'/state/gitlab-upgrades/test',readyTimeoutSeconds:600};
 const ids={old:'sha256:'+'b'.repeat(64),next:'sha256:'+'c'.repeat(64)};
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'gitlab-upgrade-contract-'));
@@ -23,12 +23,12 @@ function nativeProof(args, proof={}) {
   assert.equal(release.runner.fromVersion,'19.5.1');assert.equal(release.runner.toVersion,'19.6.0');
   assert.equal(release.requiredUpgradeStop,'19.5');
   assert.match(release.runner.helperImage,/:x86_64-v19\.6\.0@sha256:[a-f0-9]{64}$/);
-  for(const file of ['config/system/.docker.env.example','config/system/docker-compose.yml','Prepare-Host.md']){
+  for(const file of ['infrastructure/system/.docker.env.example','infrastructure/system/docker-compose.yml','Prepare-Host.md']){
     const text=fs.readFileSync(path.join(__dirname,'../..',file),'utf8');
     assert(text.includes(release.toImage),file+' must select the reviewed GitLab target');
     assert(text.includes(release.runner.toImage),file+' must select the reviewed Runner target');
   }
-  assert(fs.readFileSync(path.join(__dirname,'../../config/gitlab-runner/docker-compose.yml'),'utf8').includes(release.runner.toImage));
+  assert(fs.readFileSync(path.join(__dirname,'../../infrastructure/gitlab-runner/docker-compose.yml'),'utf8').includes(release.runner.toImage));
   assert.equal(options(base),base);for(const patch of [{stateDir:'/tmp'},{checkpointDir:'/state/../private'},{sourceRevision:'main'},{readyTimeoutSeconds:30},{allowFailure:true}])assert.throws(()=>options({...base,...patch}));
   const updated=imageAssignment(example,release.toImage);assert.equal(updated.slice(0,1184),example.slice(0,1184));assert(updated.includes(release.toImage));assert.equal(imageAssignment(updated,release.toImage),updated);
   assert.throws(()=>imageAssignment(example+'\nGITLAB_IMAGE=one\nGITLAB_IMAGE=two\n',release.toImage),/duplicate/);assert.throws(()=>imageAssignment('badcube',release.toImage),/cube/);assert.throws(()=>imageAssignment(example,'gitlab/gitlab-ee:latest'),/approved/);
@@ -46,8 +46,8 @@ function nativeProof(args, proof={}) {
     ['docker',['exec','system_gitlab_1','gitlab-rake','db:migrate:status'],'migration-status'],
     ['docker',['exec','system_gitlab_1','curl','-fsS','http://127.0.0.1/-/readiness?all=1'],'readiness-http'],
     ['docker',['exec','--env','SVWAIT=30','system_gitlab_1','timeout','-k','2','10','gitlab-ctl','stop'],'service-control'],
-    [process.execPath,[path.resolve(__dirname,'../../dist/cli/main.js'),'lifecycle','gitlab-start'],'lifecycle'],
-    [process.execPath,[path.resolve(__dirname,'../../dist/cli/main.js'),'projects-routing','routing','start'],'routing'],
+    [process.execPath,[path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js'),'lifecycle','gitlab-start'],'lifecycle'],
+    [process.execPath,[path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js'),'projects-routing','routing','start'],'routing'],
     ['rsync',['-a','/private/source/','/private/destination/'],'checkpoint'],
     ['docker',['image','inspect','private-image'],'inspect'],
     ['docker',['exec','system_gitlab_1','echo','/opt/gitlab/embedded/bin/psql'],'native'],

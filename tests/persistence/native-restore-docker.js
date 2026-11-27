@@ -52,7 +52,7 @@ function run({helperImage,configurationExporter,backup}) {
       phase='wizard-exporter-integrity';
       const bytes=fs.readFileSync(configurationExporter.archive);
       assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'),configurationExporter.sha256);
-      const example=fs.readFileSync(path.join(sourceRoot,'config/system/.docker.env.example'),'utf8');
+      const example=fs.readFileSync(path.join(sourceRoot,'infrastructure/system/.docker.env.example'),'utf8');
       const main=example.replace(/^(?:export )?GITLAB_IMAGE=.*$/m,"export GITLAB_IMAGE='fixture-gitlab:under-test'") +
         "\nexport SYSTEM_LOG_MAX_SIZE='20m'\nexport SYSTEM_LOG_MAX_FILES='4'\n";
       code(initializer,`const fs=require('node:fs');fs.writeFileSync('/system/export-configuration.cjs',Buffer.from(${JSON.stringify(bytes.toString('base64'))},'base64'));

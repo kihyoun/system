@@ -116,7 +116,7 @@ test('fresh restore checks the same live lease even before a GitLab container ex
 
 function restartedControlFixture(responses={},readinessMilliseconds=5000,deadline=20000,control={}) {
   let time=0,restarted=false;
-  const requests=[],results=[],commands=[],scripts=[],config=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),'utf8');
+  const requests=[],results=[],commands=[],scripts=[],config=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8');
   let pushed=false;
   const candidate={daemon:'owned',spec:{readinessMilliseconds},secrets:{user:'fixture-user',password:'private-fixture-password'},
     now:()=>time,deadline,sleep:async milliseconds=>{time+=milliseconds;},checkpoint:()=>{},results,
@@ -234,7 +234,7 @@ test('post-restart Sync readiness retains its finite retry window and shared can
 // Exercise the same Candidate.call used by the full-platform CI, not just a
 // mocked storage adapter. Advance a virtual clock past the previous 30 s cap.
 test('full acceptance waits for native storage refusal and retains a shared deadline',async()=>{
-  const example=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),'utf8');
+  const example=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8');
   const id='sha256:'+'a'.repeat(64),archive=path.resolve('fixture.tar'),calls=[];
   let clock=0,lock=false;
   const candidate=new Candidate({example,daemonImage:'docker:29-dind@'+id,fullAcceptance:true,
