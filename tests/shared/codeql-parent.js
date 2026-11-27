@@ -169,6 +169,29 @@ test('wait failure preserves original error and still collects evidence and clea
  assert.equal(calls.filter(c=>c.args[1]==='ls').length,2);
  assert.ok(calls.filter(c=>c.args[0]==='cp').every(c=>c.options.signal===undefined));
 });
+test('scanner exit stays primary when an evidence copy fails and all remaining reports are attempted', async t=>{
+ const {root,env}=fixture(t),copied=[],diagnostics=[],cleanup=ownedDockerResources(env);
+ const summary=JSON.stringify({stage:'codeql',operation:'evaluate-findings',reason:'codeql-findings',findings:2,report:'test-results/codeql/results.sarif'})+'\n';
+ const output=[];
+ t.mock.method(process.stdout,'write',chunk=>{output.push(String(chunk));return true;});
+ t.mock.method(console,'error',line=>diagnostics.push(JSON.parse(line)));
+ const adapter={async run(binary,args){
+  if(args[0]==='wait')return '7';
+  if(args[0]==='logs')return summary;
+  if(args[0]==='cp'){
+   const name=path.basename(args[2]);copied.push(name);
+   if(name==='tool.json')throw Error('private-copy-diagnostic');
+  }
+  return cleanup(args);
+ }};
+ await assert.rejects(new CodeqlParentService(adapter).execute(root,env),error=>
+  error instanceof ProcessFailure && error.status===7 && error.diagnostic().operation==='codeql-scanner');
+ assert.deepEqual(copied,['tool.json','results.sarif','gate.json']);
+ assert(output.includes(summary));
+ assert.equal(fs.readFileSync(path.join(root,'test-results/codeql/scan.log'),'utf8'),summary);
+ assert.deepEqual(diagnostics,[{stage:'codeql',operation:'collect-report',report:'tool.json',reason:'report-copy-failed'}]);
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'test-results/codeql/cleanup-on-exit.json'))).status,'passed');
+});
 test('cleanup refuses resources with a foreign ownership label',async t=>{
  const {root,env}=fixture(t),calls=[],cleanup=ownedDockerResources(env,true);
  const adapter={async run(binary,args){calls.push(args);return cleanup(args);}};

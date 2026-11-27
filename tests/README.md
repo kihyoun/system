@@ -352,11 +352,13 @@ subscription. Runner compute and storage remain the operator's responsibility.
 `system-bootstrapper ci prepare-codeql "$PWD"` packages committed inputs after the ordinary Wizard
 source preparation. `system-bootstrapper ci codeql-parent "$CI_PROJECT_DIR"` runs that verified context on the
 selected trusted Docker runner with its ordinary CI identity variables. The
-child is bounded to 6 GiB RAM and two CPUs; image preparation and scanning each
-have a 15-minute ceiling. This static job does not start a disposable platform.
+child is bounded to 6 GiB RAM and two CPUs. Image preparation and scanning run
+under the GitLab job deadline. The parent waits for the scanner's exit and collects
+its reports before releasing its resources.
 SARIF results, extraction coverage, source identities and cleanup evidence are
 retained under `test-results/codeql/`. Missing coverage or any finding fails the
-job. Container creation and startup failures also retain bounded, credential-redacted
+job. A finding prints the count and SARIF path in the job trace. Failed scanner
+commands and report collection identify their phase. Container creation and startup failures also retain bounded, credential-redacted
 output and phase/exit-status evidence before a scan can begin.
 Broader quality suites can be run separately for triage; their additional
 heuristics are not equivalent to this default security gate.

@@ -376,7 +376,14 @@ export class ContainerCheckService {
 
         if (status !== '0') {
           primary = /^\d+$/.test(status)
-            ? new ProcessFailure('container-check', Number(status), null, false)
+            ? new ProcessFailure(
+                'container-check',
+                Number(status),
+                null,
+                false,
+                undefined,
+                kind === 'isolated' ? `isolated-${selection}` : kind,
+              )
             : Error('container-check-invalid-exit-status');
         }
       } catch (error) {

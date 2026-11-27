@@ -100,6 +100,14 @@ test('successful browser process without report is a failure',async t=>{
  await assert.rejects(new ContainerCheckService({async run(binary,args){return args[0]==='wait'?'0':'';}})
   .execute('wizard-browser',root,env,'run'),/missing-junit/);
 });
+test('nonzero component and browser exits name the selected check',async t=>{
+ for (const [kind,selection,operation] of [['isolated','sync','isolated-sync'],['wizard-browser','run','wizard-browser']]) {
+  const {root,env}=fixture(t,kind==='wizard-browser');
+  const adapter={async run(binary,args){return args[0]==='wait'?'6':'';}};
+  await assert.rejects(new ContainerCheckService(adapter).execute(kind,root,env,selection),
+   error=>error.status===6 && error.diagnostic().operation===operation);
+ }
+});
 test('cleanup verifies all ownership labels before removal',async t=>{
  const {root,env}=fixture(t),calls=[];
  const adapter={async run(binary,args){calls.push(args);

@@ -230,7 +230,14 @@ export class DocumentationCheckService {
 
         if (status !== '0') {
           primary = /^\d+$/.test(status)
-            ? new ProcessFailure('documentation-check', Number(status), null, false)
+            ? new ProcessFailure(
+                'documentation-check',
+                Number(status),
+                null,
+                false,
+                undefined,
+                'documentation-check',
+              )
             : Error('invalid-documentation-exit');
         }
       } catch (error) {

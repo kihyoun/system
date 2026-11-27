@@ -23,17 +23,25 @@ export class CodeqlService {
     for (const key of ['LGTM_INDEX_EXCLUDE', 'LGTM_INDEX_FILTERS', 'LGTM_REPOSITORY_FOLDERS_CSV']) {
       delete env[key];
     }
-    const run = (binary: string, args: string[], inherit = false) =>
-      this.process.run(binary, args, {
-        cwd: source,
-        env,
-        signal,
-        timeout: null,
-        inherit,
-        maxBuffer: 8 * 1024 * 1024,
-      });
     const codeql = env.CODEQL_BINARY || '/opt/codeql/codeql';
-    const version = await run(codeql, ['version', '--format=json']);
+    const run = async (operation: string, args: string[], inherit = false) => {
+      try {
+        return await this.process.run(codeql, args, {
+          cwd: source,
+          env,
+          signal,
+          timeout: null,
+          inherit,
+          maxBuffer: 8 * 1024 * 1024,
+        });
+      } catch (error) {
+        console.log(
+          JSON.stringify({ stage: 'codeql', operation, reason: 'codeql-command-failed' }),
+        );
+        throw error;
+      }
+    };
+    const version = await run('read-tool-version', ['version', '--format=json']);
     const metadata: unknown = JSON.parse(version);
 
     if (
@@ -48,7 +56,7 @@ export class CodeqlService {
     fs.writeFileSync(path.join(reports, 'tool.json'), version);
     env.LGTM_INDEX_INCLUDE = extractorIncludes(source).join('\n');
     await run(
-      codeql,
+      'create-database',
       [
         'database',
         'create',
@@ -62,7 +70,7 @@ export class CodeqlService {
       true,
     );
     await run(
-      codeql,
+      'analyze-database',
       [
         'database',
         'analyze',
@@ -77,13 +85,36 @@ export class CodeqlService {
       ],
       true,
     );
-    const gate = assessCodeql(
-      JSON.parse(fs.readFileSync(path.join(reports, 'results.sarif'), 'utf8')),
-      JSON.parse(fs.readFileSync(path.join(source, 'scan-source.json'), 'utf8')),
-    );
+    let gate: ReturnType<typeof assessCodeql>;
+    try {
+      gate = assessCodeql(
+        JSON.parse(fs.readFileSync(path.join(reports, 'results.sarif'), 'utf8')),
+        JSON.parse(fs.readFileSync(path.join(source, 'scan-source.json'), 'utf8')),
+      );
+    } catch (error) {
+      console.log(
+        JSON.stringify({
+          stage: 'codeql',
+          operation: 'verify-extraction',
+          reason: 'codeql-evidence-invalid',
+          report: 'test-results/codeql/results.sarif',
+        }),
+      );
+      throw error;
+    }
     fs.writeFileSync(path.join(reports, 'gate.json'), JSON.stringify(gate) + '\n');
 
     if (!gate.passed) {
+      // The parent collects stdout. Finding text and source locations stay in SARIF.
+      console.log(
+        JSON.stringify({
+          stage: 'codeql',
+          operation: 'evaluate-findings',
+          reason: 'codeql-findings',
+          findings: gate.findings,
+          report: 'test-results/codeql/results.sarif',
+        }),
+      );
       throw Error('codeql-findings');
     }
   }

@@ -62,7 +62,7 @@ test('real Git snapshots reach isolated documentation child without private work
 test('actual whitespace failure exports diagnostics; cleanup never masks failure',async t=>{
  const f=fixture(t);fs.writeFileSync(path.join(f.root,'README.md'),'# Broken whitespace \n');f.env.CI_COMMIT_SHA=f.commit();
  f.mode.foreign=true;f.mode.status='7';
- await assert.rejects(f.service.execute(f.root,f.env),error=>error.status===7);
+ await assert.rejects(f.service.execute(f.root,f.env),error=>error.status===7 && error.diagnostic().operation==='documentation-check');
  assert.match(JSON.parse(fs.readFileSync(path.join(f.root,'test-results/documentation/report.json'))).reason,/diff --check failed/);
  assert.equal(f.calls.some(a=>a[1]==='rm'),false);
 });

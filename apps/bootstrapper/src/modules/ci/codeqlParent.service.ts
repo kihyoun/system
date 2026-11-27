@@ -106,6 +106,15 @@ export class CodeqlParentService {
             mode: 0o600,
           });
         } catch (error) {
+          console.error(
+            JSON.stringify({
+              stage: 'codeql',
+              operation: 'write-startup-report',
+              phase,
+              reason: 'report-write-failed',
+            }),
+          );
+
           if (!failed) {
             failure = error;
             failed = true;
@@ -114,6 +123,10 @@ export class CodeqlParentService {
       }
 
       if (failed) {
+        if (outcome.outcome === 'failed') {
+          console.error(JSON.stringify({ stage: 'codeql', operation: phase, ...outcome }));
+        }
+
         throw failure;
       }
     };
@@ -214,9 +227,21 @@ export class CodeqlParentService {
         image,
       ]);
       await startup('start', ['start', resource]);
-      let status: string | undefined;
       try {
-        status = (await run(['wait', resource])).trim();
+        const status = (await run(['wait', resource])).trim();
+
+        if (status !== '0') {
+          primary = /^\d+$/.test(status)
+            ? new ProcessFailure(
+                'codeql-scanner',
+                Number(status),
+                null,
+                false,
+                undefined,
+                'codeql-scanner',
+              )
+            : Error('codeql-scanner-invalid-exit-status');
+        }
       } catch (error) {
         primary = error;
       }
@@ -226,6 +251,13 @@ export class CodeqlParentService {
         fs.writeFileSync(path.join(report, 'scan.log'), log);
         process.stdout.write(log);
       } catch (error) {
+        console.error(
+          JSON.stringify({
+            stage: 'codeql',
+            operation: 'collect-log',
+            reason: 'scan-log-unavailable',
+          }),
+        );
         primary ??= error;
       }
       for (const file of ['tool.json', 'results.sarif', 'gate.json']) {
@@ -237,26 +269,41 @@ export class CodeqlParentService {
             true,
           );
         } catch (error) {
+          console.error(
+            JSON.stringify({
+              stage: 'codeql',
+              operation: 'collect-report',
+              report: file,
+              reason: 'report-copy-failed',
+            }),
+          );
           primary ??= error;
         }
       }
       fs.copyFileSync(path.join(context, 'manifest.json'), path.join(report, 'source.json'));
-
-      if (status !== '0') {
-        primary ??=
-          status && /^\d+$/.test(status)
-            ? new ProcessFailure('codeql-scanner', Number(status), null, false)
-            : Error('codeql-scanner-invalid-exit-status');
-      }
     } catch (error) {
       primary ??= error;
     }
     try {
       await cleanup('on-exit');
     } catch (error) {
+      console.error(
+        JSON.stringify({ stage: 'codeql', operation: 'cleanup-scanner', reason: 'cleanup-failed' }),
+      );
       primary ??= error;
     }
-    fs.rmSync(temporary, { recursive: true, force: true });
+    try {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          stage: 'codeql',
+          operation: 'cleanup-temporary-directory',
+          reason: 'cleanup-failed',
+        }),
+      );
+      primary ??= error;
+    }
 
     if (primary) {
       throw primary;
