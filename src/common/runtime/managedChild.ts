@@ -1,6 +1,11 @@
 import fs from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { addAbortListener } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { merge, queueScheduler, ReplaySubject, Subject, type Observable } from 'rxjs';
 import { ProcessFailure, selectControlledFailureCode } from './process';
+import { OwnedProcessGroup, processIdentity, ProcessGroupIdentityChanged } from './processGroup';
+
 export interface ChildOptions {
   cwd: string;
   env: NodeJS.ProcessEnv;
@@ -8,7 +13,7 @@ export interface ChildOptions {
   input?: string;
   /** Stream a regular file directly to stdin without buffering an archive in memory. */
   inputFile?: string;
-  /** null is reserved for foreground services, which have no wall-clock deadline. */
+  /** null omits a wall-clock deadline when the operation has its own lifecycle evidence. */
   timeout: number | null;
   maxBuffer?: number;
   /** Exact source-owned lines mapped only on a settled, unambiguous failure. */
@@ -19,146 +24,541 @@ export interface ChildOptions {
   /** A verified upgrade supervisor already owns and journals this process group. */
   inheritGroup?: boolean;
 }
+
 export interface LifecycleProcess {
   run(binary: string, args: readonly string[], options: ChildOptions): Promise<string>;
 }
+
+type StopCause =
+  | 'cancelled'
+  | 'timeout'
+  | 'output-limit'
+  | 'output-handler'
+  | 'descendants'
+  | 'process-error'
+  | 'cleanup-failure';
+
+export type ManagedChildFailureCause =
+  StopCause | 'input-failure' | 'spawn-failure' | 'nonzero-exit' | 'signal';
+
+export type ManagedChildCleanupFailure =
+  | 'input-close-failed'
+  | 'group-identity-unavailable'
+  | 'group-identity-changed'
+  | 'group-inspection-failed'
+  | 'signal-failed'
+  | 'group-drain-unconfirmed'
+  | 'leader-exit-unconfirmed'
+  | 'stdio-drain-unconfirmed';
+
+type ManagedChildState =
+  | { state: 'starting' }
+  | { state: 'running' }
+  | { state: 'stopping'; cause: StopCause }
+  | { state: 'completed' }
+  | {
+      state: 'failed';
+      cause: ManagedChildFailureCause;
+      status: number | null;
+      signal: NodeJS.Signals | null;
+      uncertain: boolean;
+      cleanupFailures: readonly ManagedChildCleanupFailure[];
+    };
+
+type ManagedChildStateEvent = { type: 'state' } & ManagedChildState;
+
+export type ManagedChildEvent =
+  ManagedChildStateEvent | { type: 'activity'; stream: 'stdout' | 'stderr'; bytes: number };
+
+export interface ManagedChildOperation {
+  readonly events$: Observable<ManagedChildEvent>;
+  readonly result: Promise<string>;
+  cancel(): void;
+}
+
+export class ManagedChildFailure extends ProcessFailure {
+  constructor(
+    binary: string,
+    status: number | null,
+    signal: NodeJS.Signals | null,
+    uncertain: boolean,
+    controlledCode: string | undefined,
+    readonly failureKind: ManagedChildFailureCause,
+    readonly cleanupFailures: readonly ManagedChildCleanupFailure[],
+  ) {
+    super(binary, status, signal, uncertain, controlledCode);
+  }
+}
+
 /** Own a process group unless a verified external supervisor already journals it. */
 export class ManagedChildProcess implements LifecycleProcess {
+  start(binary: string, args: readonly string[], options: ChildOptions): ManagedChildOperation {
+    return new ChildExecution(binary, { ...options }).start(args);
+  }
+
   run(binary: string, args: readonly string[], options: ChildOptions): Promise<string> {
-    if (options.signal?.aborted) {
-      return Promise.reject(new ProcessFailure(binary, null, 'SIGTERM', true));
+    return this.start(binary, args, options).result;
+  }
+}
+
+const defaultBufferBytes = 1024 * 1024;
+const terminationGraceMs = 5000;
+const confirmationGraceMs = 2000;
+const confirmationIntervalMs = 50;
+
+interface Exit {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+}
+
+function completion(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+async function waitForClose(closed: Promise<void>): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      closed.then(() => true),
+      new Promise<boolean>((done) => {
+        timer = setTimeout(() => done(false), confirmationGraceMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+class ChildExecution {
+  private readonly states = new ReplaySubject<ManagedChildStateEvent>(1);
+  private readonly activity = new Subject<ManagedChildEvent>();
+  private readonly stopped = completion();
+  private readonly exited = completion();
+  private readonly closed = completion();
+  private readonly output: Buffer[] = [];
+  private readonly stderr: Buffer[] = [];
+  private readonly cleanupFailures = new Set<ManagedChildCleanupFailure>();
+  private child?: ChildProcess;
+  private group?: OwnedProcessGroup;
+  private exit?: Exit;
+  private cause?: ManagedChildFailureCause;
+  private stopRequested = false;
+  private closeObserved = false;
+  private spawnObserved = false;
+  private done = false;
+  private bytes = 0;
+  private outputStopped = false;
+
+  constructor(
+    private readonly binary: string,
+    private readonly options: ChildOptions,
+  ) {}
+
+  start(args: readonly string[]): ManagedChildOperation {
+    return operation(merge(this.activity, this.states), this.execute(args), () =>
+      this.stop('cancelled'),
+    );
+  }
+
+  private state(state: ManagedChildState): void {
+    // A subscriber can cancel synchronously. Deliver the current event to every
+    // observer before delivering the stop that subscriber requested.
+    queueScheduler.schedule(() => this.states.next(Object.freeze({ type: 'state', ...state })));
+  }
+
+  private stop(cause: StopCause): void {
+    if (this.done || this.stopRequested) {
+      return;
     }
 
-    return new Promise((resolve, reject) => {
-      if (options.inputFile && options.input !== undefined) {
-        throw Error('ambiguous-process-input');
-      }
+    this.cause ??= cause;
+    this.stopRequested = true;
+    this.stopped.resolve();
+    this.state({ state: 'stopping', cause });
+  }
 
-      const inputFd = options.inputFile
-        ? fs.openSync(options.inputFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
-        : undefined;
+  private openInput(): number | undefined {
+    if (this.options.inputFile && this.options.input !== undefined) {
+      throw Error('ambiguous-process-input');
+    }
 
-      if (inputFd !== undefined && !fs.fstatSync(inputFd).isFile()) {
-        fs.closeSync(inputFd);
+    if (!this.options.inputFile) {
+      return;
+    }
+
+    const fd = fs.openSync(
+      this.options.inputFile,
+      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+    );
+
+    try {
+      if (!fs.fstatSync(fd).isFile()) {
         throw Error('regular-process-input-required');
       }
 
-      let child: ReturnType<typeof spawn>;
+      return fd;
+    } catch (error) {
+      this.closeInput(fd);
+      throw error;
+    }
+  }
+
+  private closeInput(fd: number): void {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      this.cleanupFailures.add('input-close-failed');
+    }
+  }
+
+  private spawn(args: readonly string[], inputFd: number | undefined): ChildProcess {
+    try {
+      return spawn(this.binary, [...args], {
+        cwd: this.options.cwd,
+        env: this.options.env,
+        detached: !this.options.inheritGroup,
+        shell: false,
+        stdio: [
+          inputFd ?? 'pipe',
+          this.options.inherit ? 'inherit' : 'pipe',
+          this.options.inherit ? 'inherit' : 'pipe',
+        ],
+      });
+    } finally {
+      if (inputFd !== undefined) {
+        this.closeInput(inputFd);
+      }
+    }
+  }
+
+  private async execute(args: readonly string[]): Promise<string> {
+    this.state({ state: 'starting' });
+    let timer: NodeJS.Timeout | undefined;
+    let abortListener: ReturnType<typeof addAbortListener> | undefined;
+
+    try {
+      if (this.options.signal?.aborted) {
+        this.cause = 'cancelled';
+        this.exit = { status: null, signal: 'SIGTERM' };
+        throw this.failure();
+      }
+
+      let inputFd: number | undefined;
       try {
-        child = spawn(binary, [...args], {
-          cwd: options.cwd,
-          env: options.env,
-          detached: !options.inheritGroup,
-          shell: false,
-          stdio: [
-            inputFd ?? 'pipe',
-            options.inherit ? 'inherit' : 'pipe',
-            options.inherit ? 'inherit' : 'pipe',
-          ],
-        });
-      } finally {
-        if (inputFd !== undefined) {
-          fs.closeSync(inputFd);
+        inputFd = this.openInput();
+      } catch (error) {
+        this.cause = 'input-failure';
+        throw error;
+      }
+
+      try {
+        this.child = this.spawn(args, inputFd);
+      } catch {
+        this.cause = 'spawn-failure';
+        throw this.failure();
+      }
+
+      this.observe(this.child);
+
+      if (this.options.signal) {
+        abortListener = addAbortListener(this.options.signal, () => this.stop('cancelled'));
+      }
+
+      if (this.options.timeout !== null) {
+        timer = setTimeout(() => this.stop('timeout'), this.options.timeout);
+      }
+
+      if (this.cleanupFailures.size > 0) {
+        this.stop('cleanup-failure');
+      }
+
+      await Promise.race([this.exited.promise, this.stopped.promise]);
+      await this.confirmTermination();
+      await this.drain(this.child);
+
+      if (this.cleanupFailures.size > 0) {
+        this.cause ??= 'cleanup-failure';
+      }
+
+      if (this.cause) {
+        throw this.failure();
+      }
+
+      return Buffer.concat(this.output).toString('utf8');
+    } finally {
+      clearTimeout(timer);
+      abortListener?.[Symbol.dispose]();
+      this.done = true;
+      this.detach();
+      this.finishEvents();
+    }
+  }
+
+  private observe(child: ChildProcess): void {
+    child.once('spawn', this.onSpawn);
+    child.on('error', this.onError);
+    child.once('exit', this.onExit);
+    child.once('close', this.onClose);
+    child.stdout?.on('data', this.onStdout).on('error', this.onStreamError);
+    child.stderr?.on('data', this.onStderr).on('error', this.onStreamError);
+    child.stdin?.on('error', ignoreStdinError);
+
+    if (child.pid && !this.options.inheritGroup) {
+      try {
+        const identity = processIdentity(child.pid);
+
+        if (!identity || identity.group !== child.pid || identity.session !== child.pid) {
+          throw Error('process-group-identity-unavailable');
+        }
+
+        this.group = new OwnedProcessGroup(child.pid, identity.start);
+      } catch {
+        this.cleanupFailures.add('group-identity-unavailable');
+      }
+    }
+
+    child.stdin?.end(this.options.input);
+  }
+
+  private detach(): void {
+    this.child
+      ?.off('spawn', this.onSpawn)
+      .off('error', this.onError)
+      .off('exit', this.onExit)
+      .off('close', this.onClose);
+    this.child?.stdout?.off('data', this.onStdout).off('error', this.onStreamError);
+    this.child?.stderr?.off('data', this.onStderr).off('error', this.onStreamError);
+    // A pending stdin write can still emit EPIPE after its owner destroys the stream.
+  }
+
+  private readonly onSpawn = () => {
+    this.spawnObserved = true;
+
+    if (!this.stopRequested) {
+      this.state({ state: 'running' });
+    }
+  };
+
+  private readonly onError = () => {
+    if (!this.spawnObserved) {
+      this.cause ??= 'spawn-failure';
+    } else {
+      this.stop('process-error');
+    }
+  };
+
+  private readonly onExit = (status: number | null, signal: NodeJS.Signals | null) => {
+    if (this.exit) {
+      return;
+    }
+
+    this.exit = { status, signal };
+
+    if (signal !== null) {
+      this.cause ??= 'signal';
+    } else if (status !== 0) {
+      this.cause ??= status === null ? 'process-error' : 'nonzero-exit';
+    }
+
+    this.exited.resolve();
+  };
+
+  private readonly onClose = (status: number | null, signal: NodeJS.Signals | null) => {
+    this.onExit(status, signal);
+    this.closeObserved = true;
+    this.closed.resolve();
+  };
+
+  private readonly onStdout = (value: Buffer) => this.consume('stdout', value);
+  private readonly onStderr = (value: Buffer) => this.consume('stderr', value);
+  private readonly onStreamError = () => this.stop('process-error');
+
+  private consume(stream: 'stdout' | 'stderr', value: Buffer): void {
+    queueScheduler.schedule(() =>
+      this.activity.next(Object.freeze({ type: 'activity', stream, bytes: value.length })),
+    );
+
+    if (this.outputStopped) {
+      return;
+    }
+
+    this.bytes += value.length;
+
+    if (this.bytes > (this.options.maxBuffer ?? defaultBufferBytes)) {
+      this.outputStopped = true;
+      this.stop('output-limit');
+      return;
+    }
+
+    if (stream === 'stdout') {
+      this.output.push(value);
+    } else if (this.options.controlledFailureCodes) {
+      this.stderr.push(value);
+    }
+
+    try {
+      this.options.output?.(value);
+    } catch {
+      this.outputStopped = true;
+      this.stop('output-handler');
+    }
+  }
+
+  private groupActive(): boolean | undefined {
+    try {
+      return this.group?.active();
+    } catch (error) {
+      this.cleanupFailures.add(
+        error instanceof ProcessGroupIdentityChanged
+          ? 'group-identity-changed'
+          : 'group-inspection-failed',
+      );
+    }
+  }
+
+  private signalChild(signal: NodeJS.Signals, groupActive: boolean | undefined): void {
+    try {
+      if (groupActive) {
+        this.group?.signal(signal);
+      } else if (!this.exit && !this.cleanupFailures.has('group-identity-changed')) {
+        this.child?.kill(signal);
+      }
+    } catch (error) {
+      this.cleanupFailures.add(
+        error instanceof ProcessGroupIdentityChanged ? 'group-identity-changed' : 'signal-failed',
+      );
+    }
+  }
+
+  private async confirmTermination(): Promise<void> {
+    const escalateAt = performance.now() + terminationGraceMs;
+    const confirmBy = escalateAt + confirmationGraceMs;
+    const attempted = new Set<string>();
+
+    do {
+      const groupActive = this.groupActive();
+
+      if (this.exit && (groupActive === false || !this.group)) {
+        if (this.cleanupFailures.has('group-identity-unavailable')) {
+          this.cleanupFailures.add('group-drain-unconfirmed');
+        }
+
+        return;
+      }
+
+      if (this.exit && this.cleanupFailures.has('group-identity-changed')) {
+        break;
+      }
+
+      if (groupActive && this.exit) {
+        this.stop('descendants');
+      }
+
+      if (groupActive || (groupActive === undefined && !this.exit)) {
+        const signal = performance.now() >= escalateAt ? 'SIGKILL' : 'SIGTERM';
+        const attempt = (groupActive ? 'group' : 'leader') + ':' + signal;
+
+        if (!attempted.has(attempt)) {
+          attempted.add(attempt);
+          this.signalChild(signal, groupActive);
         }
       }
-      const output: Buffer[] = [];
-      const stderr: Buffer[] = [];
-      let bytes = 0,
-        uncertain = false,
-        spawnError = false;
-      let forced: NodeJS.Timeout | undefined;
-      const kill = (signal: NodeJS.Signals) => {
-        if (child.pid) {
-          try {
-            process.kill(options.inheritGroup ? child.pid : -child.pid, signal);
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
-              uncertain = true;
-            }
-          }
-        }
-      };
-      const cancel = () => {
-        uncertain = true;
-        kill('SIGTERM');
-        forced ??= setTimeout(() => kill('SIGKILL'), 5000);
-      };
-      const timer = options.timeout === null ? undefined : setTimeout(cancel, options.timeout);
-      options.signal?.addEventListener('abort', cancel, { once: true });
-      child.stdout?.on('data', (value: Buffer) => {
-        bytes += value.length;
 
-        if (bytes > (options.maxBuffer ?? 1024 * 1024)) {
-          cancel();
-        } else {
-          output.push(value);
-          try {
-            options.output?.(value);
-          } catch {
-            cancel();
-          }
-        }
-      });
-      child.stderr?.on('data', (value: Buffer) => {
-        bytes += value.length;
+      await delay(confirmationIntervalMs);
+    } while (performance.now() < confirmBy);
 
-        if (bytes > (options.maxBuffer ?? 1024 * 1024)) {
-          cancel();
-        } else {
-          if (options.controlledFailureCodes) {
-            stderr.push(value);
-          }
+    if (this.group || this.cleanupFailures.has('group-identity-unavailable')) {
+      this.cleanupFailures.add('group-drain-unconfirmed');
+    }
+  }
 
-          try {
-            options.output?.(value);
-          } catch {
-            cancel();
-          }
-        }
-      });
-      child.on('error', () => {
-        spawnError = true;
-      });
-      child.stdin?.on('error', () => {
-        /* EPIPE is settled by the child's exit result. */
-      });
-      child.stdin?.end(options.input);
-      child.on('close', (status, signal) => {
-        if (timer) {
-          clearTimeout(timer);
-        }
+  private async drain(child: ChildProcess): Promise<void> {
+    if (this.closeObserved || (await waitForClose(this.closed.promise))) {
+      return;
+    }
 
-        if (forced) {
-          clearTimeout(forced);
-        }
+    if (!this.exit) {
+      this.cleanupFailures.add('leader-exit-unconfirmed');
+    }
 
-        options.signal?.removeEventListener('abort', cancel);
-
-        // Kill any descendants still holding this owned group after a cancelled parent exits.
-        if (uncertain) {
-          kill('SIGKILL');
+    this.cleanupFailures.add('stdio-drain-unconfirmed');
+    const streams = [child.stdin, child.stdout, child.stderr];
+    await Promise.all(
+      streams.map(async (stream) => {
+        if (stream && !stream.closed) {
+          await new Promise<void>((resolve) => {
+            stream.once('close', resolve);
+            stream.destroy();
+          });
         }
+      }),
+    );
+    child.unref();
+  }
 
-        if (spawnError || status !== 0 || signal || uncertain) {
-          reject(
-            new ProcessFailure(
-              binary,
-              status,
-              signal,
-              uncertain || spawnError || signal !== null || status === null,
-              !uncertain && !spawnError && signal === null && status !== null && status > 0
-                ? selectControlledFailureCode(
-                    Buffer.concat(output).toString('utf8'),
-                    Buffer.concat(stderr).toString('utf8'),
-                    options.controlledFailureCodes,
-                  )
-                : undefined,
-            ),
-          );
-        } else {
-          resolve(Buffer.concat(output).toString('utf8'));
+  private uncertain(): boolean {
+    return this.cause !== 'nonzero-exit' || this.stopRequested || this.cleanupFailures.size > 0;
+  }
+
+  private failure(): ManagedChildFailure {
+    const status = this.exit?.status ?? null;
+    const signal = this.exit?.signal ?? null;
+    const uncertain = this.uncertain();
+    const controlledCode =
+      !uncertain && status !== null && status > 0
+        ? selectControlledFailureCode(
+            Buffer.concat(this.output).toString('utf8'),
+            Buffer.concat(this.stderr).toString('utf8'),
+            this.options.controlledFailureCodes,
+          )
+        : undefined;
+    return new ManagedChildFailure(
+      this.binary,
+      status,
+      signal,
+      uncertain,
+      controlledCode,
+      this.cause ?? 'process-error',
+      Object.freeze([...this.cleanupFailures]),
+    );
+  }
+
+  private finishEvents(): void {
+    const terminal: ManagedChildState = this.cause
+      ? {
+          state: 'failed',
+          cause: this.cause,
+          status: this.exit?.status ?? null,
+          signal: this.exit?.signal ?? null,
+          uncertain: this.uncertain(),
+          cleanupFailures: Object.freeze([...this.cleanupFailures]),
         }
-      });
+      : { state: 'completed' };
+    this.state(terminal);
+    queueScheduler.schedule(() => {
+      this.activity.complete();
+      this.states.complete();
     });
   }
+}
+
+function operation(
+  events$: Observable<ManagedChildEvent>,
+  result: Promise<string>,
+  requestCancel: (() => void) | undefined,
+): ManagedChildOperation {
+  const settled = () => {
+    requestCancel = undefined;
+  };
+  // Event-only observers may follow the result after it settles.
+  void result.then(settled, settled);
+  return { events$, result, cancel: () => requestCancel?.() };
+}
+
+function ignoreStdinError(): void {
+  // EPIPE is settled by the child's exit result.
 }

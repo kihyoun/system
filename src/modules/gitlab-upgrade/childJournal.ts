@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { processIdentity } from '../../common/runtime/processGroup';
+export { activeGroup } from '../../common/runtime/processGroup';
 export interface ProcessIdentity {
   state: string;
   group: number;
@@ -7,28 +9,8 @@ export interface ProcessIdentity {
 }
 export const uptime = (): number => Number(fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0]);
 export function stat(pid: number): ProcessIdentity | null {
-  try {
-    const raw = fs.readFileSync('/proc/' + pid + '/stat', 'utf8'),
-      fields = raw.slice(raw.lastIndexOf(')') + 2).split(' ');
-    return { state: fields[0], group: Number(fields[2]), start: fields[19] };
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-
-    if (code === 'ENOENT' || code === 'ESRCH') {
-      return null;
-    }
-
-    throw error;
-  }
-}
-export function activeGroup(group: number): boolean {
-  return fs
-    .readdirSync('/proc')
-    .filter((name) => /^\d+$/.test(name))
-    .some((name) => {
-      const row = stat(Number(name));
-      return !!row && row.group === group && row.state !== 'Z';
-    });
+  const identity = processIdentity(pid);
+  return identity ? { state: identity.state, group: identity.group, start: identity.start } : null;
 }
 export function record(filename: string, value: unknown): void {
   const temporary = filename + '.' + process.pid + '.tmp';
