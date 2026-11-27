@@ -131,7 +131,8 @@ const fields: Record<DockerKind, Record<string, string>> = {
     labels: '.Config.Labels',
     image: '.Image',
     imageReference: '.Config.Image',
-    configuredMounts: '.HostConfig.Mounts',
+    // Docker omits Mounts when a container has no API-configured mounts.
+    configuredMounts: '(index .HostConfig "Mounts")',
     status: '.State.Status',
     running: '.State.Running',
     paused: '.State.Paused',
