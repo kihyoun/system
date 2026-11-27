@@ -165,8 +165,8 @@ sudo env GITLAB_SSH_BIND=127.0.0.1:2222 GITLAB_REGISTRY_BIND=127.0.0.1:5050 \
   system-bootstrapper install --checkout "$PWD" \
   --controller "$CONTROLLER_RELEASE" --wizard "$WIZARD_RELEASE" \
   --persistence-env /etc/system-bootstrapper/persistence.env
-sudo docker ps
-sudo docker logs system_bootstrapper_1
+sudo system-bootstrapper status
+sudo system-bootstrapper logs controller
 ```
 
 Das Installationsprogramm prüft Quellcode, exakten Controller und passenden Wizard,
@@ -234,7 +234,7 @@ HTTPS-Routing übernimmt. Rufen Sie für diese Neuinstallation nicht Seed auf.
 Halten Sie SSH-Zugriff und externe Einschränkung während des Dienststarts aufrecht. Auf dem Server:
 
 ```bash
-sudo docker ps
+sudo system-bootstrapper status
 sudo docker exec system_web_1 nginx -t
 curl --resolve www.example.com:443:127.0.0.1 -I https://www.example.com/
 curl --resolve gitlab.example.com:443:127.0.0.1 -I https://gitlab.example.com/users/sign_in

@@ -75,6 +75,18 @@ application-defined and may include account identifiers or request payloads.
 Avoid logging secrets, sensitive query parameters or unnecessary personal data;
 application owners must inspect their actual image and format.
 
+For routine troubleshooting on the platform host, use these read-only checks:
+
+```sh
+sudo system-bootstrapper status
+sudo system-bootstrapper logs controller --lines 60
+```
+
+The CLI shows selected events with timestamps and severity and counts suppressed
+lines. Logs cover bounded snapshots of managed platform stdout/stderr. For
+application-owned logs, Docker daemon events or GitLab's internal log files,
+use the corresponding service's own tools and keep raw output private.
+
 The default local diagnostic retention budget is `json-file`, **10 MiB per file,
 three files per container**, rotating oldest files as new output fills the budget.
 This is a size/count policy, approximately 30 MiB plus Docker bookkeeping and

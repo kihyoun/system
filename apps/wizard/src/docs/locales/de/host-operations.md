@@ -85,6 +85,20 @@ erfassen. Vermeiden Sie Geheimnisse, sensible Query-Parameter und unnötige
 personenbezogene Daten in Protokollen; Anwendungseigentümer müssen ihr tatsächliches
 Image und Format prüfen.
 
+Verwenden Sie für die regelmäßige Fehlersuche auf dem Plattform-Host diese
+Prüfungen mit Lesezugriff:
+
+```sh
+sudo system-bootstrapper status
+sudo system-bootstrapper logs controller --lines 60
+```
+
+Die CLI zeigt ausgewählte Ereignisse mit Zeitstempel und Schweregrad und zählt
+ausgeblendete Zeilen. Die Protokolle umfassen begrenzte Ausschnitte aus
+stdout/stderr der verwalteten Plattform. Verwenden Sie für Anwendungsprotokolle,
+Docker-Daemon-Ereignisse und interne GitLab-Protokolle die Werkzeuge des
+jeweiligen Dienstes und halten Sie die Rohdaten privat.
+
 Das Standardbudget für lokale Diagnoseprotokolle ist `json-file`, **10 MiB je
 Datei und drei Dateien je Container**. Neue Ausgabe verdrängt bei Erreichen des
 Budgets die ältesten Dateien. Die Größen-/Anzahlrichtlinie ergibt ungefähr 30 MiB

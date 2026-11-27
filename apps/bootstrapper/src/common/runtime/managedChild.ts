@@ -20,7 +20,7 @@ export interface ChildOptions {
   controlledFailureCodes?: Readonly<Record<string, string>>;
   inherit?: boolean;
   /** Receives bounded stdout/stderr for an owned diagnostic artifact. */
-  output?: (chunk: Buffer) => void;
+  output?: (chunk: Buffer, stream: 'stdout' | 'stderr') => void;
   /** A verified upgrade supervisor already owns and journals this process group. */
   inheritGroup?: boolean;
 }
@@ -411,7 +411,7 @@ class ChildExecution {
     }
 
     try {
-      this.options.output?.(value);
+      this.options.output?.(value, stream);
     } catch {
       this.outputStopped = true;
       this.stop('output-handler');

@@ -21,13 +21,13 @@ aus Kapitel 0.
 6. Prüfe in der Ubuntu-Konsole:
 
    ```bash
-   sudo docker ps
+   sudo system-bootstrapper status runners
+   sudo system-bootstrapper logs runners
    ```
 
-   Bei einer Anzahl von 1 sollte `runner_docker_1` vorhanden sein. Ein laufender
-   Container allein bestätigt keine erfolgreiche Registrierung. Nach der Registrierung
-   meldet der Bootstrapper `Runner runner-docker-1 registered.` oder beim Prüfen
-   einer bestehenden Registrierung `Runner runner-docker-1 verified.`.
+   Bei einer Anzahl von 1 sollte der gemeinsame Pool `runner/1` anzeigen.
+   Der Protokollausschnitt kann Fehler beim Abrufen von Jobs zeigen.
+   Prüfe die Registrierung in GitLab.
 7. Melde dich als Administrator bei GitLab an und prüfe **System Bootstrapper Docker
    pool** unter **Admin → CI/CD → Runners**. Die verbundenen Runner-Manager müssen
    online sein. Projekte können diesen Instanz-Runner verwenden, wenn Instanz-Runner

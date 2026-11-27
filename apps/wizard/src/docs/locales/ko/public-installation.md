@@ -157,8 +157,8 @@ sudo env GITLAB_SSH_BIND=127.0.0.1:2222 GITLAB_REGISTRY_BIND=127.0.0.1:5050 \
   system-bootstrapper install --checkout "$PWD" \
   --controller "$CONTROLLER_RELEASE" --wizard "$WIZARD_RELEASE" \
   --persistence-env /etc/system-bootstrapper/persistence.env
-sudo docker ps
-sudo docker logs system_bootstrapper_1
+sudo system-bootstrapper status
+sudo system-bootstrapper logs controller
 ```
 
 설치 프로그램은 소스, 정확한 컨트롤러 및 일치하는 Wizard를 검증하고 공개 이미지를 다운로드하여
@@ -227,7 +227,7 @@ HTTP 모드에서는 비활성이지만 HTTPS를 활성화할 때 그대로 복�
 서비스가 시작되는 동안 SSH 접근과 외부 제한을 유지하세요. 서버에서 실행하세요.
 
 ```bash
-sudo docker ps
+sudo system-bootstrapper status
 sudo docker exec system_web_1 nginx -t
 curl --resolve www.example.com:443:127.0.0.1 -I https://www.example.com/
 curl --resolve gitlab.example.com:443:127.0.0.1 -I https://gitlab.example.com/users/sign_in

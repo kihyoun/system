@@ -185,11 +185,11 @@ The Bootstrapper initially starts the Wizard and Sync access point. GitLab is no
 fully configured at this stage. Image downloads and later GitLab initialization
 still take time; a public release removes the source build, not service startup.
 
-Check the containers and view the startup output with:
+Check managed services and recent startup events:
 
 ```bash
-sudo docker ps
-sudo docker logs system_bootstrapper_1
+sudo system-bootstrapper status
+sudo system-bootstrapper logs controller
 ```
 
 **Keep an Ubuntu console open under WSL** while using the platform. A running
@@ -386,7 +386,7 @@ alone does not change the server configuration.
 GitLab's first startup may take several minutes. Check its status in Ubuntu:
 
 ```bash
-sudo docker ps
+sudo system-bootstrapper status gitlab
 ```
 
 The GitLab container should eventually report `healthy`. Then open
@@ -603,8 +603,8 @@ sudo env GITLAB_SSH_BIND=127.0.0.1:2222 GITLAB_REGISTRY_BIND=127.0.0.1:5050 \
   system-bootstrapper install --checkout "$PWD" \
   --controller "$CONTROLLER_RELEASE" --wizard "$WIZARD_RELEASE" \
   --persistence-env /etc/system-bootstrapper/persistence.env
-sudo docker ps
-sudo docker logs system_bootstrapper_1
+sudo system-bootstrapper status
+sudo system-bootstrapper logs controller
 ```
 
 The installer validates the source, exact controller and matching Wizard,
@@ -672,7 +672,7 @@ HTTPS routing takes over. Do not invoke Seed to perform this fresh setup.
 Keep SSH access and the external restriction while services start. On the server:
 
 ```bash
-sudo docker ps
+sudo system-bootstrapper status
 sudo docker exec system_web_1 nginx -t
 curl --resolve www.example.com:443:127.0.0.1 -I https://www.example.com/
 curl --resolve gitlab.example.com:443:127.0.0.1 -I https://gitlab.example.com/users/sign_in
@@ -1483,13 +1483,12 @@ Use the image settings from chapter 0 for the local test.
 6. Check the Ubuntu console:
 
    ```bash
-   sudo docker ps
+   sudo system-bootstrapper status runners
+   sudo system-bootstrapper logs runners
    ```
 
-   With a count of 1, `runner_docker_1` should be present. A running container
-   alone does not confirm successful registration. After registration, the
-   Bootstrapper reports `Runner runner-docker-1 registered.`, or
-   `Runner runner-docker-1 verified.` when checking an existing registration.
+   With a count of 1, the shared pool should show `runner/1`. The log snapshot
+   can show failures while checking for jobs. Verify registration in GitLab.
 7. Sign into GitLab as an administrator and check **System Bootstrapper Docker
    pool** under **Admin → CI/CD → Runners**. Its connected runner managers must
    be online. Projects can use this instance runner when instance runners are
@@ -1699,20 +1698,28 @@ to the shared instance pool.
 
 | Observation | Next step |
 | --- | --- |
-| `localhost` does not open | Keep an Ubuntu console open and check `sudo docker ps` |
+| `localhost` does not open | Keep an Ubuntu console open and check `sudo system-bootstrapper status` and `sudo system-bootstrapper logs controller` |
 | Connect reports Network Error | Check the address through Edit: `http://localhost/sync` at local first startup, then the configured Sync domain |
 | Login is rejected | Retrieve the active values using the private local command in section 0.4; saved main settings override first-startup credentials |
 | The form contains Example values | Connect and run Fetch first; an unconnected form is not the server configuration |
 | Fetch returns 404 on a fresh instance | Reload the Wizard; both the Wizard and Sync must use versions supporting suggestions |
 | Saved Example values return | Fetch prioritizes saved settings. Correct them explicitly in the Wizard; suggestions do not overwrite existing configuration |
-| GitLab is not reachable yet | After Push triggers its automatic restart, wait for `healthy` and inspect GitLab logs if needed |
+| GitLab is not reachable yet | After Push triggers its automatic restart, wait for `healthy` using `sudo system-bootstrapper status gitlab`; check `sudo system-bootstrapper logs gitlab` if needed |
 | Four configured runner containers appear as one GitLab runner | Open the runner detail page and inspect **Runner managers**; the shared pool has one entry with independent manager system IDs |
 | Startup reports missing persistent storage | Check the selected mode and directory; mount an explicitly selected live volume instead of changing modes to bypass its guard |
 | A pipeline waits for its runner after a GitLab restart | Register checks the pool and updates managed internal IP endpoints to the stable Docker service name |
 | A pipeline cannot resolve `registry.localhost` | Run `sudo system-bootstrapper host-bootstrap prepare-local --checkout "$PWD"` again in Ubuntu; WSL may reset local hosts entries at startup |
 | MongoDB fails before database initialization | Run `system-bootstrapper host-bootstrap container-preflight --checkout "$PWD"` on the daemon host; distinguish CPU, Ubuntu upstream kernel and image execution using the [host operations guide](HOST_OPERATIONS.md) |
 | Container logs have no verified rotation | Inspect the exact containers with `system-bootstrapper host-bootstrap log-policy --checkout "$PWD"`; apply and verify the bounded policy through a deliberate deployment, with no assumed maximum age |
-| `docker ps` shows no separate Sync Node container | Expected: Node runs inside the Bootstrapper container. `system_sync_1` is the NGINX access point at first startup |
+| Status shows no separate Sync Node service | Node runs inside the Controller. At first startup, `sync` is the NGINX access point |
+
+If the CLI or platform is unavailable, use Docker directly on the daemon host.
+Keep raw logs private. They can contain operator or request data.
+
+```bash
+sudo docker ps -a
+sudo docker logs --tail 60 system_bootstrapper_1
+```
 
 See [Prepare-Host.md](../Prepare-Host.md) for further technical details.
 

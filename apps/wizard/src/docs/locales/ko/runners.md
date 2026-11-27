@@ -17,12 +17,12 @@ GitLab 12 이미지는 이 절차를 지원하지 않습니다. 로컬 테스트
 6. Ubuntu 콘솔을 확인하세요.
 
    ```bash
-   sudo docker ps
+   sudo system-bootstrapper status runners
+   sudo system-bootstrapper logs runners
    ```
 
-   개수가 1이면 `runner_docker_1`이 있어야 합니다. 컨테이너가 실행 중이라는 사실만으로
-   등록 성공이 확인되지는 않습니다. 등록 후 Bootstrapper는 `Runner runner-docker-1 registered.`를,
-   기존 등록을 확인할 때는 `Runner runner-docker-1 verified.`를 보고합니다.
+   개수가 1이면 공유 풀에 `runner/1`이 표시되어야 합니다. 최근 로그로 작업
+   조회 실패를 확인할 수 있습니다. 등록 여부는 GitLab에서 확인하세요.
 7. 관리자로 GitLab에 로그인하고 **Admin → CI/CD → Runners**에서 **System Bootstrapper Docker
    pool**을 확인하세요. 연결된 Runner 관리자는 온라인 상태여야 합니다. 프로젝트에서
    인스턴스 Runner를 활성화하면 이 인스턴스 Runner를 사용할 수 있습니다.

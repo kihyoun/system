@@ -153,11 +153,11 @@ Bootstrapper는 먼저 Wizard와 Sync 접속점을 시작합니다.
 이미지 다운로드와 이후 GitLab 초기화에는 여전히 시간이 걸립니다.
 공개 릴리스는 소스 빌드를 없애지만 서비스 시작 시간까지 없애지는 않습니다.
 
-컨테이너와 시작 출력을 확인하세요.
+관리되는 서비스와 최근 시작 이벤트를 확인하세요.
 
 ```bash
-sudo docker ps
-sudo docker logs system_bootstrapper_1
+sudo system-bootstrapper status
+sudo system-bootstrapper logs controller
 ```
 
 플랫폼을 사용하는 동안 **WSL의 Ubuntu 콘솔을 열어 두세요**.
@@ -348,7 +348,7 @@ Wizard는 인증된 Sync 설정을 가져오지 않고 공개된 이 파일을 �
 GitLab 최초 시작에는 몇 분이 걸릴 수 있습니다. Ubuntu에서 상태를 확인하세요.
 
 ```bash
-sudo docker ps
+sudo system-bootstrapper status gitlab
 ```
 
 GitLab 컨테이너는 최종적으로 `healthy`를 보고해야 합니다.

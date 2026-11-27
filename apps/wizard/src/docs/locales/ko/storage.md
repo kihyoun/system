@@ -58,7 +58,16 @@ PERSISTENT_UUID=REPLACE_WITH_EXISTING_FILESYSTEM_UUID
 SEED_MOUNT=/media/bootstrapper-backup
 SEED_DIR=/media/bootstrapper-backup/seed
 SEED_UUID=REPLACE_WITH_BACKUP_FILESYSTEM_UUID
+SEED_RETENTION=all
 ```
+
+기본값 `all`은 모든 세대를 보존합니다. `SEED_RETENTION=1`은 검증된
+최신 관리 세대를 보존하며, 더 큰 양의 정수를 설정하면 그 수만큼
+보존합니다. 이전 백업 쌍이 만료되려면 새 조정 백업 쌍의 완료 조건을
+충족해야 합니다. 보호된 세대, 과거 세대 및 검증할 수 없는 세대는 설정한
+한도와 관계없이 매체에 남습니다.
+[물리적 복구 계약](RECOVERY_CONTRACT.md#seed-integrity-and-retention)에서
+세대 보호 및 삭제 규칙을 확인하세요.
 
 Harvest 또는 복원 전에 해당 기존 파일시스템을 의도적으로 마운트하고 `seed`
 디렉터리를 만드세요. `SEED_MOUNT`는 의도한 마운트 대상을 요구합니다. 마운트가

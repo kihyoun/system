@@ -207,6 +207,8 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
         '  restore             Restore a completed Seed into fresh storage [--json]\n' +
         '  cleanup             Inventory or remove verified disposable CI resources\n' +
         '  runtime-version     Read the running Controller version from its image\n' +
+        '  status [SERVICE]    Show local managed service state and health [--json]\n' +
+        '  logs SERVICE        Show recent safe service log events [--lines N] [--json]\n' +
         '  --version           Print the installed CLI version\n' +
         '  --help              Show this help\n\n' +
         '  start / stop        Start or stop the host platform\n' +

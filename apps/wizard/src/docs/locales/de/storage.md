@@ -66,7 +66,17 @@ Ergänzen Sie das Sicherungsziel bei Bedarf in derselben privaten Auswahldatei:
 SEED_MOUNT=/media/bootstrapper-backup
 SEED_DIR=/media/bootstrapper-backup/seed
 SEED_UUID=REPLACE_WITH_BACKUP_FILESYSTEM_UUID
+SEED_RETENTION=all
 ```
+
+Die Voreinstellung `all` behält jede Generation. Mit `SEED_RETENTION=1`
+bleibt die neueste geprüfte verwaltete Generation erhalten. Eine größere
+positive Ganzzahl behält entsprechend mehr Generationen. Ein koordiniertes
+Paar muss zuerst seine eigenen Abschlussbedingungen erfüllen, bevor ein
+früheres Paar ablaufen kann. Geschützte, historische und nicht überprüfbare
+Generationen bleiben unabhängig vom Grenzwert auf dem Medium. Der
+[Vertrag zur physischen Wiederherstellung](RECOVERY_CONTRACT.md#seed-integrity-and-retention)
+beschreibt, wie Generationen geschützt werden und wann eine Löschung zulässig ist.
 
 Hängen Sie dieses vorhandene Dateisystem bewusst ein und erstellen Sie vor
 Harvest oder der Wiederherstellung sein Verzeichnis `seed`. `SEED_MOUNT`

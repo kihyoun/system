@@ -144,15 +144,15 @@ dieser Kaltsicherung nicht verfügbar.
 
 Harvest kopiert `/srv`, `/ssl` und den eingehängten Certbot-Konto-/Erneuerungszustand
 in ein neues privates Zwischenverzeichnis. Flüchtige Unix-Sockets, FIFOs und
-Geräteknoten werden ausgeschlossen; Dienste erstellen ihre Prozessendpunkte
-neu. Ein Manifest zeichnet alle Dateiprüfsummen, Eigentümer, Berechtigungen,
-Symlink-Ziele sowie die GitLab-Versions-/Editionsreferenz und die
-Image-Inhalts-ID auf. Die zwischengespeicherten Nutzdaten werden geprüft, bevor
+Geräteknoten werden ausgeschlossen. Dienste erstellen ihre Prozessendpunkte
+neu. Das Manifest erfasst die SHA-256-Dateiprüfsummen, Eigentümer,
+Berechtigungen, Symlink-Ziele sowie die genaue GitLab-Image-Referenz und
+Inhalts-ID. Neue Manifeste erfassen außerdem Dateiänderungszeiten und die
+Zuordnung der Generation. Die vorbereiteten Nutzdaten werden geprüft, bevor
 `seed/current`, ein atomarer Link auf einen abgeschlossenen
-`seed/snapshots/<generation>`, veröffentlicht wird. Frühere Snapshots und alte
-`seed/srv`- / `seed/ssl`-Bäume bleiben erhalten. Sie werden nicht automatisch
-bereinigt; stellen Sie Platz für den neuen Snapshot bereit. Ein Kopierfehler
-lässt den vorherigen abgeschlossenen Snapshot ausgewählt. Nach einem nachweislich beendeten
+`seed/snapshots/<generation>`, veröffentlicht wird. Ein Kopierfehler lässt
+den vorherigen abgeschlossenen Snapshot ausgewählt.
+Nach einem nachweislich beendeten
 Harvest wird GitLab wieder aufgenommen, wenn es vorher lief. Wenn ein nachweislich beendeter
 Dienststopp fehlschlägt und der Container noch läuft, fordert Harvest alle aktivierten
 Dienste zum erneuten Start auf. Ein Start des bereits laufenden Containers würde diese
@@ -183,6 +183,38 @@ noch im Zustand „created“ ist, kann später anlaufen. Prüfen Sie, ob Launch
 daemonverwalteter Hilfscontainer, alle GitLab-Stopp- oder Übertragungsvorgänge und etwaige
 Erneuerungen beendet sind, bevor Sie GitLab wieder aufnehmen oder eine eigene veraltete
 Sperre entfernen. Erheben Sie kein Zwischenverzeichnis `.harvest-*` zu `current` .
+
+### Seed-Integrität und Aufbewahrung
+
+Harvest prüft die vorherige verwaltete Generation, bevor es unveränderte
+Dateiinhalte über Hardlinks wiederverwendet. Der native Kopiervorgang
+vergleicht Inhalt und Attribute und erhält Änderungszeiten, Unix-Eigentümer,
+Berechtigungen, ACLs und erweiterte Attribute. Die Wiederherstellung kopiert
+die Daten mit eigenen Inodes in einen neuen Live-Speicher und gleicht das
+Manifest mit den wiederhergestellten Daten ab, bevor sie die Startsperre
+aufhebt. Behandeln Sie abgeschlossene Generationen als schreibgeschützte
+Wiederherstellungseingaben.
+
+Planen Sie Platz für die erste vollständige Sicherung und für Dateien ein,
+die sich bei späteren Sicherungen ändern. Eine fehlgeschlagene Übertragung
+lässt frühere Daten unverändert. Historische versionsgebundene Manifeste
+bleiben lesbar und werden von der automatischen Aufbewahrung ausgenommen.
+
+Mit `SEED_RETENTION=all` bleiben alle Generationen erhalten. Eine positive
+Zahl bezeichnet die Anzahl der geprüften Generationen, die für die
+verwaltete Aufbewahrung infrage kommen. `1` wählt den neuesten geprüften
+Ersatz. Harvest erhält unvollständige, beschädigte, fremde und historische
+Daten. Die separate Ausmusterung einer koordinierten Sicherung erfordert
+zusätzlich eine geprüfte Konfigurations-ZIP und den nachgewiesenen Abschluss
+ihres Sicherungshelfers. Ein zuvor abgeschlossenes verwaltetes Paar kann
+danach ablaufen, wenn es außerhalb des Aufbewahrungslimits liegt. Seine
+Konfigurations-ZIP bleibt separat verfügbar.
+
+Um weitere Generationen zu schützen, tragen Sie vor Harvest deren Namen
+zeilenweise in die private Datei `keep-generations` unter `SEED_DIR` ein.
+Verwenden Sie Namen aus `SEED_DIR/snapshots` und den Dateimodus `0600`.
+Upgrade-Paare und andere ausdrücklich geschützte Paare bleiben unabhängig
+von der Aufbewahrungsanzahl erhalten.
 
 ### Aus dem Wizard oder auf dem Host ausführen
 

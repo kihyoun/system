@@ -66,11 +66,10 @@ keine Wizard-Submodulinhalte und sind daher kein vollständiger rekursiver Check
 Aufbewahrte Wizard-Release-Referenzen machen den festgelegten Gitlink öffentlich abrufbar,
 ohne den Wizard-Standardbranch zu ändern.
 
-Checken Sie für 2.0.0 und spätere Releases mit gemeinsamen Quellen die exakt
-aufgezeichnete System-Revision aus. Wizard ist darin ein reguläres Verzeichnis:
-Vergleichen Sie `git rev-parse HEAD:wizard` mit dem aufgezeichneten Wizard-Baum.
-Dieses Layout benötigt keinen separaten Wizard-Klon, keine eigene
-Quellveröffentlichung und keine Submodulinitialisierung.
+Checken Sie für Releases mit gemeinsamen Quellen die exakt aufgezeichnete
+System-Revision aus. Vergleichen Sie den angegebenen `wizardSourceTree` mit
+`git rev-parse HEAD:wizard` bei `system-monorepo-v1` oder
+`git rev-parse HEAD:apps/wizard` bei `system-monorepo-v2`.
 
 Installieren Sie einen frischen Host mit der [Schnellinstallation](QUICKSTART.md), die
 ihre Laufzeit vorbereitet. Schließen Sie beim ausdrücklichen Weg zuerst die
@@ -82,6 +81,30 @@ Referenzen allein bewahren keine Image-Inhalte: Halten Sie geprüfte Image-Archi
 oder stellen Sie die Wiederherstellbarkeit öffentlicher/privater Registries während des benötigten Zeitraums sicher.
 
 ## Vertrauenswürdige Veröffentlichung und Wiederholungsverhalten
+
+Die geschützte Pipeline des Standardbranches liest `VERSION` aus dem
+akzeptierten Commit. Sie veröffentlicht beide geprüften Images unter
+`vMAJOR.MINOR.PATCH` und dem bestehenden Tag `sha-<commit>-job-<candidate-job>`.
+Beispielsweise verwendet ein Release mit `VERSION` gleich `2.1.0` die Tags
+`systembootstrapper/system:v2.1.0` und `systembootstrapper/wizard:v2.1.0` in den
+offiziellen Repositories. Installation, Upgrade und Wiederherstellung verwenden
+die Manifest-Digests aus den akzeptierten Release-Metadaten. Bestehende
+öffentliche Releases behalten ihre ursprünglichen Tags.
+
+Rufen Sie auf dem installierten Host `system-bootstrapper runtime-version` auf,
+um die semantische Version des aktiven Controller-Images zu sehen. Eine
+nicht verfügbare Version wird als `null` ausgegeben. Die Fußzeile des Wizards
+zeigt außerdem seine eigene Build-Revision und Build-Zeit in UTC. Das CLI-Paket
+gibt seine eigene Version mit `system-bootstrapper --version` aus.
+
+Beide Repositories werden vor dem ersten Push auf widersprüchliche Tags geprüft.
+Ein erneuter Lauf ergänzt fehlende Tags, nachdem er vorhandene Tags geprüft hat.
+Ein neuer Kandidat mit anderem Digest erfordert eine neue geprüfte Version.
+GitLab führt die Veröffentlichungen des Projekts nacheinander aus. Schützen Sie
+in beiden Ziel-Repositories semantische Tags und Kandidaten-Tags mit dem
+Muster für unveränderliche Tags `^(v[0-9]+\.[0-9]+\.[0-9]+|sha-[a-f0-9]{40}-job-[0-9]+)$`
+vor Schreibzugriffen außerhalb dieses Projekts.
+Siehe [Docker-Hub-Einstellungen für die Änderbarkeit von Tags](https://docs.docker.com/docker-hub/repos/manage/hub-images/immutable-tags/).
 
 Erforderliche Komponenten-, Browser-, Kandidatenimage- und kurzlebige Plattformprüfungen,
 geprüfter Merge, Prüfungen nach dem Merge, öffentliche Image-Kopie und Quellcodespiegel

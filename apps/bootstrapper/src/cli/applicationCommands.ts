@@ -4,6 +4,12 @@ import path from 'node:path';
 /** Thin command adapters. Every operation belongs to its shared feature module. */
 export async function applicationCommand(command: string, args: string[]): Promise<boolean> {
   switch (command) {
+    case 'status':
+    case 'logs': {
+      const { main } = await import('../modules/service-observation/entry.js');
+      await main(command, args);
+      return true;
+    }
     case 'runtime-version': {
       if (args.length) {
         throw Error('unexpected-runtime-version-arguments');

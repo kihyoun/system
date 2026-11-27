@@ -158,11 +158,11 @@ Der Bootstrapper startet zunächst den Wizard und den Sync-Zugangspunkt. GitLab 
 diesem Zeitpunkt noch nicht vollständig konfiguriert. Image-Downloads und die spätere GitLab-Initialisierung
 brauchen weiterhin Zeit; ein öffentliches Release erspart den Quellcode-Build, nicht den Dienststart.
 
-Prüfen Sie die Container und sehen Sie sich die Startausgabe an mit:
+Prüfen Sie die verwalteten Dienste und ihre letzten Startereignisse:
 
 ```bash
-sudo docker ps
-sudo docker logs system_bootstrapper_1
+sudo system-bootstrapper status
+sudo system-bootstrapper logs controller
 ```
 
 **Lassen Sie unter WSL eine Ubuntu-Konsole geöffnet**, während Sie die Plattform verwenden. Ein laufender
@@ -361,7 +361,7 @@ allein ändert die Serverkonfiguration nicht.
 GitLabs erster Start kann mehrere Minuten dauern. Prüfen Sie den Status in Ubuntu:
 
 ```bash
-sudo docker ps
+sudo system-bootstrapper status gitlab
 ```
 
 Der GitLab-Container sollte schließlich `healthy` melden. Öffnen Sie dann

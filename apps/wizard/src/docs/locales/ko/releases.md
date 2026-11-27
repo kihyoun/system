@@ -59,10 +59,10 @@ git ls-tree HEAD wizard
 완전한 재귀 체크아웃이 아닙니다. 보존된 Wizard 릴리스 참조를 통해
 Wizard 기본 브랜치를 변경하지 않고 고정된 gitlink를 공개적으로 가져올 수 있습니다.
 
-2.0.0 이후 공통 소스 릴리스에서는 기록된 정확한 System 리비전을 체크아웃하세요.
-Wizard는 해당 커밋의 일반 디렉터리입니다. `git rev-parse HEAD:wizard`를 기록된
-Wizard 트리와 비교하세요. 이 레이아웃에는 별도 Wizard 복제, 소스 공개 또는
-서브모듈 초기화가 필요하지 않습니다.
+공통 소스 릴리스에서는 기록된 정확한 System 리비전을 체크아웃하세요.
+보고된 `wizardSourceTree`를 `git rev-parse HEAD:wizard`의 결과와
+비교하세요(`system-monorepo-v1`). `git rev-parse HEAD:apps/wizard`는
+`system-monorepo-v2`에서 사용합니다.
 
 새 호스트는 런타임을 준비하는 [빠른 시작](QUICKSTART.md)으로 설치하세요. 명시적 경로는
 먼저 [호스트 런타임 준비](../Prepare-Host.md#prepare-the-host-operations-runtime)를 완료한 뒤 매니페스트의
@@ -73,6 +73,28 @@ Wizard 트리와 비교하세요. 이 레이아웃에는 별도 Wizard 복제, �
 필요한 복구 기간 동안 공개/비공개 레지스트리를 복구할 수 있도록 준비하세요.
 
 ## 신뢰할 수 있는 공개 및 재시도 동작
+
+보호된 기본 브랜치 파이프라인은 승인된 커밋에서 `VERSION`을 읽습니다.
+검사한 두 이미지를 `vMAJOR.MINOR.PATCH` 및 기존
+`sha-<commit>-job-<candidate-job>` 태그로 공개합니다. 예를 들어 `VERSION`이
+`2.1.0`인 릴리스는 공식 저장소의 `systembootstrapper/system:v2.1.0`과
+`systembootstrapper/wizard:v2.1.0`을 사용합니다. 설치, 업그레이드 및 복구는
+승인된 릴리스 메타데이터의 매니페스트 다이제스트를 사용합니다. 기존 공개
+릴리스는 원래 태그를 유지합니다.
+
+설치된 호스트에서 `system-bootstrapper runtime-version`을 실행하면 현재
+Controller 이미지의 시맨틱 버전을 확인할 수 있습니다. 버전을 확인할 수
+없으면 `null`을 표시합니다. Wizard 하단에는 자체 빌드 리비전과 UTC 빌드
+시각도 표시됩니다. CLI 패키지 자체 버전은 `system-bootstrapper --version`으로
+확인할 수 있습니다.
+
+첫 푸시 전에 두 저장소에서 태그 충돌을 확인합니다. 다시 실행하면 이미
+존재하는 태그를 검증한 뒤 누락된 태그를 추가합니다. 다이제스트가 다른 새
+후보에는 검토된 새 버전이 필요합니다. GitLab은 프로젝트의 게시 작업을
+순차 실행합니다. 대상 저장소 두 곳에서 변경 불가능한 태그 패턴
+`^(v[0-9]+\.[0-9]+\.[0-9]+|sha-[a-f0-9]{40}-job-[0-9]+)$`으로 시맨틱 태그와
+후보 태그를 보호하여 이 프로젝트 밖에서 변경되지 않도록 하세요.
+[Docker Hub 태그 변경 가능 여부 설정](https://docs.docker.com/docker-hub/repos/manage/hub-images/immutable-tags/)을 참조하세요.
 
 필수 구성 요소, 브라우저, 후보 이미지 및 일회용 플랫폼 검사,
 검토된 병합, 병합 후 검사, 공개 이미지 복사 및 소스 미러링은 GitLab에서 수행합니다.

@@ -24,6 +24,38 @@ system-bootstrapper --version
 Displaying help, the version or the welcome banner requires no installation
 configuration, network connection or host tools and changes no platform state.
 
+## Service status and recent logs
+
+Run these commands on the platform host with access to the local Docker daemon.
+They also work before Sync is configured and after a managed service stops.
+
+```sh
+sudo system-bootstrapper status
+sudo system-bootstrapper status gitlab --json
+sudo system-bootstrapper logs controller --lines 60
+sudo system-bootstrapper logs web --json
+```
+
+The service names are `controller`, `wizard`, `web`, `sync`, `gitlab` and
+`runners`. With no service argument, status lists all six. It shows presence,
+Docker state, health if defined, restart count and known exit conditions.
+The Sync entry is the first-start NGINX access point. The API runs inside the
+Controller. A running runner manager can still need registration in GitLab.
+
+Logs accept 1–200 recent lines per instance and default to 60. The command shows
+UTC timestamps, severity, recognized event summaries and the number of
+suppressed lines in the selected snapshot. For multiple runner managers it
+reports up to eight and counts any additional instances. An absent service
+produces an empty observation, even before first startup. The commands exit 1
+when the inspection fails or a log snapshot is unavailable or changed during
+the read. Invalid arguments exit 2. Readable and JSON output use the same
+observations.
+
+Neither command reads a remote Docker context or changes services. Log events
+omit raw messages, credentials, network addresses and request parameters.
+If more detail is needed, use the handbook's independent Docker fallback on
+the daemon host and keep raw output private.
+
 Storage operations require the installation's explicit persistence and Seed
 selectors, native Docker tools and the accepted controller image. Prepare these
 inputs using the host instructions before maintenance. A missing backup medium or
