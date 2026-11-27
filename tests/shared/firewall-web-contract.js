@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { fixture, owned, probe } = require('../e2e/firewall-web');
+const { fixture, owned, manage, probe, verifierSmoke } = require('../e2e/firewall-web');
 const { LABEL } = require('./disposable-candidate');
 
 const hex = digit => digit.repeat(64);
@@ -197,4 +197,20 @@ test('the normal candidate runs the firewall check after HTTPS preparation and a
     recovery() { order.push('recovery'); },
   });
   assert.deepEqual(order, ['start', 'smoke', 'platform', 'acme', 'prepare-https', 'apply', 'guided-ci', 'cleanup', 'recovery']);
+});
+
+
+test('verify the real web helper layout and native namespace commands in the socket-free verifier', async () => {
+  assert.deepEqual(await manage({ action: 'module-smoke' }, require('node:path').resolve(__dirname,
+    '../../apps/bootstrapper/dist')), { loaded: true });
+  const verifier = image('1');
+  const candidate = { async inner(args, options) {
+    assert(args.includes(verifier) && args.includes('--read-only') && args.includes('--cap-drop'));
+    assert.equal(args[args.indexOf('--network') + 1], 'none');
+    assert(!args.includes('--cap-add') && !args.includes('--privileged') && !args.includes('--mount'));
+    assert(args.at(-1).includes("modules = '/system/apps/bootstrapper/dist'"));
+    assert.deepEqual(JSON.parse(options.input), { action: 'module-smoke' });
+    return '{"loaded":true}';
+  } };
+  await verifierSmoke(candidate, verifier);
 });

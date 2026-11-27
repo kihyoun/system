@@ -82,7 +82,7 @@ async function owned(candidate, acme) {
 
 // Runs in the exact verified DinD namespace. The production renderer is used
 // unchanged. A distinct fixture table records only the single HTTPS translation.
-async function manage(input, modules = '/system/dist') {
+async function manage(input, modules = '/system/apps/bootstrapper/dist') {
   const assert = require('node:assert/strict');
   const fs = require('node:fs');
   const { isIPv4 } = require('node:net');
@@ -91,6 +91,16 @@ async function manage(input, modules = '/system/dist') {
   const { FirewallNetworkDiscovery } = require(modules + '/modules/firewall/networkDiscovery');
   const { renderFirewall, firewallTable } = require(modules + '/modules/firewall/rules');
   const { nativeProcess } = require(modules + '/common/runtime/process');
+  if (input.action === 'module-smoke') {
+    assert([FirewallKernel, defaultPolicy, FirewallNetworkDiscovery, renderFirewall, nativeProcess.run]
+      .every(helper => typeof helper === 'function') && typeof firewallTable === 'string');
+    for (const [program, flags] of [['unshare', ['--map-root-user', '--net', '--mount', '--user', '--fork']],
+      ['nsenter', ['--target', '--net']]]) {
+      const help = nativeProcess.run(program, ['--help'], { timeout: 5000, maxBuffer: 65536 }).stdout;
+      assert(flags.every(flag => help.includes(flag)), 'firewall-verifier-helper-unavailable');
+    }
+    return { loaded: true };
+  }
   assert(fs.readlinkSync('/proc/self/ns/net') === input.netns &&
     /^[a-f0-9]{24}$/.test(input.id) &&
     [input.destination, input.gateway, input.source].every(isIPv4));
@@ -212,6 +222,19 @@ async function probe(input) {
   return { reachable: true };
 }
 
+const script = fn => 'let raw="";process.stdin.on("data",c=>raw+=c);process.stdin.on("end",async()=>{' +
+  'try{process.stdout.write(JSON.stringify(await (' + fn.toString() + ')(JSON.parse(raw))));}' +
+  'catch{process.exitCode=1;}});';
+
+async function verifierSmoke(candidate, image) {
+  const output = await candidate.inner([
+    'run', '--rm', '--pull', 'never', '-i', '--network', 'none', '--read-only',
+    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '128m', '--cpus', '0.5',
+    '--pids-limit', '24', '--entrypoint', 'node', image, '-e', script(manage),
+  ], { ...transport, input: JSON.stringify({ action: 'module-smoke' }) });
+  assert.deepEqual(JSON.parse(output), { loaded: true }, 'firewall-verifier-module-layout-invalid');
+}
+
 async function fixture(candidate, acme, continueCi) {
   const identity = await owned(candidate, acme);
   const inspect = async (kind, ...ids) => JSON.parse(await candidate.inner([kind, 'inspect', ...ids], transport));
@@ -237,9 +260,6 @@ async function fixture(candidate, acme, continueCi) {
   const [verifier] = await inspect('image', image);
   assert(verifier.Id === image && !Object.keys(verifier.Config.Volumes || {}).length, 'firewall-candidate-owner-invalid');
 
-  const script = fn => 'let raw="";process.stdin.on("data",c=>raw+=c);process.stdin.on("end",async()=>{' +
-    'try{process.stdout.write(JSON.stringify(await (' + fn.toString() + ')(JSON.parse(raw))));}' +
-    'catch{process.exitCode=1;}});';
   const launch = async (network, fn, args, admin = false) => JSON.parse(await candidate.inner([
     'run', '--rm', '--pull', 'never', '-i', '--network', network, '--read-only',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '128m', '--cpus', '0.5',
@@ -305,4 +325,4 @@ async function fixture(candidate, acme, continueCi) {
   }
 }
 
-module.exports = { fixture, owned, manage, probe };
+module.exports = { fixture, owned, manage, probe, verifierSmoke };

@@ -46,6 +46,7 @@ async function run(candidate) {
   const archive=await ownedVerifier(candidate);
   await candidate.inner(['load'],{inputFile:archive.archive,timeout:300000,boundedTransport:true});
   await verifyImage(candidate,archive);
+  await require('./firewall-web').verifierSmoke(candidate,archive.id);
   const output=await candidate.inner(['run','--rm','--pull','never','--network','none','--read-only',
     '--memory','256m','--cpus','1','--pids-limit','128',
     '--cap-drop','ALL','--cap-add','SYS_ADMIN','--cap-add','NET_ADMIN','--cap-add','NET_BIND_SERVICE',
