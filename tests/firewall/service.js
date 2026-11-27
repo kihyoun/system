@@ -111,3 +111,42 @@ test('real CLI verification validates candidate policy without selecting any liv
   assert.equal(value.valid,true);
   assert.match(value.sha256,/^[a-f0-9]{64}$/);
 });
+
+test('release gate requires a sanitized proof from the matching source and job', (t) => {
+  const { requireFirewallCandidate, firewallStage } = require(source + 'proof');
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'firewall-proof-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const runId='a'.repeat(24), rev='b'.repeat(40), base=path.join(root,'test-results/e2e',runId);
+  requireFirewallCandidate(root,2,3,rev);
+  fs.mkdirSync(path.join(root,'apps/bootstrapper/src/modules/firewall'),{recursive:true});
+  fs.writeFileSync(path.join(root,'apps/bootstrapper/src/modules/firewall/rules.ts'),'tracked feature');
+  fs.mkdirSync(base,{recursive:true});
+  const proof={
+    runId, sourceRevision:rev, fullAcceptance:true, ciIdentity:{projectId:2,candidateJobId:3},
+    results:[{name:firewallStage,status:'passed'}],
+    evidence:{firewallNative:{format:'system-firewall-native-v1',dualStack:true,preDnat:true,
+      repliesAndDhcp:true,selfExemption:true,originalBanExpiry:true,whitelistIsolation:true,
+      localOriginBlocked:true,migrationRollback:true}},
+  };
+  const filename=path.join(base,'results.json');
+  fs.writeFileSync(filename,JSON.stringify(proof));
+  assert.doesNotThrow(()=>requireFirewallCandidate(root,2,3,rev));
+  assert.throws(()=>requireFirewallCandidate(root,2,4,rev),/required-proof-unavailable/);
+  proof.evidence.firewallNative.preDnat=false;
+  fs.writeFileSync(filename,JSON.stringify(proof));
+  assert.throws(()=>requireFirewallCandidate(root,2,3,rev),/required-proof-unavailable/);
+});
+
+test('sudo without trustworthy SSH session details refuses a lockout-prone change',()=>{
+  const {firewallOperator}=require(source+'operatorOrigin');
+  const stat={12:'12 (node) S 11 1 1',11:'11 (sudo) S 10 1 1',10:'10 (sshd-session) S 1 1 1'};
+  const recognized=firewallOperator({},12,(pid)=>stat[pid]);
+  assert.deepEqual(recognized,{sshSessionUnverified:true});
+  const f=fixture();
+  assert.throws(()=>f.run('apply',undefined,recognized),/ssh-session-cannot-be-verified/);
+  assert.equal(f.applied.length,0);
+  assert.throws(()=>f.run('apply',undefined,{sshConnection:'192.0.2.5 55000 192.0.2.1 2222'}),/lock-out-ssh/);
+  f.run('apply');
+  assert.throws(()=>f.run('ban',{address:'192.0.2.5'},{sshConnection:'192.0.2.5 55000 192.0.2.1 2222'}),
+    /would-ban-ssh-session/);
+});

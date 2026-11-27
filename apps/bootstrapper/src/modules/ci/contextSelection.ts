@@ -144,6 +144,8 @@ export function contextSelection(layoutValue: unknown) {
         '.dockerignore',
         'tests/e2e/acme-host-runtime.js',
         'tests/e2e/cleanup-native-fixture.js',
+        'tests/firewall/namespace.js',
+        'tests/firewall/legacyFixture.js',
       ].includes(name)
     );
   };

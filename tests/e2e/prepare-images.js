@@ -32,7 +32,7 @@ const defaults={
 function identifiers(env=process.env){
   if(!/^\d+$/.test(env.CI_PROJECT_ID||'')||!/^\d+$/.test(env.CI_JOB_ID||'')||!(/^[a-f0-9]{40}$/.test(env.CI_COMMIT_SHA||'')))throw Error('Valid CI source and job identifiers required.');
   const suffix=env.CI_PROJECT_ID+'-'+env.CI_JOB_ID;
-  return {candidate:'system-platform-candidate:ci-'+suffix,wizard:'system-platform-wizard:ci-'+suffix};
+  return {candidate:'system-platform-candidate:ci-'+suffix,wizard:'system-platform-wizard:ci-'+suffix,firewall:'system-platform-firewall:ci-'+suffix};
 }
 function ciIdentity(env=process.env){
   const identity={projectId:Number(env.CI_PROJECT_ID),pipelineId:Number(env.CI_PIPELINE_ID),candidateJobId:Number(env.CI_JOB_ID)};
@@ -140,6 +140,13 @@ async function prepare(){
   require('../bootstrapper/log-rotation-docker').run({helperImage:tags.candidate});
   run(['pull',defaults.nginx]);
   require('../persistence/http01-nginx-probe').run({helperImage:tags.candidate,nginxImage:defaults.nginx});
+  const hasFirewall=trackedManifest.files.includes(contextSourcePath(sourceLayout,'src/modules/firewall/rules.ts'));
+  if(hasFirewall){
+    if(!trackedManifest.files.includes('tests/firewall/namespace.js'))throw Error('firewall-native-fixture-required');
+    await build(['build','--provenance=false','--sbom=false','--target','firewall-verifier',...ownerLabels,
+      '--label','org.system-bootstrapper.source-tree='+sourceTree,
+      '-f',contextSourcePath(sourceLayout,controllerDockerfile),'-t',tags.firewall,'-'],archive);
+  }
   const context=fs.mkdtempSync(path.join(output,'wizard-context-'));
   try{
     for(const file of snapshot.files){const name=path.join(context,file.path);fs.mkdirSync(path.dirname(name),{recursive:true});fs.writeFileSync(name,Buffer.from(file.content,'base64'),{mode:file.mode==='100755'?0o755:0o644});}
@@ -170,7 +177,7 @@ async function prepare(){
   for(const image of Object.values(defaults))run(['pull',image]);
   verifyPreparedTrust(tags);
   const images={};
-  for(const [role,reference] of Object.entries({...tags,...Object.fromEntries(Object.entries(defaults).filter(([role])=>role!=='daemon'))})){
+  for(const [role,reference] of Object.entries({...Object.fromEntries(Object.entries(tags).filter(([role])=>role!=='firewall'||hasFirewall)),...Object.fromEntries(Object.entries(defaults).filter(([role])=>role!=='daemon'))})){
     const id=execFileSync('docker',['image','inspect','--format','{{.Id}}',reference],{encoding:'utf8'}).trim();
     if(!/^sha256:[a-f0-9]{64}$/.test(id))throw Error('Invalid inspected image identity.');
     const filename=path.join(output,role+'.tar');run(['image','save','--output',filename,reference]);images[role]={id,archive:filename};
@@ -183,8 +190,8 @@ async function prepare(){
   if(acmeRenewalAcceptance)require('./local-acme').validate({acmeImages});
   const spec={sourceRevision:process.env.CI_COMMIT_SHA,sourceTree,wizardSourceRevision:snapshot.sourceRevision,
     sourceLayout,wizardSourceTree,sharedSourceBundle,ciIdentity:identity,buildMetadata:{controller:controllerMetadata,wizard:wizardMetadata},
-    guidedPreviewAcceptance:true,guidedPreviewSettings,configurationExporter,recoveryAcceptance,privateWizardRecovery,acmeRenewalAcceptance,acmeImages,daemonImage:defaults.daemon,images:Object.fromEntries(Object.entries(images).filter(([role])=>!['helper','previousGitlab','previousRunner','previousHelper','proxy'].includes(role))),
-    cleanupImages,publicUpgrade, supportImages:{...publicUpgrade.images,proxy:images.proxy,helper:images.helper,previousGitlab:images.previousGitlab,previousRunner:images.previousRunner,previousHelper:images.previousHelper},gitlabUpgradeAcceptance:true,representativeMigration:true,fullAcceptance:true,readinessMilliseconds:600000};
+    guidedPreviewAcceptance:true,guidedPreviewSettings,configurationExporter,recoveryAcceptance,privateWizardRecovery,acmeRenewalAcceptance,acmeImages,daemonImage:defaults.daemon,images:Object.fromEntries(Object.entries(images).filter(([role])=>!['helper','previousGitlab','previousRunner','previousHelper','proxy','firewall'].includes(role))),
+    ...(hasFirewall?{firewallVerifier:images.firewall}:{}),cleanupImages,publicUpgrade, supportImages:{...publicUpgrade.images,proxy:images.proxy,helper:images.helper,previousGitlab:images.previousGitlab,previousRunner:images.previousRunner,previousHelper:images.previousHelper},gitlabUpgradeAcceptance:true,representativeMigration:true,fullAcceptance:true,readinessMilliseconds:600000};
   fs.writeFileSync(path.join(output,'spec.json'),JSON.stringify(spec,null,2)+'\n',{mode:0o600});
   console.log('Prepared pinned full-platform candidate images for '+process.env.CI_COMMIT_SHA);
 }

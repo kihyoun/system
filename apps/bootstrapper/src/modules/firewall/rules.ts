@@ -124,7 +124,7 @@ export function renderFirewall(
   const lines: string[] = [];
   const dynamic = 'flags dynamic,timeout; size ' + firewallSetCapacity + ';';
   const staticSets = ['outside', 'public', 'restricted', 'trusted4', 'trusted6', 'self4', 'self6'];
-  const chainNames = ['ingress', 'in4', 'in6', 'reject4', 'reject6'];
+  const chainNames = ['ingress', 'in4', 'in6', 'local4', 'local6', 'reject4', 'reject6'];
 
   if (existing) {
     lines.push(
@@ -198,9 +198,18 @@ export function renderFirewall(
     }
 
     if (policy.enabled && (family === 4 ? policy.ipv4 : policy.ipv6)) {
+      const local = 'local' + family,
+        ip = familyName[family];
       lines.push(
-        rule('ingress', 'iifname @outside meta nfproto ipv' + family + ' jump in' + family),
+        rule('ingress', 'iifname @outside meta nfproto ipv' + family + ' goto in' + family),
+        rule('ingress', ip + ' daddr @self' + family + ' goto ' + local),
         ...chains(family, policy.threshold, policy.banSeconds),
+        rule(local, 'ct state established,related return'),
+        rule(local, 'meta l4proto != { tcp, udp } return'),
+        rule(local, ip + ' saddr @trusted' + family + ' tcp dport @restricted return'),
+        rule(local, 'tcp dport @public return'),
+        rule(local, 'udp dport @public return'),
+        rule(local, 'goto reject' + family),
       );
     }
   }

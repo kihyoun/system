@@ -7,7 +7,10 @@ const { spawn, execFileSync, execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { once } = require('node:events');
 const run = promisify(execFile);
-const native = '../../apps/bootstrapper/dist/modules/firewall/';
+const path = require('node:path');
+const installed = path.join(__dirname, '../../dist/modules/firewall');
+const native = fs.existsSync(path.join(installed, 'kernel.js'))
+  ? installed + '/' : '../../apps/bootstrapper/dist/modules/firewall/';
 const { FirewallKernel } = require(native + 'kernel');
 const { defaultPolicy, whitelistEntry } = require(native + 'policy');
 const { renderFirewall } = require(native + 'rules');
@@ -63,7 +66,7 @@ async function verify() {
     'process.stdout.write("private-peer"); process.stdin.resume();'], {stdio:['pipe','pipe','inherit']});
   const childClosed=once(peer,'close');
   try {
-    const [ready]=await once(peer.stdout,'data');
+    const [ready]=await once(peer.stdout,'data',{signal:AbortSignal.timeout(5000)});
     assert.equal(String(ready),'private-peer');
     const pid=peer.pid;
     assert.notEqual(namespace('net',pid),namespace('net'));
@@ -118,6 +121,10 @@ async function verify() {
     assert.equal(await connection(4,22,'192.0.2.4'),'blocked');
     assert(!kernel.inspect().bans.some((ban)=>ban.address==='192.0.2.4'));
     assert.equal(await connection(4,80,'192.0.2.4'),'allowed');
+    const local=async(port)=>(await run(process.execPath,['-e',tcpClient,'192.0.2.1',String(port)],{timeout:5000})).stdout;
+    assert.equal(await local(80),'allowed');
+    assert.equal(await local(22),'blocked');
+    assert(!kernel.inspect().bans.some((ban)=>ban.address==='192.0.2.1'));
 
     const remote=spawn('nsenter',['-t',String(pid),'-n',process.execPath,'-e',
       'require("node:net").createServer(s=>s.end("peer reply")).listen(8443,"192.0.2.2",()=>process.stdout.write("ready"));'],
@@ -131,6 +138,18 @@ async function verify() {
       remote.kill();
     }
 
+    const forwarded = await tcp('192.0.2.1', 8088);
+    handlers.push(forwarded);
+    execFileSync('nft',['-f','-'],{input:[
+      'add table ip fixture_dnat',
+      'add chain ip fixture_dnat ingress { type nat hook prerouting priority dstnat; }',
+      'add rule ip fixture_dnat ingress tcp dport 15432 dnat to 192.0.2.1:8088',
+    ].join('\n')+'\n'});
+    assert.equal(await connection(4,15432,'192.0.2.4'),'blocked');
+    assert(!kernel.inspect().bans.some((ban)=>ban.address==='192.0.2.4'));
+    execFileSync('nft',['-f','-'],{input:'add rule ip fixture_dnat ingress tcp dport 443 dnat to 192.0.2.1:8088\n'});
+    assert.equal(await connection(4,443,'192.0.2.4'),'allowed');
+
     const update={...policy,banSeconds:7200,threshold:3,
       whitelist:[whitelistEntry({network:'192.0.2.2/31'}),whitelistEntry({network:'2001:db8::2/127'})]};
     kernel.apply(renderFirewall(update,observed,true));
@@ -140,8 +159,11 @@ async function verify() {
     assert.equal(await connection(4,22,'192.0.2.2'),'allowed');
     assert.equal(await connection(6,2222,'2001:db8::2'),'allowed');
     assert(status.packets>0);
-    assert.equal(new Set(status.blocked).size,4);
-    console.log('PASS private dual-stack nftables enforcement, self-address separation, DHCP clients, replies and ban continuity.');
+    assert.equal(new Set(status.blocked).size,5);
+    assert(inNamespace('nft',['list','table','ip','fixture_dnat']).includes('15432'));
+    require('./legacyFixture').run();
+    console.log(JSON.stringify({format:'system-firewall-native-v1',dualStack:true,preDnat:true,
+      repliesAndDhcp:true,selfExemption:true,originalBanExpiry:true,whitelistIsolation:true,localOriginBlocked:true,migrationRollback:true}));
   } finally {
     handlers.forEach(server=>server.close());
     peer.stdin.end();

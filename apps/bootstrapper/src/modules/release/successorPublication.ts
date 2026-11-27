@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
+import { requireFirewallCandidate } from '../firewall/proof';
 import { createEvidence } from './evidence';
 import { checkoutIdentity, imageId, record, wizardImageRevision } from './sourceIdentity';
 import type { Environment, Execute, SuccessorRelease } from './types';
@@ -20,6 +21,7 @@ export function publishSuccessor(
 ): SuccessorRelease {
   const { context, candidates, validateEvidence } = evidence;
   const ci = context(env);
+  requireFirewallCandidate(root, ci.projectId, ci.candidateJobId, ci.sourceRevision);
   const receipts = candidates(path.join(root, 'test-results/e2e'), ci);
 
   if (receipts.length !== 1) {

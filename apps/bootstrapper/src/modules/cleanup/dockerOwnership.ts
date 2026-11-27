@@ -22,7 +22,7 @@ export const runnerCacheName =
 const jobContainer =
   /^system-(documentation|codeql|tests|wizard-browser|candidate-check)-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/;
 const jobImage =
-  /^system-(codeql|component-tests|wizard-browser|wizard-standalone|candidate|platform-candidate|platform-wizard):ci-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/;
+  /^system-(codeql|component-tests|wizard-browser|wizard-standalone|candidate|platform-candidate|platform-wizard|platform-firewall):ci-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/;
 
 const producerKinds: Record<string, string> = {
   tests: 'isolated',
@@ -33,6 +33,7 @@ const producerKinds: Record<string, string> = {
   candidate: 'candidate-image',
   'platform-candidate': 'platform',
   'platform-wizard': 'platform',
+  'platform-firewall': 'platform',
 };
 
 export interface JobDockerName {

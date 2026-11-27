@@ -289,6 +289,8 @@ class Candidate {
     });
     if(cleanupProof)await this.stage('cleanup-native-controlled-growth',()=>cleanupProof.run(this));
     if(this.cleanupOnly)return;
+    if(this.spec.firewallVerifier&&!this.spec.restore)await this.stage('firewall-native-private-ingress',
+      ()=>require('../e2e/firewall-native').run(this));
     await this.stage('bootstrap',async()=>{
       if(this.spec.restore)return require('../e2e/recovery').bootstrapRestore(this);
       let config=configuration(this.spec.example,this.secrets);
@@ -627,6 +629,10 @@ function recover(report,exec=docker) {
   const images=Object.fromEntries(Object.entries(report.images||{}).filter(([role,id])=>
     ['candidate','wizard','gitlab','runner','nginx'].includes(role)&&/^sha256:[a-f0-9]{64}$/.test(id)).map(([role,id])=>[role,{id}]));
   const evidence={};
+  if(report.evidence?.firewallNative){
+    const proof=require('../e2e/firewall-native').sanitize(report.evidence.firewallNative);
+    if(proof)evidence.firewallNative=proof;
+  }
   if(report.evidence?.cleanupNative){const clean=require('../e2e/cleanup-native').sanitize(report.evidence.cleanupNative);if(clean)evidence.cleanupNative=clean;}
   if(report.evidence?.backupObserverDisconnectVerified===true)evidence.backupObserverDisconnectVerified=true;
   for(const key of ['projectId','pipelineId','failurePipelineId']) if(Number.isInteger(report.evidence?.[key])&&report.evidence[key]>0)evidence[key]=report.evidence[key];

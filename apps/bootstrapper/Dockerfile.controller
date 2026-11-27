@@ -23,7 +23,7 @@ WORKDIR /source/apps/wizard
 RUN npm ci
 RUN npm run build:config-export
 
-FROM ${IMAGE}
+FROM ${IMAGE} AS accepted-runtime
 ENV NODE_OPTIONS=--use-openssl-ca
 ARG DEBIAN_FRONTEND=noninteractive
 WORKDIR /system
@@ -44,3 +44,10 @@ RUN mv infrastructure config && ln -s config infrastructure && ln -s apps/wizard
 RUN system-bootstrapper host-bootstrap install-runtime --checkout /system
 RUN system-bootstrapper source-prepare /system --verify
 CMD ["system-bootstrapper", "lifecycle", "start", "/system"]
+
+
+# Verification-only native utilities and fixture. The published controller stays on accepted-runtime.
+FROM accepted-runtime AS firewall-verifier
+RUN apk add --no-cache nftables iproute2 util-linux util-linux-misc
+
+FROM accepted-runtime AS production
