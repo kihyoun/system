@@ -380,6 +380,11 @@ const messages: [string, string, string][] = [
     '소스 전송에 실패했습니다. 명시적으로 재개하기 전에 프로젝트 소유권과 원격 참조를 확인하세요.',
   ],
   [
+    'Use an anonymous HTTPS source repository on the standard TLS port.',
+    'Verwende ein ohne Anmeldung erreichbares HTTPS-Quellrepository am Standard-TLS-Port.',
+    '표준 TLS 포트에서 인증 없이 접근할 수 있는 HTTPS 소스 저장소를 사용하세요.',
+  ],
+  [
     'The source origin must resolve only to public network addresses.',
     'Die Quelladresse darf ausschließlich zu öffentlichen Netzwerkadressen auflösen.',
     '소스 원본 주소는 공개 네트워크 주소로만 해석되어야 합니다.',
@@ -398,6 +403,11 @@ const messages: [string, string, string][] = [
     'The source default branch changed or is unavailable. No refs were pushed; run preflight again.',
     'Der Standardzweig der Quelle hat sich geändert oder ist nicht verfügbar. Es wurden keine Referenzen gepusht; führe die Vorprüfung erneut aus.',
     '소스 기본 브랜치가 변경되었거나 사용할 수 없습니다. 참조는 푸시하지 않았습니다. 사전 검사를 다시 실행하세요.',
+  ],
+  [
+    'Source transfer finished, but temporary checkout cleanup could not be verified.',
+    'Die Quellübertragung ist abgeschlossen. Ob der temporäre Checkout entfernt wurde, ließ sich nicht bestätigen.',
+    '소스 전송은 완료되었습니다. 임시 체크아웃이 삭제되었는지는 확인할 수 없습니다.',
   ],
   [
     'Import requires a bounded source repository with at least one branch.',
