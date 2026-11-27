@@ -4,6 +4,11 @@ import { Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
 import { record } from '../release/sourceIdentity';
+import {
+  representativeEvidence,
+  selectedRestoreEvidence,
+  storageMigrationStages,
+} from '../release/storageMigrationEvidence';
 import { hostRequiredJobs, hostComponents } from '../host/releaseAuthority.service';
 import { requireValue as ensure } from '../host/install';
 import { bytesSha } from '../host/releaseSelection.service';
@@ -82,6 +87,23 @@ export class PublicUpgradePublicationService {
       rollbackVerified: true,
       runnerManagerIdentityPreserved: true,
     };
+    const groupedLayout = spec.sourceLayout === 'system-monorepo-v2';
+    const selectedRestore = groupedLayout
+      ? selectedRestoreEvidence(fixture.selectedRestore)
+      : undefined;
+    let representative;
+
+    if (groupedLayout) {
+      // Only this test-only future publication completes the pending rollback flag.
+      // The final candidate receipt is produced by the independent cold rollback.
+      const observed = record(fixture.workloadBeforeRollback);
+      representative = representativeEvidence({ ...observed, rollbackVerified: true });
+      ensure(
+        observed.rollbackVerified === false && representative && selectedRestore,
+        'public-upgrade-fixture-missing-measured-storage-evidence',
+      );
+    }
+
     const publicUpgrade: Row = {
       fromVersion: previous.version,
       toVersion: edge.to,
@@ -127,6 +149,7 @@ export class PublicUpgradePublicationService {
     }
 
     const stages = [
+      ...(groupedLayout ? storageMigrationStages : []),
       'gitlab-upgrade-migrated-data',
       'gitlab-upgrade-registry-ci',
       'gitlab-upgrade-restored-checkpoint',
@@ -146,7 +169,8 @@ export class PublicUpgradePublicationService {
         Object.entries(specImages).map(([role, value]) => [role, record(value).id]),
       ),
       evidence: {
-        gitlabUpgrade: upgrade,
+        gitlabUpgrade: { ...upgrade, ...(representative ? { representative } : {}) },
+        ...(selectedRestore ? { selectedRestore } : {}),
         publicUpgrade,
         storage: Object.fromEntries(
           [

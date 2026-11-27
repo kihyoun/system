@@ -132,6 +132,30 @@ test('representative bytes are checked around native interruption, migration and
   assert.equal(proof.bytes,2415919104);
   assert.equal(proof.interruption.previousGenerationResumed,true);
   assert.deepEqual(sanitizeEvidence(candidate.evidence.gitlabUpgrade).representative,proof);
+  const policy=require('../../apps/bootstrapper/dist/modules/release/storageMigrationEvidence');
+  const receipt={evidence:{gitlabUpgrade:candidate.evidence.gitlabUpgrade,
+    selectedRestore:{ready:true,revisionVerified:true,manifestSha256:'a'.repeat(64),
+      configurationSha256:'b'.repeat(64),gitlabImageId:candidate.evidence.gitlabUpgrade.fromImageId}},
+    results:policy.storageMigrationStages.map(name=>({name,status:'passed'}))};
+  policy.validateStorageMigration(receipt);
+  for(const corrupt of [
+    r=>r.results.pop(),
+    r=>r.results.push(r.results[0]),
+    r=>r.evidence.selectedRestore.gitlabImageId=r.evidence.gitlabUpgrade.toImageId,
+    r=>r.evidence.selectedRestore.configurationSha256='invalid',
+    r=>r.evidence.selectedRestore.revisionVerified=false,
+    r=>r.evidence.gitlabUpgrade.representative=undefined,
+    r=>r.evidence.gitlabUpgrade.representative.rollbackVerified=false,
+    r=>r.evidence.gitlabUpgrade.representative.interruption.leasesRetained=false,
+    r=>r.evidence.gitlabUpgrade.representative.transfer.milliseconds=1
+  ]){
+    const changed=structuredClone(receipt);corrupt(changed);
+    assert.throws(()=>policy.validateStorageMigration(changed),/Verified isolated restore/);
+  }
+  assert.equal(candidate.futurePublicationWorkload.rollbackVerified,false);
+  assert.equal(policy.representativeEvidence(candidate.futurePublicationWorkload),undefined);
+  assert.deepEqual(policy.selectedRestoreEvidence({...receipt.evidence.selectedRestore,privatePath:'sensitive'}),receipt.evidence.selectedRestore);
+
 });
 
 test('a declared public database migration must recover its interrupted native copy when pressure evidence is missing',async()=>{

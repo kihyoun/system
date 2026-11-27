@@ -2,11 +2,9 @@
 const {createHash}=require('node:crypto');
 const recovery=require('./recovery');
 
-const objects=4, objectBytes=576*1024**2, totalBytes=objects*objectBytes;
-const requiredFreeBytes=16*1024**3;
-const maxKiBps=64*1024, interruptedKiBps=8*1024, interruptionMilliseconds=3000;
-const boundedTransferMilliseconds=15*60*1000, requestMilliseconds=180000;
-const format='system-candidate-migration-data-v1';
+const {migrationWorkload,representativeEvidence:sanitize}=require('../../apps/bootstrapper/dist/modules/release/storageMigrationEvidence');
+const {objects,objectBytes,maxKiBps,interruptedKiBps,interruptionMilliseconds,boundedTransferMilliseconds,format}=migrationWorkload;
+const totalBytes=objects*objectBytes, requiredFreeBytes=16*1024**3, requestMilliseconds=180000;
 
 function owned(candidate){
   if(candidate.spec.representativeMigration!==true||candidate.spec.gitlabUpgradeAcceptance!==true||
@@ -146,26 +144,6 @@ function proof(original,transfer,interruption){
     sha256:createHash('sha256').update(JSON.stringify(validateObservations(original))).digest('hex'),
     transfer,interruption,baselineVerified:true,migratedVerified:true,rollbackVerified:true
   };
-}
-
-function sanitize(value){
-  const transfer=value?.transfer, interruption=value?.interruption;
-  if(value?.format!==format||value.objects!==objects||value.bytes!==totalBytes||
-    !/^[a-f0-9]{64}$/.test(value.sha256||'')||
-    ['baselineVerified','migratedVerified','rollbackVerified'].some(key=>value[key]!==true)||
-    transfer?.maxKiBps!==maxKiBps||!Number.isSafeInteger(transfer.bytes)||transfer.bytes<totalBytes||
-    !Number.isSafeInteger(transfer.milliseconds)||transfer.milliseconds<Math.floor(transfer.bytes/(maxKiBps*1024)*900)||
-    transfer.milliseconds>boundedTransferMilliseconds||
-    interruption?.maxKiBps!==interruptedKiBps||interruption.milliseconds!==interruptionMilliseconds||
-    !Number.isSafeInteger(interruption.elapsedMilliseconds)||interruption.elapsedMilliseconds<interruptionMilliseconds-250||
-    interruption.elapsedMilliseconds>30000||
-    ['nativeTimeout','checkpointUnpublished','leasesRetained','previousGenerationResumed','dataVerified']
-      .some(key=>interruption[key]!==true))return undefined;
-  return {format,objects,bytes:totalBytes,sha256:value.sha256,
-    transfer:{maxKiBps,bytes:transfer.bytes,milliseconds:transfer.milliseconds},
-    interruption:{maxKiBps:interruptedKiBps,milliseconds:interruptionMilliseconds,elapsedMilliseconds:interruption.elapsedMilliseconds,nativeTimeout:true,
-      checkpointUnpublished:true,leasesRetained:true,previousGenerationResumed:true,dataVerified:true},
-    baselineVerified:true,migratedVerified:true,rollbackVerified:true};
 }
 
 // Reuse the real session and watchdog for every command. Only the exact cold

@@ -1,6 +1,7 @@
 import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { validateStorageMigration } from './storageMigrationEvidence';
 import { imageId, positive, record, revision } from './sourceIdentity';
 import type {
   CandidateProof,
@@ -325,6 +326,10 @@ export function createEvidence(release: SecurityProfile, guided: LifecycleEviden
       ].every((key) => proof.evidence?.storage?.[key] === true)
     ) {
       throw Error('Passing local storage and external Seed recovery evidence is required.');
+    }
+
+    if (proof.sourceLayout === 'system-monorepo-v2') {
+      validateStorageMigration(proof);
     }
 
     if (proof.guidedPreviewReceipt !== undefined) {

@@ -131,6 +131,8 @@ async function run(candidate,dependencies={}){
     if(workload){
       await workload.verify(candidate,expected,dataset);
       transfer=result.transfer||transfer;
+      // The upgrade rehearsal consumes a hypothetical published release before the real rollback.
+      candidate.futurePublicationWorkload={...representative.proof(dataset,transfer,interruption),rollbackVerified:false};
     }
     runnerPromoted=await (dependencies.runnerState||runnerState)(candidate,true,runnerBefore);
     candidate.evidence.gitlabUpgrade={fromImage:release.fromImage,toImage:release.toImage,fromImageId:checked.imageIds[release.fromImage],toImageId:checked.imageIds[release.toImage],runnerImage:release.runner.toImage,runnerImageId:runnerPromoted.imageId,runnerVersion:runnerPromoted.version,fromRunnerImageId:runnerBefore.imageId,helperImageId:runnerPromoted.helperImageId,fromHelperImageId:runnerBefore.helperImageId,helperImage:release.runner.helperImage,jobCaBundleSha256:release.jobCaBundleSha256,checkpointVerified:true,migrationVerified:true,registryVerified:false,rollbackVerified:false,securityTrustVerified:false,runnerUpgradeVerified:true,runnerManagerIdentityPreserved:false};

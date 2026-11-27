@@ -643,6 +643,10 @@ function recover(report,exec=docker) {
     for(const key of ['backupOnly','originalHostRemoved','syntheticTlsVerified','acmeRenewalVerified','privateWizardPinVerified','mergeRequestRecoveryVerified','guidedBindingRestored'])if(typeof report.evidence.recovery[key]==='boolean')recovery[key]=report.evidence.recovery[key];
     if(Object.keys(recovery).length)evidence.recovery=recovery;
   }
+  if(report.evidence?.selectedRestore){
+    const selected=require('../../apps/bootstrapper/dist/modules/release/storageMigrationEvidence').selectedRestoreEvidence(report.evidence.selectedRestore);
+    if(selected)evidence.selectedRestore=selected;
+  }
   if(report.evidence?.storage){
     const storage={};for(const key of ['localLiveVerified','externalSeedRestored','backupDetached','missingBackupGuardVerified','globalLeaseVerified','invalidRestoreGuardVerified'])
       if(typeof report.evidence.storage[key]==='boolean')storage[key]=report.evidence.storage[key];

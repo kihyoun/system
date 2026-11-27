@@ -323,6 +323,7 @@ class NativeCLI {
       spec: {sourceRevision: candidate.spec.sourceRevision, sourceTree: candidate.spec.sourceTree,
         sourceLayout:candidate.spec.sourceLayout,wizardSourceTree:candidate.spec.wizardSourceTree,
         wizardSourceRevision: candidate.spec.wizardSourceRevision, ciIdentity: candidate.spec.ciIdentity, images: candidate.spec.images},
+      selectedRestore: candidate.evidence.selectedRestore, workloadBeforeRollback: candidate.futurePublicationWorkload,
       gitlabUpgrade: beforeMigration ? this.securityIdentity() : candidate.evidence.gitlabUpgrade,
       ...(beforeMigration ? {publicationMode:'future-release-before-prerequisite-v1'} : {}),guidedOrigin:candidate.guidedFixtureOrigin}));
     const mappings = [];

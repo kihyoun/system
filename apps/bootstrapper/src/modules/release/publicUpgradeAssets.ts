@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { representativeEvidence, selectedRestoreEvidence } from './storageMigrationEvidence';
 import { validateUpgradeGraph } from '../host/upgradeGraph';
 import type { AcceptedPublicMetadata } from './githubMetadata';
 import type { PublicationJob } from './githubAcceptance';
@@ -109,27 +110,35 @@ export function publicUpgradeAssets(
         'globalLeaseVerified',
         'invalidRestoreGuardVerified',
       ]),
-      gitlabUpgrade: pick(proof.evidence.gitlabUpgrade, [
-        'fromImage',
-        'toImage',
-        'fromImageId',
-        'toImageId',
-        'checkpointVerified',
-        'migrationVerified',
-        'registryVerified',
-        'rollbackVerified',
-        'runnerImage',
-        'runnerImageId',
-        'fromRunnerImageId',
-        'runnerVersion',
-        'helperImage',
-        'helperImageId',
-        'fromHelperImageId',
-        'jobCaBundleSha256',
-        'securityTrustVerified',
-        'runnerUpgradeVerified',
-        'runnerManagerIdentityPreserved',
-      ]),
+      ...(released.sourceLayout === 'system-monorepo-v2'
+        ? { selectedRestore: selectedRestoreEvidence(proof.evidence.selectedRestore) }
+        : {}),
+      gitlabUpgrade: {
+        ...pick(proof.evidence.gitlabUpgrade, [
+          'fromImage',
+          'toImage',
+          'fromImageId',
+          'toImageId',
+          'checkpointVerified',
+          'migrationVerified',
+          'registryVerified',
+          'rollbackVerified',
+          'runnerImage',
+          'runnerImageId',
+          'fromRunnerImageId',
+          'runnerVersion',
+          'helperImage',
+          'helperImageId',
+          'fromHelperImageId',
+          'jobCaBundleSha256',
+          'securityTrustVerified',
+          'runnerUpgradeVerified',
+          'runnerManagerIdentityPreserved',
+        ]),
+        ...(released.sourceLayout === 'system-monorepo-v2'
+          ? { representative: representativeEvidence(proof.evidence.gitlabUpgrade.representative) }
+          : {}),
+      },
       ...(proof.evidence.publicUpgrade
         ? {
             publicUpgrade: pick(proof.evidence.publicUpgrade, [
