@@ -28,6 +28,33 @@ interface Snapshot {
   cache: OwnedCache;
 }
 
+function volumeUsers(docker: BuildDocker, volume: string): Promise<string[]> {
+  return listBuildCaches(docker, 'container', [`volume=${volume}`]);
+}
+
+async function removeAndVerify(
+  operation: () => Promise<string>,
+  exists: () => Promise<boolean>,
+  unconfirmedCode: string,
+): Promise<void> {
+  let failure: unknown;
+  try {
+    await operation();
+  } catch (error) {
+    failure = error;
+  }
+
+  try {
+    if (!(await exists())) {
+      return;
+    }
+  } catch (error) {
+    throw failure ?? error;
+  }
+
+  throw failure ?? Error(unconfirmedCode);
+}
+
 async function cacheUsage(
   docker: BuildDocker,
   container: BuildCacheContainer,
@@ -149,7 +176,11 @@ export class BuildCleanupBackend implements CleanupBackend {
         await docker(['container', 'stop', '--time', '10', id]);
       }
 
-      await docker(['container', 'rm', id]);
+      await removeAndVerify(
+        () => docker(['container', 'rm', id]),
+        async () => (await listBuildCaches(docker, 'container', [`id=${id}`])).includes(id),
+        'ci-build-cache-container-removal-unconfirmed',
+      );
     }
 
     const current = identifyVolume(
@@ -166,7 +197,18 @@ export class BuildCleanupBackend implements CleanupBackend {
       throw Error('ci-build-cache-volume-identity-changed');
     }
 
-    await docker(['volume', 'rm', current.name]);
+    if ((await volumeUsers(docker, current.name)).length) {
+      throw Error('ci-build-cache-volume-still-attached');
+    }
+
+    await removeAndVerify(
+      () => docker(['volume', 'rm', current.name]),
+      async () =>
+        (await listBuildCaches(docker, 'volume', [`name=^${current.name}$`])).includes(
+          current.name,
+        ),
+      'ci-build-cache-volume-removal-unconfirmed',
+    );
   }
 
   private docker(context: CleanupContext): BuildDocker {
@@ -195,12 +237,16 @@ export class BuildCleanupBackend implements CleanupBackend {
           )
         : undefined;
     const exact = container?.owner === volume.owner && container.id === ids[0];
-    const usage =
-      ids.length && !exact
-        ? { protectedReason: 'BuildKit container and state ownership differ' }
-        : container
-          ? await cacheUsage(docker, container, estimate)
-          : {};
+    const attachments = await volumeUsers(docker, volume.name);
+    let usage: { estimatedBytes?: number; protectedReason?: string } = {};
+
+    if (ids.length && !exact) {
+      usage = { protectedReason: 'BuildKit container and state ownership differ' };
+    } else if (attachments.some((id) => id !== container?.id)) {
+      usage = { protectedReason: 'BuildKit state is mounted by another container' };
+    } else if (container) {
+      usage = await cacheUsage(docker, container, estimate);
+    }
 
     context.signal?.throwIfAborted();
 

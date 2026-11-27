@@ -30,7 +30,12 @@ function fixture(t) {
   const calls = [];
   const volumes = new Map();
   const containers = new Map();
-  const fault = { copy: false, removeVolume: false };
+  const fault = {
+    copy: false,
+    removeVolume: false,
+    lostRemovalResponse: false,
+    unconfirmedRemoval: false,
+  };
   const argsFor = (args, flag) => args
     .flatMap((argument, index) => argument === flag ? [args[index + 1]] : []);
   const transport = {
@@ -49,7 +54,7 @@ function fixture(t) {
         assert.ok(containers.has(id));
         if (args.includes('--filter')) {
           assert.ok(args.includes('inuse'));
-          return containers.get(id).active ? '2\n' : '0\n';
+          return containers.get(id).activityUnverified ? 'unknown' : containers.get(id).active ? '2\n' : '0\n';
         }
         return '512\n-1\n1024\n\n';
       }
@@ -64,6 +69,12 @@ function fixture(t) {
           const [field, key, value] = filter.split('=');
           if (field === 'name') {
             return new RegExp(key).test(item.Name);
+          }
+          if (field === 'volume') {
+            return item.Mounts.some(mount => mount.Name === key);
+          }
+          if (field === 'id') {
+            return item.Id === key;
           }
           assert.equal(field, 'label');
           return item.Labels?.[key] === value;
@@ -88,7 +99,14 @@ function fixture(t) {
           Id: id,
           Created: created,
           Config: { Image: buildkitImage, Labels: labels, Cmd: args.slice(-2) },
-          HostConfig: { Privileged: true },
+          HostConfig: {
+            Privileged: true,
+            NetworkMode: argsFor(args, '--network')[0],
+            NanoCpus: Number(argsFor(args, '--cpus')[0]) * 1e9,
+            Memory: Number(argsFor(args, '--memory')[0]),
+            MemorySwap: Number(argsFor(args, '--memory-swap')[0]),
+            PidsLimit: Number(argsFor(args, '--pids-limit')[0]),
+          },
           State: { Running: false },
           Mounts: [{ Name: stateName, Type: 'volume', Destination: '/var/lib/buildkit', RW: true }],
         });
@@ -114,7 +132,13 @@ function fixture(t) {
           }
           assert.ok([...containers.values()].every(container => container.Mounts[0].Name !== id));
         }
+        if (fault.unconfirmedRemoval) {
+          return '';
+        }
         assert.ok(objects.delete(id));
+        if (fault.lostRemovalResponse) {
+          throw Error('removal-response-lost');
+        }
         return '';
       }
       throw Error('unexpected Docker command: ' + args.join(' '));
@@ -159,6 +183,12 @@ test('trusted builds keep original inputs and flags, reuse owned job cache, and 
     assert.match(container.policy, /maxUsedSpace = 7516192768/);
     assert.match(container.policy, /minFreeSpace = 4294967296/);
     assert.match(container.policy, /keepDuration = "5h"/);
+    assert.match(container.policy, /max-parallelism = 2/);
+    assert.equal(container.HostConfig.NanoCpus, 2e9);
+    assert.equal(container.HostConfig.PidsLimit, 512);
+    assert.equal(container.HostConfig.Memory, 2 * 1024 ** 3);
+    assert.equal(container.HostConfig.MemorySwap, container.HostConfig.Memory);
+    assert.equal(container.HostConfig.NetworkMode, 'bridge');
   }
 
   const builds = f.calls.filter(({ args }) => args[0] === 'buildx' && args[1] === 'build');
@@ -227,5 +257,49 @@ test('an interrupted build and partial removal reconcile on subsequent inventory
   await assert.rejects(f.backend.remove(partial, f.context), /identity-or-activity-changed/);
   f.fault.removeVolume = false;
   await f.backend.remove(orphan, f.context);
+  assert.equal(f.volumes.size, 0);
+});
+
+test('reuse verifies the job-specific memory and network ceilings', async t => {
+  const f = fixture(t);
+  f.env.CI_JOB_NAME = 'test:platform-candidate';
+  await f.build();
+  await f.build({ env: { ...f.env, CI_JOB_ID: '54', CI_JOB_NAME: 'test:codeql' } });
+  const [platform, codeql] = f.containers.values();
+  assert.equal(platform.HostConfig.Memory, 6 * 1024 ** 3);
+  assert.equal(codeql.HostConfig.Memory, 4 * 1024 ** 3);
+  platform.HostConfig.Memory = codeql.HostConfig.Memory;
+  platform.HostConfig.MemorySwap = codeql.HostConfig.MemorySwap;
+  await assert.rejects(f.build(), /container-owner-mismatch/);
+  codeql.HostConfig.NetworkMode = 'host';
+  await assert.rejects(f.build({ env: { ...f.env, CI_JOB_ID: '54', CI_JOB_NAME: 'test:codeql' } }),
+    /container-owner-mismatch/);
+});
+
+test('cleanup preserves attached state and uncertain activity, then reconciles lost deletion replies', async t => {
+  const f = fixture(t);
+  await f.build();
+  const [owned] = f.containers.values();
+  const foreign = { Name: '/production', Id: 'f'.repeat(64), Mounts: owned.Mounts };
+  f.containers.set(foreign.Id, foreign);
+  const [attached] = await f.backend.inventory(f.context);
+  assert.match(attached.protectedReason, /mounted by another container/);
+  await assert.rejects(f.backend.remove(attached, f.context), /identity-or-activity-changed/);
+  assert.equal(f.calls.some(({ args }) => args[1] === 'stop'), false);
+  f.containers.delete(foreign.Id);
+
+  owned.activityUnverified = true;
+  const [unknown] = await f.backend.inventory(f.context);
+  assert.match(unknown.protectedReason, /could not be verified/);
+  owned.activityUnverified = false;
+  const [resource] = await f.backend.inventory(f.context);
+
+  f.fault.unconfirmedRemoval = true;
+  await assert.rejects(f.backend.remove(resource, f.context), /container-removal-unconfirmed/);
+  assert.equal(f.volumes.size, 1);
+  f.fault.unconfirmedRemoval = false;
+  f.fault.lostRemovalResponse = true;
+  await f.backend.remove(resource, f.context);
+  assert.equal(f.containers.size, 0);
   assert.equal(f.volumes.size, 0);
 });

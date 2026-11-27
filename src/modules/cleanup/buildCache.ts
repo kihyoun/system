@@ -16,6 +16,24 @@ const configFile = '/system-buildkitd.toml';
 const gib = 1024 ** 3;
 const dockerId = /^[a-f0-9]{64}$/;
 const ownerId = /^[a-f0-9]{32}$/;
+const cpus = 2;
+const nanoCpus = cpus * 10 ** 9;
+const pidsLimit = 512;
+const bridge = 'bridge';
+const memoryLimits = [2 * gib, 4 * gib, 6 * gib];
+
+function buildMemory(jobName: string | undefined): number {
+  switch (jobName) {
+    case 'test:platform-candidate':
+      return memoryLimits[2];
+    case 'test:codeql':
+    case 'test:candidate-image':
+    case 'test:wizard-browser':
+      return memoryLimits[1];
+    default:
+      return memoryLimits[0];
+  }
+}
 
 export type BuildDocker = (args: string[], overrides?: Partial<ChildOptions>) => Promise<string>;
 
@@ -63,6 +81,7 @@ function cachePolicy(env: NodeJS.ProcessEnv): string {
   return [
     '[worker.oci]',
     '  gc = true',
+    `  max-parallelism = ${cpus}`,
     '  reservedSpace = 0',
     `  maxUsedSpace = ${maximum * gib}`,
     `  minFreeSpace = ${minimumFree * gib}`,
@@ -92,6 +111,7 @@ export interface BuildCacheContainer {
   job: string;
   owner: string;
   policy: string;
+  memoryBytes: number;
   running: boolean;
 }
 
@@ -143,6 +163,7 @@ export function identifyContainer(
 ): BuildCacheContainer | undefined {
   const container = record(input);
   const config = record(container.Config);
+  const host = record(container.HostConfig);
   const labels = record(config.Labels);
   const job = labels[jobLabel];
   const owner = labels[ownerLabel];
@@ -163,7 +184,13 @@ export function identifyContainer(
     typeof container.Id !== 'string' ||
     !dockerId.test(container.Id) ||
     config.Image !== buildkitImage ||
-    record(container.HostConfig).Privileged !== true ||
+    host.Privileged !== true ||
+    host.NetworkMode !== bridge ||
+    host.NanoCpus !== nanoCpus ||
+    host.PidsLimit !== pidsLimit ||
+    typeof host.Memory !== 'number' ||
+    !memoryLimits.includes(host.Memory) ||
+    host.MemorySwap !== host.Memory ||
     container.Name !== '/' + builderName(authority, project, job) ||
     !Array.isArray(config.Cmd) ||
     config.Cmd.length !== 2 ||
@@ -184,6 +211,7 @@ export function identifyContainer(
     job,
     owner,
     policy,
+    memoryBytes: host.Memory,
     running,
   };
 }
@@ -232,9 +260,16 @@ function labels(authority: string, project: string, job: string, owner: string):
 
 async function ensureBuilder(
   docker: BuildDocker,
-  context: { authority: string; project: string; job: string; directory: string; policy: string },
+  context: {
+    authority: string;
+    project: string;
+    job: string;
+    directory: string;
+    policy: string;
+    memoryBytes: number;
+  },
 ): Promise<string> {
-  const { authority, project, job, directory, policy } = context;
+  const { authority, project, job, directory, policy, memoryBytes } = context;
   const name = builderName(authority, project, job);
   const state = volumeName(name);
   const policyHash = createHash('sha256').update(policy).digest('hex');
@@ -282,6 +317,16 @@ async function ensureBuilder(
           name,
           '--privileged',
           '--init',
+          '--network',
+          bridge,
+          '--cpus',
+          String(cpus),
+          '--memory',
+          String(memoryBytes),
+          '--memory-swap',
+          String(memoryBytes),
+          '--pids-limit',
+          String(pidsLimit),
           '--log-driver',
           'local',
           '--log-opt',
@@ -316,7 +361,8 @@ async function ensureBuilder(
     container.id !== id ||
     container.job !== job ||
     container.owner !== volume.owner ||
-    container.policy !== policyHash
+    container.policy !== policyHash ||
+    container.memoryBytes !== memoryBytes
   ) {
     throw Error('ci-build-cache-container-owner-mismatch');
   }
@@ -368,6 +414,7 @@ export async function buildWithJobCache(
       job,
       directory,
       policy: cachePolicy(env),
+      memoryBytes: buildMemory(env.CI_JOB_NAME),
     });
     const client = builderName(authority, project, job);
     await docker([
