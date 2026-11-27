@@ -10,8 +10,12 @@ or starts a platform automatically.
 From a clean committed checkout, with Node, Git, tar and Docker available:
 
 ```sh
-system-bootstrapper source-prepare
-system-bootstrapper ci prepare-context "$PWD"
+npm ci --ignore-scripts --no-audit --no-fund
+npm run build
+node dist/cli/main.js project-ci package "$PWD" "$PWD/assets/cli-companion"
+export SYSTEM_CLI_ARTIFACT="$PWD/assets/cli-companion/systembootstrapper-cli-$(cat VERSION).tgz"
+node dist/cli/main.js source-prepare "$PWD"
+node dist/cli/main.js ci prepare-context "$PWD"
 docker build -f tests/Dockerfile -t system-component-tests - < .test-context/context.tar
 docker run --rm --network none system-component-tests all
 docker run --rm --network none system-component-tests sync
