@@ -67,8 +67,8 @@ async function main() {
   const cleanupOnly=process.argv[2]==='cleanup-native'&&process.argv.length===4;
   if(!cleanupOnly&&process.argv.length!==3) throw new Error('spec-required');
   const spec=JSON.parse(fs.readFileSync(process.argv[cleanupOnly?3:2],'utf8'));
+  if(cleanupOnly||spec.fullAcceptance===true)require('./cleanup-native').validate(spec.cleanupImages);
   if(cleanupOnly){
-    require('./cleanup-native').validate(spec.cleanupImages);
     // A standalone proof never starts platform services or uses outside peers.
     for(const key of Object.keys(spec))if(!['daemonImage','images','cleanupImages'].includes(key))delete spec[key];
     spec.images={candidate:spec.images?.candidate};
