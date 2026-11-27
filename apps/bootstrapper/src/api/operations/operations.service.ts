@@ -1,5 +1,4 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { execFileSync } from 'node:child_process';
 import {
   ManagedChildFailure,
   ManagedChildProcess,
@@ -106,23 +105,22 @@ export class OperationsService {
   }
 
   patch() {
-    return this.maintenance(
-      'lifecycle',
-      ['refresh-source', sourceCheckoutRoot()],
-      'Repository updated.',
-    );
+    return this.maintenance('refresh-source', 'Repository updated.');
   }
 
   seed() {
     // The helper validates fresh storage and cold GitLab under its own lease.
-    return this.maintenance(
-      'storage',
-      ['launch', 'restore'],
-      'Seed has been applied. Restarting system.',
-    );
+    return this.maintenance('restore', 'Seed has been applied. Restarting system.');
   }
 
-  private async maintenance(command: 'lifecycle' | 'storage', args: string[], message: string) {
+  restart() {
+    return this.maintenance('stop-intermediate', 'Restarting system.');
+  }
+
+  private async maintenance(
+    action: 'refresh-source' | 'restore' | 'stop-intermediate' | 'runner-unregister',
+    message: string,
+  ) {
     const finish = this.runtime.beginMaintenance();
 
     if (!finish) {
@@ -135,14 +133,22 @@ export class OperationsService {
       restartPending = false;
     try {
       // The native operation owns its lease and deadlines, independently of HTTP.
+      const cwd = sourceCheckoutRoot();
+      const restoring = action === 'restore';
+      const command = restoring ? 'storage' : 'lifecycle';
+      const args = restoring ? ['launch', action] : [action, cwd];
       await this.child.run(process.execPath, cliArguments(command, args), {
-        cwd: sourceCheckoutRoot(),
+        cwd,
         env: process.env,
         timeout: null,
       });
-      this.runtime.status.needRestart = true;
-      // Only Seed restarts Sync automatically. Keep its admission guard through response delivery.
-      restartPending = command === 'storage';
+
+      if (restoring || action === 'refresh-source') {
+        this.runtime.status.needRestart = true;
+      }
+
+      // Keep the admission guard through response delivery when Sync will restart.
+      restartPending = restoring || action === 'stop-intermediate';
       return { message, status: this.runtime.status, output: '' };
     } catch (error) {
       if (error instanceof ManagedChildFailure && !error.terminationConfirmed()) {
@@ -154,20 +160,6 @@ export class OperationsService {
       if (!restartPending) {
         finish(confirmExit);
       }
-    }
-  }
-
-  restart() {
-    try {
-      console.log('Stopping intermediate services...');
-      const out = execFileSync(
-        process.execPath,
-        cliArguments('lifecycle', ['stop-intermediate', sourceCheckoutRoot()]),
-        { cwd: sourceCheckoutRoot() },
-      );
-      return { message: 'Restarting system.', status: this.runtime.status, output: out.toString() };
-    } catch {
-      throw operationFailed();
     }
   }
 
@@ -213,19 +205,6 @@ export class OperationsService {
   }
 
   unregisterRunners() {
-    try {
-      const out = execFileSync(
-        process.execPath,
-        cliArguments('lifecycle', ['runner-unregister', sourceCheckoutRoot()]),
-        { cwd: sourceCheckoutRoot() },
-      );
-      return {
-        message: 'Runner unregistered.',
-        status: this.runtime.status,
-        output: out.toString(),
-      };
-    } catch {
-      throw operationFailed();
-    }
+    return this.maintenance('runner-unregister', 'Runner unregistered.');
   }
 }

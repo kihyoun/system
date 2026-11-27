@@ -67,19 +67,20 @@ export class OperationsController {
 
   @Patch('command/seed')
   async seed(@Res() response: Response) {
-    const result = await this.operations.seed();
-    this.runtime.restartAfterResponse(response, { onDisconnect: true });
-
-    if (!response.destroyed) {
-      response.status(200).json(result);
-    }
+    this.respondAndRestart(response, await this.operations.seed());
   }
 
   @Patch('command/restart')
-  restart(@Res() response: Response) {
-    const result = this.operations.restart();
-    this.runtime.restartAfterResponse(response);
-    response.status(200).json(result);
+  async restart(@Res() response: Response) {
+    this.respondAndRestart(response, await this.operations.restart());
+  }
+
+  private respondAndRestart(response: Response, body: unknown) {
+    this.runtime.restartAfterResponse(response, { onDisconnect: true });
+
+    if (!response.destroyed) {
+      response.status(200).json(body);
+    }
   }
 
   @Patch('command/harvest')

@@ -51,6 +51,7 @@ async function restarted() {
   fs.rmdirSync(path.join(state,'.storage-operation-lock'));assert.notEqual((await request('/config/zip','POST',token,'{}')).status,409);
   const calls=path.join(root,'config/system','calls');
   const gate=path.join(root,'complete-native');
+  const failLifecycle=path.join(root,'fail-lifecycle');
   const lease=path.join(state,'.storage-operation-lock');
   const pendingNative=`
     const timer=setInterval(()=>{
@@ -67,8 +68,18 @@ async function restarted() {
   fs.writeFileSync(path.join(root,'dist/cli/main.js'), `
     const assert=require('node:assert/strict'), fs=require('node:fs');
     if(process.argv[2]==='lifecycle'){
-      assert.deepEqual(process.argv.slice(3),['refresh-source',${JSON.stringify(root)}]);
-      fs.appendFileSync(${JSON.stringify(calls)},'native-patch\\n');
+      const action=process.argv[3];
+      assert(['refresh-source','runner-unregister','stop-intermediate'].includes(action));
+      assert.deepEqual(process.argv.slice(3),[action,${JSON.stringify(root)}]);
+      fs.appendFileSync(${JSON.stringify(calls)},'native-'+action+'\\n');
+      if(fs.existsSync(${JSON.stringify(failLifecycle)})){
+        console.error('private fixture lifecycle error');
+        process.exit(1);
+      }
+      if(action!=='refresh-source'){
+        fs.mkdirSync(${JSON.stringify(lease)});
+        process.on('exit',()=>fs.rmdirSync(${JSON.stringify(lease)}));
+      }
       ${pendingNative}
     }else{
       assert.equal(process.argv[2],'storage');
@@ -81,7 +92,7 @@ async function restarted() {
   // the complete restore lease without separately stopping intermediate services.
   const nativeRestore='const assert=require("node:assert/strict"),fs=require("node:fs");assert.deepEqual(process.argv.slice(2),["launch","restore"]);assert.equal(process.cwd(),'+JSON.stringify(root)+');fs.appendFileSync('+JSON.stringify(calls)+',"native-restore\\n");\n';
   fs.writeFileSync(restore,nativeRestore+'console.error("private fixture failure");process.exit(1);\n');
-  for(const route of ['/command/system/patch','/command/seed']) {
+  for(const route of ['/command/system/patch','/command/seed','/command/restart','/command/runners/unregister']) {
     assert.equal((await request(route,'PATCH',undefined,'{}')).status,401,route);
   }
   assert(!fs.existsSync(calls),'unauthenticated requests cannot launch maintenance');
@@ -97,7 +108,7 @@ async function restarted() {
   assert.equal((await request('/status','GET',token)).status,200,'Patch leaves authenticated reads responsive');
   assert.equal((await request('/command/seed','PATCH',token,'{}')).status,409,'admission precedes the native lease');
   assert.equal((await request('/projects','POST',token,'{}')).status,409,'project mutations respect admission');
-  assert.equal(fs.readFileSync(calls,'utf8'),'native-patch\n');
+  assert.equal(fs.readFileSync(calls,'utf8'),'native-refresh-source\n');
   fs.writeFileSync(gate,'');
   const patched=await patching;
   assert.equal(patched.status,200);
@@ -146,5 +157,52 @@ async function restarted() {
   await restarted();
   assert.equal(fs.readFileSync(calls,'utf8'),'native-restore\nnative-settled\n','disconnect must not cancel Seed or prevent restart');
   assert(!fs.existsSync(lease));
-  console.log('PASS: authenticated Seed and Patch remain responsive, reject concurrent mutations, preserve private diagnostics, and complete Seed across disconnect without releasing native ownership early.');
+  fs.unlinkSync(calls);
+  fs.unlinkSync(gate);
+
+  launch();
+  await ready();
+  const login=await request('/login','POST',undefined,JSON.stringify({username:'fixture',password:'fixture-password'}));
+  const freshToken=JSON.parse(login.body).accessToken;
+  assert(freshToken);
+  fs.writeFileSync(failLifecycle,'');
+  for(const route of ['/command/runners/unregister','/command/restart']){
+    const refused=await request(route,'PATCH',freshToken,'{}');
+    assert.equal(refused.status,500);
+    assert.deepEqual(JSON.parse(refused.body),{message:'The operation failed. Inspect the protected service logs.'});
+    assert.equal((await request('/status','GET',freshToken)).status,200,'failed lifecycle operation preserves Sync');
+  }
+  assert.equal(fs.readFileSync(calls,'utf8'),'native-runner-unregister\nnative-stop-intermediate\n');
+  fs.unlinkSync(failLifecycle);
+  fs.unlinkSync(calls);
+  const status=(await request('/status','GET',freshToken)).body;
+  const unregistering=request('/command/runners/unregister','PATCH',freshToken,'{}');
+  await waitFor(()=>fs.existsSync(lease));
+  assert.equal((await request('/status','GET',freshToken)).body,status,'unregistration has no new status alias');
+  assert.equal((await request('/command/restart','PATCH',freshToken,'{}')).status,409);
+  assert.equal(fs.readFileSync(calls,'utf8'),'native-runner-unregister\n');
+  fs.writeFileSync(gate,'');
+  const unregistered=await unregistering;
+  assert.equal(unregistered.status,200);
+  const {projectOperationInProgress,...operationStatus}=JSON.parse(status);
+  assert.deepEqual(JSON.parse(unregistered.body),{
+    message:'Runner unregistered.', status:operationStatus, output:'',
+  });
+  assert.equal((await request('/status','GET',freshToken)).body,status,'unregistration does not restart Sync');
+  assert(!fs.existsSync(lease));
+  fs.unlinkSync(gate);
+  fs.unlinkSync(calls);
+  const restarting=request('/command/restart','PATCH',freshToken,'{}');
+  await waitFor(()=>fs.existsSync(lease));
+  assert.equal((await request('/status','GET',freshToken)).body,status,'Restart leaves status available until native stop settles');
+  assert.equal((await request('/command/runners/unregister','PATCH',freshToken,'{}')).status,409);
+  assert.equal(fs.readFileSync(calls,'utf8'),'native-stop-intermediate\n');
+  fs.writeFileSync(gate,'');
+  const restart=await restarting;
+  assert.equal(restart.status,200);
+  assert.deepEqual(JSON.parse(restart.body),{message:'Restarting system.',status:operationStatus,output:''});
+  await restarted();
+  assert.equal(fs.readFileSync(calls,'utf8'),'native-stop-intermediate\nnative-settled\n','native stop completes before Sync restarts');
+  assert(!fs.existsSync(lease));
+  console.log('PASS: authenticated Seed, Patch, Restart and runner unregistration keep status responsive, reject concurrent mutations and keep native diagnostics private. Seed completes across disconnect and Restart responds after native stop.');
 }finally{child.kill();await closed;fs.rmSync(root,{recursive:true,force:true});}})().catch(error=>{console.error(error);process.exitCode=1;});
