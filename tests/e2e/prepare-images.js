@@ -8,6 +8,9 @@ const {validate}=require('../../dist/modules/source-preparation/wizardSource.ser
 const root=path.resolve(__dirname,'../..');
 const securityRelease=require('../../config/gitlab/security-release.json');
 const trust=require('../../dist/modules/host-bootstrap/caVerification.service');
+const {buildWithJobCache}=require('../../dist/modules/cleanup/buildCache');
+const {cleanupAuthority}=require('../../dist/modules/cleanup/authority');
+const {ManagedChildProcess}=require('../../dist/common/runtime/managedChild');
 const defaults={
   daemon:'docker:29.9.2-dind@sha256:9e79b879b177fbd72c34376a3dd3d91747da5db49e1f560f76aea59561471977',
   gitlab:securityRelease.toImage,
@@ -91,8 +94,20 @@ async function prepare(){
   if(privateWizardRecovery&&!recoveryAcceptance)throw Error('Private Wizard recovery requires marked Seed recovery.');
   if(recoveryAcceptance&&!fs.existsSync(path.join(__dirname,'recovery.js')))throw Error('Marked Seed requires the complete cold recovery adapter.');
   const run=(args,options={})=>execFileSync('docker',args,{stdio:'inherit',...options});
-  let fd=fs.openSync(archive,'r');
-  try{run(['build','--provenance=false','--sbom=false','--label','org.opencontainers.image.revision='+process.env.CI_COMMIT_SHA,'--label','org.system-bootstrapper.source-tree='+sourceTree,'--label','org.system-bootstrapper.test-job='+process.env.CI_JOB_ID,'-f','containers/controller/Dockerfile','-t',tags.candidate,'-'],{stdio:[fd,'inherit','inherit']});}finally{fs.closeSync(fd);}
+  const ownerLabels=[
+    '--label','org.system-bootstrapper.test-job='+process.env.CI_JOB_ID,
+    '--label','org.system-bootstrapper.test-project='+process.env.CI_PROJECT_ID,
+    '--label','org.system-bootstrapper.test-kind=platform'
+  ];
+  if(process.env.GITLAB_CI==='true')ownerLabels.push('--label','org.system-bootstrapper.cleanup-authority='+cleanupAuthority(process.env));
+  const buildProcess=new ManagedChildProcess();
+  const build=(args,inputFile)=>buildWithJobCache(buildProcess,args,{
+    cwd:root,env:process.env,timeout:null,inherit:true,inheritGroup:true,inputFile
+  });
+  await build(['build','--provenance=false','--sbom=false',...ownerLabels,
+    '--label','org.opencontainers.image.revision='+process.env.CI_COMMIT_SHA,
+    '--label','org.system-bootstrapper.source-tree='+sourceTree,
+    '-f','containers/controller/Dockerfile','-t',tags.candidate,'-'],archive);
   run(['run','--rm','--network','none','--memory','128m','--cpus','0.25',
     '--entrypoint','/usr/local/bin/node',tags.candidate,
     '/system/dist/modules/testing/publicUpgradeEntry.js','verify-host']);
@@ -108,7 +123,7 @@ async function prepare(){
   const buildFiles=recipe.files;
   const dockerfile=wizardDockerfile(buildFiles);
   for(const file of buildFiles){const filename=path.join(context,file.path);fs.mkdirSync(path.dirname(filename),{recursive:true});fs.writeFileSync(filename,file.content);}
-  run(['build','--provenance=false','--sbom=false','--label','org.system-bootstrapper.test-job='+process.env.CI_JOB_ID,
+  await build(['build','--provenance=false','--sbom=false',...ownerLabels,
     '--label','org.system-bootstrapper.source-tree='+sourceTree,
     '--label','org.opencontainers.image.revision='+snapshot.sourceRevision,
     '--label','org.system-bootstrapper.source-revision='+process.env.CI_COMMIT_SHA,

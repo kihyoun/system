@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
+import { buildWithJobCache } from '../cleanup/buildCache';
 import type { ChildOptions, LifecycleProcess } from '../../common/runtime/managedChild';
 
 /** Keep build failures inspectable without exposing the parent's private environment. */
@@ -14,7 +15,7 @@ export async function dockerBuild(
   let bytes = 0;
   let failure: unknown;
   try {
-    await process.run('docker', args, {
+    await buildWithJobCache(process, args, {
       ...options,
       output: (chunk) => {
         const available = Math.max(0, limit - bytes);
