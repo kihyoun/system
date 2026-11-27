@@ -50,6 +50,43 @@ function fixture() {
   };
 }
 
+test('namespace fixture imports without launching and validates the launcher ancestry through PID 1', t => {
+  const open = fs.openSync;
+  const openMock = t.mock.method(fs, 'openSync', (filename, ...options) => {
+    assert(!String(filename).startsWith('/proc/self/ns/'), 'import opened a namespace handle');
+    return open(filename, ...options);
+  });
+  const spawn = t.mock.method(require('node:child_process'), 'spawn', () => {
+    assert.fail('import launched a subprocess');
+  });
+  let launcherAncestor;
+  try {
+    ({ launcherAncestor } = require('./namespace'));
+  } finally {
+    spawn.mock.restore();
+    openMock.mock.restore();
+  }
+  const cases = [
+    { name: 'launcher is PID 1', target: 1, parent: 24, chain: { 24: 1 }, result: true, reads: [24] },
+    { name: 'direct PID 1 parent', target: 1, parent: 1, chain: {}, result: true, reads: [] },
+    { name: 'launcher is a non-root ancestor', target: 19, parent: 24, chain: { 24: 19 }, result: true, reads: [24] },
+    { name: 'foreign PID', target: 30, parent: 24, chain: { 24: 19, 19: 1 }, result: false, reads: [24, 19] },
+    { name: 'zero is not a launcher', target: 0, parent: 24, chain: {}, result: false, reads: [] },
+    { name: 'zero ends ancestry', target: 19, parent: 0, chain: {}, result: false, reads: [] },
+    { name: 'cyclic ancestry', target: 1, parent: 24, chain: { 24: 19, 19: 24 }, result: false, reads: [24, 19] },
+  ];
+  for (const { name, target, parent, chain, result, reads } of cases) {
+    const observed = [];
+    const readParent = pid => {
+      assert(Object.hasOwn(chain, pid), name + ' read an unexpected PID ' + pid);
+      observed.push(pid);
+      return chain[pid];
+    };
+    assert.equal(launcherAncestor(target, parent, readParent), result, name);
+    assert.deepEqual(observed, reads, name);
+  }
+});
+
 test('configuration stages offline and rolls back a failed supporting layer without resetting saved bans',()=>{
   const f=fixture();
   assert.equal(f.run('verify').policy.banSeconds,604800);
