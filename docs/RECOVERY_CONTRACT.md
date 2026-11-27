@@ -127,12 +127,13 @@ unavailable for the duration of this cold backup.
 
 Harvest copies `/srv`, `/ssl` and the mounted Certbot account/renewal state into a
 new private staging directory. Disposable Unix sockets, FIFOs and device nodes
-are excluded; services recreate their process endpoints. A manifest records all file checksums, ownership,
-permissions, symlink targets and the GitLab version/edition reference and image content ID. The staged
-payload is verified before publishing `seed/current`, an atomic link to a completed
-`seed/snapshots/<generation>`. Previous snapshots and historical `seed/srv` /
-`seed/ssl` trees are retained. They are not automatically pruned; provide room for
-the new snapshot. Copy failure leaves the previous completed snapshot selected.
+are excluded. Services recreate their process endpoints. The manifest records file
+SHA-256 checksums, ownership, permissions, symlink targets and the exact GitLab
+image reference and content ID. Newly generated manifests also record file
+modification times and generation ownership. The staged payload is verified
+before publishing `seed/current`, an atomic link to a completed
+`seed/snapshots/<generation>`. Copy failure leaves the previous completed
+snapshot selected.
 After a settled Harvest, GitLab is resumed if it was running beforehand. If a
 settled service stop fails while the container is still running, Harvest requests every
 enabled service to run again; starting an already running container would not
@@ -160,6 +161,32 @@ and state. A helper still in the created state after an interrupted start can
 begin later. Verify that the launcher, daemon-owned helper, any GitLab stop or
 transfer, and any renewal have ended before resuming GitLab or clearing an owned
 stale lease. Do not promote a `.harvest-*` staging directory to `current`.
+
+### Seed integrity and retention
+
+Harvest verifies the previous managed generation before using it to share unchanged
+file data through hard links. The native copy compares content and attributes,
+preserving modification times, Unix ownership, permissions, ACLs and extended
+attributes. Restore copies bytes into fresh live storage with separate inodes and
+verifies the manifest against the restored payload before clearing the startup
+barrier. Treat completed generation directories as read-only recovery inputs.
+
+Allow space for a full first backup and for files that change in subsequent backups.
+A failed transfer leaves prior data intact. Historical version-bound manifests
+stay readable and are never enrolled in automatic retention.
+
+Set `SEED_RETENTION=all` to retain every generation or use a positive number to
+keep that many verified generations eligible for managed retention. `1` selects
+the latest verified replacement. Harvest preserves incomplete, corrupt, foreign
+and historical data. The separate retirement step for a coordinated backup also
+requires a verified configuration ZIP and confirmed completion of its backup
+helper. A previously completed managed pair can then expire if it falls outside
+the retention count. Its configuration ZIP remains available separately.
+
+Before starting Harvest, you can protect additional generations by writing their
+names, one per line, to a private `keep-generations` file in `SEED_DIR`. Use names
+from `SEED_DIR/snapshots` and set the file mode to `0600`. Upgrade and other
+explicitly protected pairs are kept independently of the retention count.
 
 ### Run from the Wizard or the host
 

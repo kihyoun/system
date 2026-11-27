@@ -1,17 +1,34 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { requireValue } from './types';
+import { StorageError, requireValue } from './types';
+import { mountRows } from './validation';
+
+export const payloadRoots = ['srv', 'ssl', 'letsencrypt'] as const;
+export type SeedPayloadPaths = Record<(typeof payloadRoots)[number], string>;
+const generationName = /^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$/;
+const managedName = /^g-[a-f0-9]{32}-[A-Za-z0-9]{6}$/;
+const sha256 = /^[a-f0-9]{64}$/;
+const repositoryName = /^[a-f0-9]{32}$/;
+const imageRef = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/;
+const restoreMarker = '.system-bootstrapper-restore-incomplete';
+const certificateLock = '.system-bootstrapper-certificate-lock';
+const noFollowRead = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
 
 export interface SeedEntry {
   path: string;
   mode: number;
   uid: number;
   gid: number;
-  type?: 'link' | 'directory' | 'file';
+  type: 'link' | 'directory' | 'file';
   target?: string;
   size?: number;
   sha256?: string;
+}
+export interface SeedPublication {
+  generation: string;
+  repository: string;
+  owner: 'standalone' | 'coordinated';
 }
 export interface SeedManifest {
   format: 'system-bootstrapper-seed-v2';
@@ -21,75 +38,165 @@ export interface SeedManifest {
   gitlabImageId: string;
   runnerImage: string;
   entries: SeedEntry[];
+  // A top-level extension preserves the v2 inventory read by older recovery tools.
+  publication?: SeedPublication & { mtimeNs: string[] };
+}
+export interface VerifiedSeedGeneration {
+  generation: string;
+  manifest: string;
+  manifestSha256: string;
+  completedAt: string;
+  gitlabImage: string;
+  gitlabImageId: string;
+  runnerImage: string;
+  root: string;
+}
+export type SeedGenerationStatus =
+  | { status: 'verified'; generation: string; identity: VerifiedSeedGeneration }
+  | { status: 'incomplete' | 'corrupt'; generation: string; reason: string };
+
+function fileMissing(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
 }
 
-export function inventory(root: string): SeedEntry[] {
-  if (fs.existsSync(path.join(root, 'srv/gitlab/data/.system-bootstrapper-restore-incomplete'))) {
-    throw new Error('Seed contains an incomplete restore');
-  }
+export function seedDirectory(directory: string, device?: bigint): fs.BigIntStats {
+  const stat = fs.lstatSync(directory, { bigint: true });
+  requireValue(
+    stat.isDirectory() &&
+      fs.realpathSync(directory) === path.resolve(directory) &&
+      (device === undefined || stat.dev === device),
+    'unsafe-seed-generation',
+  );
+  return stat;
+}
 
+export function assertNoNestedSeedMount(directory: string, includeDescendants = true): void {
+  const selected = path.resolve(directory);
+  requireValue(
+    !mountRows(fs.readFileSync('/proc/self/mountinfo', 'utf8')).some(
+      ({ target }) =>
+        target === selected || (includeDescendants && target.startsWith(selected + '/')),
+    ),
+    'nested-seed-generation-mount',
+  );
+}
+
+function stableFile(before: fs.BigIntStats, after: fs.BigIntStats): boolean {
+  return (
+    after.isFile() &&
+    before.dev === after.dev &&
+    before.ino === after.ino &&
+    before.size === after.size &&
+    before.ctimeNs === after.ctimeNs
+  );
+}
+
+function seedPaths(root: string): SeedPayloadPaths {
+  return {
+    srv: path.join(root, 'srv'),
+    ssl: path.join(root, 'ssl'),
+    letsencrypt: path.join(root, 'letsencrypt'),
+  };
+}
+
+function inventoryPayload(
+  roots: SeedPayloadPaths,
+  options: { device?: bigint; restored?: boolean } = {},
+): { entries: SeedEntry[]; mtimeNs: string[] } {
   const entries: SeedEntry[] = [];
-  function visit(relative: string) {
-    const full = path.join(root, relative);
-    const stat = fs.lstatSync(full);
-    const record: SeedEntry = {
+  const mtimeNs: string[] = [];
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  function visit(full: string, relative: string) {
+    const stat = fs.lstatSync(full, { bigint: true });
+    requireValue(
+      options.device === undefined || options.device === stat.dev,
+      'unsafe-seed-generation',
+    );
+    const base = {
       path: relative,
-      mode: stat.mode & 0o7777,
-      uid: stat.uid,
-      gid: stat.gid,
+      mode: Number(stat.mode & 0o7777n),
+      uid: Number(stat.uid),
+      gid: Number(stat.gid),
     };
 
     if (stat.isSymbolicLink()) {
-      record.type = 'link';
-      record.target = fs.readlinkSync(full);
+      entries.push({ ...base, type: 'link', target: fs.readlinkSync(full) });
     } else if (stat.isDirectory()) {
-      record.type = 'directory';
+      entries.push({ ...base, type: 'directory' });
     } else if (stat.isFile()) {
-      record.type = 'file';
-      record.size = stat.size;
-      // Stream large database/registry objects instead of buffering them in RAM.
+      const size = Number(stat.size);
+      requireValue(Number.isSafeInteger(size), 'seed-payload-invalid');
       const digest = crypto.createHash('sha256');
-      const descriptor = fs.openSync(full, 'r');
-      const buffer = Buffer.allocUnsafe(1024 * 1024);
+      const descriptor = fs.openSync(full, noFollowRead);
       try {
+        requireValue(
+          stableFile(stat, fs.fstatSync(descriptor, { bigint: true })),
+          'seed-payload-changed',
+        );
         let count;
         while ((count = fs.readSync(descriptor, buffer, 0, buffer.length, null))) {
           digest.update(buffer.subarray(0, count));
         }
+        requireValue(
+          stableFile(stat, fs.lstatSync(full, { bigint: true })),
+          'seed-payload-changed',
+        );
       } finally {
         fs.closeSync(descriptor);
       }
-      record.sha256 = digest.digest('hex');
+      entries.push({ ...base, type: 'file', size, sha256: digest.digest('hex') });
     } else {
-      throw new Error('Unsupported Seed entry type');
+      throw new StorageError('unsupported-seed-entry');
     }
 
-    entries.push(record);
+    mtimeNs.push(stat.mtimeNs.toString());
 
-    if (record.type === 'directory') {
-      fs.readdirSync(full)
-        .sort()
-        .forEach((name) => visit(path.posix.join(relative, name)));
+    if (stat.isDirectory()) {
+      for (const name of fs.readdirSync(full).sort()) {
+        const entry = relative + '/' + name;
+
+        if (
+          options.restored &&
+          (entry === 'srv/gitlab/data/' + restoreMarker ||
+            entry === 'letsencrypt/' + certificateLock)
+        ) {
+          continue;
+        }
+
+        requireValue(entry !== 'srv/gitlab/data/' + restoreMarker, 'incomplete-seed-generation');
+        visit(path.join(full, name), entry);
+      }
     }
   }
-  for (const directory of ['srv', 'ssl', 'letsencrypt']) {
-    if (!fs.existsSync(path.join(root, directory))) {
-      throw new Error(`Incomplete Seed: missing ${directory}`);
-    }
 
-    visit(directory);
+  for (const name of payloadRoots) {
+    seedDirectory(roots[name], options.device);
+    visit(roots[name], name);
   }
-  return entries;
+
+  return { entries, mtimeNs };
 }
+
+export function inventory(root: string): SeedEntry[] {
+  const { dev } = seedDirectory(root);
+  return inventoryPayload(seedPaths(root), { device: dev }).entries;
+}
+
 export function durableDirectory(directory: string) {
-  const descriptor = fs.openSync(directory, 'r');
+  const descriptor = fs.openSync(
+    directory,
+    fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
+  );
   try {
     fs.fsyncSync(descriptor);
   } finally {
     fs.closeSync(descriptor);
   }
 }
-export function create(root: string): SeedManifest {
+
+export function create(root: string, publication?: SeedPublication): SeedManifest {
+  const { dev } = seedDirectory(root);
+  const { entries, mtimeNs } = inventoryPayload(seedPaths(root), { device: dev });
   const manifest: SeedManifest = {
     format: 'system-bootstrapper-seed-v2',
     completedAt: new Date().toISOString(),
@@ -97,10 +204,12 @@ export function create(root: string): SeedManifest {
     gitlabImage: process.env.GITLAB_IMAGE || '',
     gitlabImageId: process.env.GITLAB_IMAGE_ID || '',
     runnerImage: process.env.GITLAB_RUNNER_IMAGE || '',
-    entries: inventory(root),
+    entries,
+    ...(publication ? { publication: { ...publication, mtimeNs } } : {}),
   };
   fs.writeFileSync(path.join(root, 'manifest.json'), JSON.stringify(manifest) + '\n', {
     mode: 0o600,
+    flag: 'wx',
     flush: true,
   });
   manifest.entries
@@ -110,81 +219,376 @@ export function create(root: string): SeedManifest {
   durableDirectory(root);
   return manifest;
 }
+
+function record(value: unknown): Record<string, unknown> {
+  requireValue(value && typeof value === 'object' && !Array.isArray(value), 'seed-payload-invalid');
+  return value as Record<string, unknown>;
+}
+
+function counts(value: unknown, max: number): boolean {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max;
+}
+
+function readEntry(value: unknown, directories: Set<string>, seen: Set<string>): void {
+  const entry = record(value);
+  const { path: relative, mode, uid, gid, type, target, size, sha256: digest } = entry;
+  requireValue(
+    typeof relative === 'string' &&
+      !relative.includes('\0') &&
+      relative.split('/').every((part) => part && part !== '.' && part !== '..') &&
+      !seen.has(relative) &&
+      counts(mode, 0o7777) &&
+      counts(uid, 0xffffffff) &&
+      counts(gid, 0xffffffff),
+    'seed-payload-invalid',
+  );
+  const parent = path.posix.dirname(relative);
+  const root = payloadRoots.some((name) => name === relative);
+  requireValue(root ? type === 'directory' : directories.has(parent), 'seed-payload-invalid');
+  requireValue(relative !== 'srv/gitlab/data/' + restoreMarker, 'incomplete-seed-generation');
+  requireValue(
+    (type === 'directory' && Object.keys(entry).length === 5) ||
+      (type === 'file' &&
+        counts(size, Number.MAX_SAFE_INTEGER) &&
+        typeof digest === 'string' &&
+        sha256.test(digest) &&
+        Object.keys(entry).length === 7) ||
+      (type === 'link' &&
+        typeof target === 'string' &&
+        target.length > 0 &&
+        !target.includes('\0') &&
+        Object.keys(entry).length === 6),
+    'seed-payload-invalid',
+  );
+  seen.add(relative);
+
+  if (type === 'directory') {
+    directories.add(relative);
+  }
+}
+
+function readManifest(root: string): { record: SeedManifest; digest: string } {
+  let bytes: Buffer;
+  let descriptor: number;
+  const filename = path.join(root, 'manifest.json');
+  try {
+    descriptor = fs.openSync(filename, noFollowRead);
+  } catch (error) {
+    throw new StorageError(
+      fileMissing(error) ? 'incomplete-seed-generation' : 'seed-payload-invalid',
+      false,
+      { cause: error },
+    );
+  }
+  try {
+    const before = fs.fstatSync(descriptor, { bigint: true });
+    requireValue(
+      before.isFile() && before.nlink === 1n && before.size <= 128n * 1024n * 1024n,
+      'seed-payload-invalid',
+    );
+    bytes = Buffer.allocUnsafe(Number(before.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const read = fs.readSync(descriptor, bytes, offset, bytes.length - offset, null);
+      requireValue(read > 0, 'seed-payload-invalid');
+      offset += read;
+    }
+    requireValue(
+      stableFile(before, fs.lstatSync(filename, { bigint: true })),
+      'seed-payload-changed',
+    );
+  } finally {
+    fs.closeSync(descriptor);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes.toString('utf8'));
+  } catch (error) {
+    throw new StorageError('seed-payload-invalid', false, { cause: error });
+  }
+
+  const value = record(parsed);
+  const { completedAt, gitlabImage, gitlabImageId, runnerImage } = value;
+  requireValue(
+    value.format === 'system-bootstrapper-seed-v2' &&
+      value.consistency === 'gitlab-stopped' &&
+      typeof completedAt === 'string' &&
+      Number.isFinite(Date.parse(completedAt)) &&
+      typeof gitlabImage === 'string' &&
+      (!gitlabImage || imageRef.test(gitlabImage)) &&
+      typeof gitlabImageId === 'string' &&
+      (!gitlabImageId || /^sha256:[a-f0-9]{64}$/.test(gitlabImageId)) &&
+      typeof runnerImage === 'string' &&
+      (!runnerImage || imageRef.test(runnerImage)) &&
+      Array.isArray(value.entries),
+    'seed-payload-invalid',
+  );
+  const directories = new Set<string>();
+  const seen = new Set<string>();
+  value.entries.forEach((entry) => readEntry(entry, directories, seen));
+  requireValue(
+    payloadRoots.every((name) => directories.has(name)),
+    'incomplete-seed-generation',
+  );
+
+  if (value.publication !== undefined) {
+    const { generation, repository, owner, mtimeNs } = record(value.publication);
+    requireValue(
+      gitlabImage &&
+        gitlabImageId &&
+        typeof generation === 'string' &&
+        managedName.test(generation) &&
+        typeof repository === 'string' &&
+        repositoryName.test(repository) &&
+        (owner === 'standalone' || owner === 'coordinated') &&
+        Array.isArray(mtimeNs) &&
+        mtimeNs.length === value.entries.length &&
+        mtimeNs.every((time) => typeof time === 'string' && /^-?\d{1,22}$/.test(time)),
+      'seed-payload-invalid',
+    );
+  }
+
+  return {
+    record: value as unknown as SeedManifest,
+    digest: crypto.createHash('sha256').update(bytes).digest('hex'),
+  };
+}
+
+function verifyInventory(
+  expected: SeedManifest,
+  actual: { entries: SeedEntry[]; mtimeNs: string[] },
+): void {
+  const fields = ['path', 'type', 'mode', 'uid', 'gid', 'target', 'size', 'sha256'] as const;
+  requireValue(
+    actual.entries.length === expected.entries.length &&
+      actual.entries.every((entry, index) =>
+        fields.every((field) => entry[field] === expected.entries[index][field]),
+      ) &&
+      expected.publication?.mtimeNs.every((time, index) => time === actual.mtimeNs[index]) !==
+        false,
+    'seed-payload-invalid',
+  );
+}
+
+function verifySnapshot(expected: SeedManifest, root: string, device: bigint): void {
+  try {
+    verifyInventory(expected, inventoryPayload(seedPaths(root), { device }));
+  } catch (error) {
+    if (fileMissing(error)) {
+      throw new StorageError('incomplete-seed-generation', false, { cause: error });
+    }
+
+    throw error;
+  }
+}
+
+export function verifyRestoredPayload(expected: SeedManifest, roots: SeedPayloadPaths): void {
+  verifyInventory(expected, inventoryPayload(roots, { restored: true }));
+}
+
 export function verify(root: string, verifyImage = true): SeedManifest {
-  const manifest: SeedManifest = JSON.parse(
-    fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'),
-  );
-  requireValue(
-    manifest.format === 'system-bootstrapper-seed-v2' && manifest.consistency === 'gitlab-stopped',
-    'seed-payload-invalid',
-  );
-  requireValue(
-    JSON.stringify(inventory(root)) === JSON.stringify(manifest.entries),
-    'seed-payload-invalid',
-  );
+  const { dev } = seedDirectory(root);
+  assertNoNestedSeedMount(root);
+  const { record } = readManifest(root);
+  verifySnapshot(record, root, dev);
 
-  if (verifyImage && manifest.gitlabImage && manifest.gitlabImage !== process.env.GITLAB_IMAGE) {
-    throw new Error('Restore requires the harvested GitLab version and edition');
+  if (verifyImage && record.gitlabImage && record.gitlabImage !== process.env.GITLAB_IMAGE) {
+    throw new StorageError('seed-image-identity-mismatch');
   }
 
-  return manifest;
+  return record;
 }
-export function publish(seed: string, stage: string) {
-  verify(stage);
-  const relative = path.posix.join('snapshots', path.basename(stage).replace(/^\.harvest-/, ''));
-  fs.mkdirSync(path.join(seed, 'snapshots'), { recursive: true, mode: 0o700 });
-  fs.renameSync(stage, path.join(seed, relative));
-  durableDirectory(path.join(seed, 'snapshots'));
-  const next = path.join(seed, '.current-next');
 
-  if (
-    fs.existsSync(next) ||
-    (() => {
-      try {
-        return fs.lstatSync(next).isSymbolicLink();
-      } catch {
-        return false;
-      }
-    })()
-  ) {
-    fs.unlinkSync(next);
-  }
-
-  fs.symlinkSync(relative, next);
-  fs.renameSync(next, path.join(seed, 'current'));
-  durableDirectory(seed);
+export function stageGeneration(stage: string): string {
+  const name = path.basename(stage);
+  requireValue(
+    name.startsWith('.harvest-') && generationName.test(name.slice(9)),
+    'invalid-seed-generation',
+  );
+  return name.slice(9);
 }
-export function current(seed: string, verifyImage = true) {
+
+export function currentGenerationName(seed: string): string {
   const link = path.join(seed, 'current');
-
-  if (!fs.lstatSync(link).isSymbolicLink()) {
-    throw new Error('Seed current must be a snapshot link');
-  }
-
+  const stat = fs.lstatSync(link, { throwIfNoEntry: false });
+  requireValue(stat, 'incomplete-seed-generation');
+  requireValue(stat.isSymbolicLink(), 'unsafe-seed-generation');
   const relative = fs.readlinkSync(link);
+  const generation = relative.slice('snapshots/'.length);
+  requireValue(
+    relative.startsWith('snapshots/') && generationName.test(generation),
+    'invalid-seed-generation',
+  );
+  return generation;
+}
 
-  if (!/^snapshots\/[A-Za-z0-9.-]+$/.test(relative)) {
-    throw new Error('Invalid Seed snapshot path');
+export function inspectGeneration(
+  seed: string,
+  generation = currentGenerationName(seed),
+  payload = false,
+) {
+  requireValue(generationName.test(generation), 'invalid-seed-generation');
+  const { dev } = seedDirectory(seed);
+  const snapshots = path.join(seed, 'snapshots');
+  const root = path.join(snapshots, generation);
+  try {
+    seedDirectory(snapshots, dev);
+    seedDirectory(root, dev);
+  } catch (error) {
+    if (fileMissing(error)) {
+      throw new StorageError('incomplete-seed-generation');
+    }
+
+    throw error;
+  }
+  assertNoNestedSeedMount(snapshots, false);
+  assertNoNestedSeedMount(root);
+  const { record, digest } = readManifest(root);
+  requireValue(
+    !record.publication || record.publication.generation === generation,
+    'invalid-seed-generation',
+  );
+
+  if (payload) {
+    verifySnapshot(record, root, dev);
   }
 
-  const root = path.join(seed, relative);
+  const identity: VerifiedSeedGeneration = {
+    generation,
+    manifest: 'snapshots/' + generation + '/manifest.json',
+    manifestSha256: digest,
+    completedAt: record.completedAt,
+    gitlabImage: record.gitlabImage,
+    gitlabImageId: record.gitlabImageId,
+    runnerImage: record.runnerImage,
+    root: path.resolve(root),
+  };
+  return { identity, record };
+}
 
-  if (fs.realpathSync(root) !== path.resolve(seed, relative)) {
-    throw new Error('Seed snapshot escapes its root');
+export function seedGenerationIdentity(seed: string, generation?: string): VerifiedSeedGeneration {
+  return inspectGeneration(seed, generation).identity;
+}
+
+export function verifiedGeneration(seed: string, generation?: string): VerifiedSeedGeneration {
+  return inspectGeneration(seed, generation, true).identity;
+}
+
+export function listSeedGenerations(seed: string): SeedGenerationStatus[] {
+  const { dev } = seedDirectory(seed);
+  const snapshots = path.join(seed, 'snapshots');
+
+  const names = new Set<string>();
+  const staged = fs
+    .readdirSync(seed)
+    .filter((name) => name.startsWith('.harvest-') && generationName.test(name.slice(9)));
+
+  if (fs.lstatSync(snapshots, { throwIfNoEntry: false })) {
+    seedDirectory(snapshots, dev);
+    assertNoNestedSeedMount(snapshots, false);
+    fs.readdirSync(snapshots)
+      .filter((name) => generationName.test(name))
+      .forEach((name) => names.add(name));
   }
 
-  if (fs.lstatSync(root).isSymbolicLink()) {
-    throw new Error('Unsafe Seed snapshot');
+  if (fs.lstatSync(path.join(seed, 'current'), { throwIfNoEntry: false })) {
+    names.add(currentGenerationName(seed));
   }
 
-  verify(root, verifyImage);
-  return root;
+  const results = [...names].map((generation): SeedGenerationStatus => {
+    try {
+      return { status: 'verified', generation, identity: verifiedGeneration(seed, generation) };
+    } catch (error) {
+      const incomplete =
+        fileMissing(error) ||
+        (error instanceof StorageError && error.code === 'incomplete-seed-generation');
+      return incomplete
+        ? { status: 'incomplete', generation, reason: 'incomplete-seed-generation' }
+        : { status: 'corrupt', generation, reason: 'seed-payload-invalid' };
+    }
+  });
+  for (const name of staged) {
+    const generation = name.slice(9);
+
+    if (!names.has(generation)) {
+      results.push({ status: 'incomplete', generation, reason: 'incomplete-seed-generation' });
+    }
+  }
+  return results.sort((a, b) => a.generation.localeCompare(b.generation));
+}
+
+export function publish(seed: string, stage: string): VerifiedSeedGeneration {
+  const { dev } = seedDirectory(seed);
+  requireValue(path.dirname(stage) === seed, 'unsafe-seed-generation');
+  seedDirectory(stage, dev);
+  const generation = stageGeneration(stage);
+  const manifest = verify(stage);
+  requireValue(
+    !manifest.publication || manifest.publication.generation === generation,
+    'invalid-seed-generation',
+  );
+  const snapshots = path.join(seed, 'snapshots');
+  const target = path.join(snapshots, generation);
+  const current = path.join(seed, 'current');
+  const next = path.join(seed, '.current-' + generation);
+
+  if (fs.lstatSync(current, { throwIfNoEntry: false })) {
+    currentGenerationName(seed);
+  }
+
+  if (!fs.lstatSync(snapshots, { throwIfNoEntry: false })) {
+    fs.mkdirSync(snapshots, { mode: 0o700 });
+  }
+
+  seedDirectory(snapshots, dev);
+  assertNoNestedSeedMount(snapshots);
+  requireValue(!fs.lstatSync(target, { throwIfNoEntry: false }), 'seed-generation-already-exists');
+
+  fs.symlinkSync('snapshots/' + generation, next);
+  let moved = false;
+  try {
+    fs.renameSync(stage, target);
+    moved = true;
+    durableDirectory(snapshots);
+    const identity = seedGenerationIdentity(seed, generation);
+    fs.renameSync(next, current);
+    durableDirectory(seed);
+    return identity;
+  } catch (error) {
+    if (moved) {
+      throw new StorageError('seed-publication-unconfirmed', true, { cause: error });
+    }
+
+    fs.unlinkSync(next);
+    throw error;
+  }
+}
+
+export function current(seed: string, verifyImage = true): string {
+  const { identity, record } = inspectGeneration(seed, undefined, true);
+
+  if (verifyImage && record.gitlabImage && record.gitlabImage !== process.env.GITLAB_IMAGE) {
+    throw new StorageError('seed-image-identity-mismatch');
+  }
+
+  return identity.root;
 }
 export function markRestore(srv: string, io = fs) {
   const directory = path.join(srv, 'gitlab/data');
   const marker = path.join(directory, '.system-bootstrapper-restore-incomplete');
-  const descriptor = io.openSync(marker, 'w', 0o600);
+  const descriptor = io.openSync(
+    marker,
+    fs.constants.O_WRONLY |
+      fs.constants.O_CREAT |
+      fs.constants.O_NOFOLLOW |
+      fs.constants.O_NONBLOCK,
+    0o600,
+  );
   try {
+    const stat = io.fstatSync(descriptor);
+    requireValue(stat.isFile() && stat.nlink === 1, 'unsafe-restore-marker');
+    io.ftruncateSync(descriptor, 0);
     io.writeFileSync(descriptor, 'system-bootstrapper-restore-incomplete\n');
     io.fsyncSync(descriptor);
   } finally {
@@ -197,21 +601,33 @@ export function markRestore(srv: string, io = fs) {
     io.closeSync(parent);
   }
 }
-export function finishRestore(source: string, srv: string, ssl: string, certbot: string, io = fs) {
-  const manifest: SeedManifest = JSON.parse(
-    io.readFileSync(path.join(source, 'manifest.json'), 'utf8'),
-  );
+export function finishRestore(
+  source: string,
+  srv: string,
+  ssl: string,
+  certbot: string,
+  io = fs,
+  verified?: SeedManifest,
+) {
+  const manifest: SeedManifest =
+    verified ?? JSON.parse(io.readFileSync(path.join(source, 'manifest.json'), 'utf8'));
   const roots: Record<string, string> = { srv, ssl, letsencrypt: certbot };
   // rsync --fsync persists file bytes; persist destination directory entries,
   // including symlinks and removals, before clearing the restore barrier.
   for (const entry of manifest.entries.filter((entry) => entry.type === 'directory').reverse()) {
     const [root, ...relative] = entry.path.split('/');
 
-    if (!roots[root] || relative.some((part) => part === '..' || !part)) {
+    if (
+      !Object.hasOwn(roots, root) ||
+      relative.some((part) => part === '..' || part === '.' || !part)
+    ) {
       throw new Error('Invalid restore directory');
     }
 
-    const descriptor = io.openSync(path.join(roots[root], ...relative), 'r');
+    const descriptor = io.openSync(
+      path.join(roots[root], ...relative),
+      fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
+    );
     try {
       io.fsyncSync(descriptor);
     } finally {

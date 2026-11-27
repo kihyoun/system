@@ -60,7 +60,16 @@ Add the backup destination to the same private selector when needed:
 SEED_MOUNT=/media/bootstrapper-backup
 SEED_DIR=/media/bootstrapper-backup/seed
 SEED_UUID=REPLACE_WITH_BACKUP_FILESYSTEM_UUID
+SEED_RETENTION=all
 ```
+
+The default `all` keeps every generation. Set `SEED_RETENTION=1` to keep the
+latest verified managed generation, or a larger positive integer to keep more.
+Coordinated pairs have their own completion requirement before an earlier pair
+can expire. Protected, historical and unverifiable generations remain on the
+medium regardless of the limit. See the
+[physical recovery contract](RECOVERY_CONTRACT.md#seed-integrity-and-retention)
+for generation pins and deletion rules.
 
 Mount that existing filesystem deliberately and create its `seed` directory
 before Harvest or restore. `SEED_MOUNT` requires the intended mounted target;

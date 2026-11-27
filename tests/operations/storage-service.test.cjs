@@ -275,13 +275,15 @@ test('controller startup, promotion and GitLab upgrade have independently recogn
   }
   assert.throws(()=>assertHelperReleased(path.join(fixture(t),'missing'),helperName),/storage-lease-release-unconfirmed/);
 });
-test('manifest refusal codes classify schema and payload mismatches without hiding read or JSON failures',t=>{
+test('manifest refusal codes distinguish incomplete and corrupt backups while retaining underlying causes',t=>{
   const root=fixture(t),file=path.join(root,'manifest.json');
   fs.writeFileSync(file,JSON.stringify({format:'unsupported',consistency:'gitlab-stopped'}));
   assert.throws(()=>manifest.verify(root),error=>error.message==='seed-payload-invalid');
-  fs.writeFileSync(file,'private-invalid-json');assert.throws(()=>manifest.verify(root),SyntaxError);
-  fs.unlinkSync(file);assert.throws(()=>manifest.verify(root),error=>error.code==='ENOENT');
-  fs.mkdirSync(file);assert.throws(()=>manifest.verify(root),error=>error.code==='EISDIR');
+  fs.writeFileSync(file,'private-invalid-json');
+  assert.throws(()=>manifest.verify(root),error=>error.code==='seed-payload-invalid'&&error.cause instanceof SyntaxError);
+  fs.unlinkSync(file);
+  assert.throws(()=>manifest.verify(root),error=>error.code==='incomplete-seed-generation'&&error.cause.code==='ENOENT');
+  fs.mkdirSync(file);assert.throws(()=>manifest.verify(root),error=>error.code==='seed-payload-invalid');
 });
 test('storage refuses generic, uncertain or unbound process errors without accepting them as semantic refusals',()=>{
   const validate=['run','--rm','image','/system/dist/cli/main.js','storage','validate'];

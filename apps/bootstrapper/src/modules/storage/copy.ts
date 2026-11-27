@@ -5,10 +5,12 @@ import {
 } from '../gitlab-upgrade/serviceControl';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { ProcessRunner, nativeProcess, ProcessFailure } from '../../common/runtime/process';
 import { uncertainFailure } from '../../common/runtime/operationError';
 import { StorageError, preserveStorageFailure, requireValue } from './types';
 import * as manifest from './manifest';
+import { ensureSeedRepository, holdSeedMedium, reusableSeed } from './retention';
 
 export interface CopyPaths {
   seed: string;
@@ -45,16 +47,25 @@ function state(text: string) {
     oomKilled: match[3] === 'true',
   };
 }
-function copy(runtime: CopyRuntime, source: string, destination: string, exclude?: string) {
+function copy(
+  runtime: CopyRuntime,
+  source: string,
+  destination: string,
+  options: { exclude?: string; reuse?: string } = {},
+) {
   runtime.process.run(
     'rsync',
     [
-      '-a',
+      '-aAX',
+      '--numeric-ids',
+      '--modify-window=-1',
       '--no-specials',
       '--no-devices',
       '--fsync',
       '--delete',
-      ...(exclude ? ['--exclude=' + exclude] : []),
+      ...(options.exclude ? ['--exclude=' + options.exclude] : []),
+      ...(options.reuse ? ['--checksum', '--link-dest=' + options.reuse] : []),
+      '--',
       source + '/',
       destination + '/',
     ],
@@ -67,24 +78,18 @@ export function harvest(
   paths: CopyPaths = copyPaths(),
   runtime: CopyRuntime = nativeCopyRuntime,
   certificateToken?: string,
-): void {
+): manifest.VerifiedSeedGeneration {
   const { seed, srv, ssl, certbot, gitlab } = paths;
   for (const directory of [srv, ssl, certbot]) {
-    requireValue(fs.statSync(directory).isDirectory(), 'harvest-source-missing');
+    requireValue(fs.lstatSync(directory).isDirectory(), 'harvest-source-missing');
   }
   requireValue(
     !fs.existsSync(path.join(srv, 'gitlab/data/.system-bootstrapper-restore-incomplete')),
     'restore-incomplete',
   );
   // The outer storage preflight must have validated an existing backup filesystem.
-  requireValue(fs.statSync(seed).isDirectory(), 'seed-target-unavailable');
-  const seedLock = path.join(seed, '.operation-lock'),
+  const releaseMedium = holdSeedMedium(seed),
     certificateLock = path.join(certbot, '.system-bootstrapper-certificate-lock');
-  try {
-    fs.mkdirSync(seedLock, { mode: 0o700 });
-  } catch {
-    throw new StorageError('seed-operation-busy');
-  }
   let stage = '',
     resume = false,
     touched = false,
@@ -94,7 +99,8 @@ export function harvest(
   let quiesceDeadline = 0,
     phase = 'certificate-lock',
     failure: unknown,
-    uncertain = false;
+    uncertain = false,
+    published: manifest.VerifiedSeedGeneration | undefined;
   const run = (args: string[], timeout = 15000) =>
     runtime.process.run('docker', args, { timeout }).stdout.trim();
   try {
@@ -110,6 +116,14 @@ export function harvest(
       certificateHeld = true;
     }
 
+    phase = 'seed-repository';
+
+    if (fs.lstatSync(path.join(seed, 'current'), { throwIfNoEntry: false })) {
+      manifest.currentGenerationName(seed);
+    }
+
+    const repository = ensureSeedRepository(seed);
+    const previous = reusableSeed(seed, repository);
     const deadline = runtime.monotonicSeconds() + 120;
     const stop = (args: string[]) => {
       const remaining = deadline - runtime.monotonicSeconds() - 1;
@@ -175,25 +189,29 @@ export function harvest(
     phase = 'gitlab-clean-exit';
     requireValue(terminal.exitCode === 0 && !terminal.oomKilled, 'gitlab-unclean-exit');
     phase = 'stage-create';
-    stage = fs.mkdtempSync(path.join(seed, '.harvest-'));
-    for (const name of ['srv', 'ssl', 'letsencrypt']) {
+    stage = fs.mkdtempSync(
+      path.join(seed, '.harvest-g-' + crypto.randomBytes(16).toString('hex') + '-'),
+    );
+    for (const name of manifest.payloadRoots) {
       fs.mkdirSync(path.join(stage, name), { mode: 0o700 });
     }
     phase = 'srv-copy';
-    copy(runtime, srv, path.join(stage, 'srv'));
+    copy(runtime, srv, path.join(stage, 'srv'), { reuse: previous && path.join(previous, 'srv') });
     phase = 'ssl-copy';
-    copy(runtime, ssl, path.join(stage, 'ssl'));
+    copy(runtime, ssl, path.join(stage, 'ssl'), { reuse: previous && path.join(previous, 'ssl') });
     phase = 'certbot-copy';
-    copy(
-      runtime,
-      certbot,
-      path.join(stage, 'letsencrypt'),
-      '.system-bootstrapper-certificate-lock',
-    );
+    copy(runtime, certbot, path.join(stage, 'letsencrypt'), {
+      exclude: '.system-bootstrapper-certificate-lock',
+      reuse: previous && path.join(previous, 'letsencrypt'),
+    });
     phase = 'manifest-create';
-    manifest.create(stage);
+    manifest.create(stage, {
+      generation: manifest.stageGeneration(stage),
+      repository,
+      owner: certificateToken ? 'coordinated' : 'standalone',
+    });
     phase = 'snapshot-publish';
-    manifest.publish(seed, stage);
+    published = manifest.publish(seed, stage);
     stage = '';
   } catch (error) {
     failure = error;
@@ -250,7 +268,7 @@ export function harvest(
           fs.rmdirSync(certificateLock);
         }
 
-        fs.rmdirSync(seedLock);
+        releaseMedium();
       } catch (error) {
         failure = preserveStorageFailure(
           failure,
@@ -269,16 +287,21 @@ export function harvest(
     throw failure;
   }
 
-  runtime.log('Harvest completed; previous snapshots remain available.');
+  requireValue(published, 'incomplete-seed-generation');
+  runtime.log('Harvest completed and the replacement snapshot verified.');
+  return published;
 }
 export function restore(
   paths: CopyPaths = copyPaths(),
   runtime: CopyRuntime = nativeCopyRuntime,
+  expected?: Pick<manifest.VerifiedSeedGeneration, 'generation' | 'manifestSha256'>,
+  beforeCopy?: () => void,
 ): void {
   const { seed, srv, ssl, certbot, gitlab } = paths;
   const current = path.join(seed, 'current');
 
   if (
+    !expected &&
     !fs.lstatSync(current, { throwIfNoEntry: false }) &&
     !fs.existsSync(path.join(seed, 'srv')) &&
     !fs.existsSync(path.join(seed, 'ssl'))
@@ -287,9 +310,8 @@ export function restore(
     return;
   }
 
-  const seedLock = path.join(seed, '.operation-lock'),
+  const releaseMedium = holdSeedMedium(seed),
     certificateLock = path.join(certbot, '.system-bootstrapper-certificate-lock');
-  fs.mkdirSync(seedLock, { mode: 0o700 });
   let held = false,
     failure: unknown;
   const run = (args: string[]) => runtime.process.run('docker', args).stdout.trim();
@@ -300,12 +322,20 @@ export function restore(
       !container || run(['inspect', '--format', '{{.State.Running}}', gitlab]) === 'false',
       'stop-gitlab-before-restore',
     );
-    requireValue(fs.lstatSync(current, { throwIfNoEntry: false }), 'legacy-seed-incomplete');
-    const source = manifest.current(seed),
-      record = manifest.verify(source);
+    requireValue(
+      expected || fs.lstatSync(current, { throwIfNoEntry: false }),
+      'legacy-seed-incomplete',
+    );
+    const { identity, record } = manifest.inspectGeneration(seed, expected?.generation, true);
+    const source = identity.root;
+    requireValue(
+      !expected || identity.manifestSha256 === expected.manifestSha256,
+      'seed-manifest-checksum-mismatch',
+    );
     requireValue(
       record.gitlabImageId &&
         process.env.GITLAB_IMAGE &&
+        (!record.gitlabImage || record.gitlabImage === process.env.GITLAB_IMAGE) &&
         run(['image', 'inspect', '--format', '{{.Id}}', process.env.GITLAB_IMAGE]) ===
           record.gitlabImageId,
       'seed-image-identity-mismatch',
@@ -313,18 +343,19 @@ export function restore(
     fs.mkdirSync(certbot, { recursive: true, mode: 0o700 });
     fs.mkdirSync(certificateLock, { mode: 0o700 });
     held = true;
+    beforeCopy?.();
     fs.mkdirSync(path.join(srv, 'gitlab/data'), { recursive: true, mode: 0o700 });
     fs.mkdirSync(ssl, { recursive: true, mode: 0o700 });
     manifest.markRestore(srv);
-    copy(runtime, path.join(source, 'srv'), srv, '.system-bootstrapper-restore-incomplete');
+    copy(runtime, path.join(source, 'srv'), srv, {
+      exclude: '.system-bootstrapper-restore-incomplete',
+    });
     copy(runtime, path.join(source, 'ssl'), ssl);
-    copy(
-      runtime,
-      path.join(source, 'letsencrypt'),
-      certbot,
-      '.system-bootstrapper-certificate-lock',
-    );
-    manifest.finishRestore(source, srv, ssl, certbot);
+    copy(runtime, path.join(source, 'letsencrypt'), certbot, {
+      exclude: '.system-bootstrapper-certificate-lock',
+    });
+    manifest.verifyRestoredPayload(record, { srv, ssl, letsencrypt: certbot });
+    manifest.finishRestore(source, srv, ssl, certbot, fs, record);
   } catch (error) {
     failure = error;
   } finally {
@@ -334,7 +365,7 @@ export function restore(
           fs.rmdirSync(certificateLock);
         }
 
-        fs.rmdirSync(seedLock);
+        releaseMedium();
       } catch (error) {
         failure = preserveStorageFailure(
           failure,

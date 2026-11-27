@@ -263,3 +263,208 @@ test('restore preserves the original transfer failure if certificate lock cleanu
   assert(fs.existsSync(path.join(f.paths.srv,'gitlab/data/.system-bootstrapper-restore-incomplete')));
   assert(fs.existsSync(f.lock));assert(fs.existsSync(f.certificate));
 });
+test('incremental Harvest reuses only unchanged backup inodes and restores a named generation independently', t => {
+  const f = fixture(t);
+  const relative = 'gitlab/data';
+  const files = ['unchanged', 'same-size-content', 'permissions', 'mtime'];
+  const live = (name) => path.join(f.paths.srv, relative, name);
+  const saved = (generation, name) => path.join(generation.root, 'srv', relative, name);
+  const exact = (file) => fs.statSync(file, { bigint: true });
+  for (const file of files) {
+    fs.writeFileSync(live(file), 'aaaa', { mode: 0o640 });
+    fs.utimesSync(live(file), 1700000000, 1700000000);
+  }
+  fs.symlinkSync('unchanged', live('alias'));
+  const first = harvest(f.paths, f.runtime);
+  const priorMetadata = files.map((file) => exact(saved(first, file)));
+  fs.writeFileSync(live('same-size-content'), 'bbbb');
+  fs.utimesSync(live('same-size-content'), 1700000000, 1700000000);
+  fs.chmodSync(live('permissions'), 0o600);
+  fs.utimesSync(live('mtime'), 1700000001, 1700000001);
+  const second = harvest(f.paths, f.runtime);
+
+  assert.equal(exact(saved(first, 'unchanged')).ino, exact(saved(second, 'unchanged')).ino);
+  assert.notEqual(exact(live('unchanged')).ino, exact(saved(second, 'unchanged')).ino);
+  files.slice(1).forEach((file) => {
+    assert.notEqual(exact(saved(first, file)).ino, exact(saved(second, file)).ino);
+  });
+  assert.equal(fs.readFileSync(saved(first, 'same-size-content'), 'utf8'), 'aaaa');
+  assert.equal(fs.readFileSync(saved(second, 'same-size-content'), 'utf8'), 'bbbb');
+  files.forEach((file, index) => {
+    const old = exact(saved(first, file));
+    for (const field of ['mode', 'uid', 'gid', 'mtimeNs']) {
+      assert.equal(old[field], priorMetadata[index][field]);
+    }
+    assert.equal(exact(saved(second, file)).mtimeNs, exact(live(file)).mtimeNs);
+  });
+  assert.equal(fs.statSync(saved(second, 'permissions')).mode & 0o777, 0o600);
+  assert.equal(fs.readlinkSync(saved(second, 'alias')), 'unchanged');
+  assert.deepEqual(manifest.verifiedGeneration(f.paths.seed, first.generation), first);
+  assert.deepEqual(manifest.verifiedGeneration(f.paths.seed), second);
+
+  for (const directory of [f.paths.srv, f.paths.ssl, f.paths.certbot]) {
+    fs.rmSync(directory, { recursive: true });
+  }
+  restore(f.paths, f.runtime, first);
+  assert.equal(fs.readFileSync(live('same-size-content'), 'utf8'), 'aaaa');
+  assert.equal(exact(live('permissions')).mode, exact(saved(first, 'permissions')).mode);
+  assert.equal(exact(live('mtime')).mtimeNs, exact(saved(first, 'mtime')).mtimeNs);
+  assert.notEqual(exact(live('unchanged')).ino, exact(saved(first, 'unchanged')).ino);
+  fs.writeFileSync(live('unchanged'), 'locally changed after restore');
+  assert.equal(fs.readFileSync(saved(first, 'unchanged'), 'utf8'), 'aaaa');
+  assert.equal(fs.readFileSync(saved(second, 'unchanged'), 'utf8'), 'aaaa');
+});
+
+test('retention requires the verified current replacement and preserves protected, unknown and incomplete history', t => {
+  const { applySeedRetention, seedRetention } = require('../../apps/bootstrapper/dist/modules/storage/retention');
+  const f = fixture(t);
+  const other = fixture(t);
+  const database = path.join(f.paths.srv, 'gitlab/data/database');
+  const first = harvest(f.paths, f.runtime);
+  fs.writeFileSync(database, 'another generation');
+  const pinned = harvest(f.paths, f.runtime);
+  fs.writeFileSync(database, 'third generation');
+  const replacement = harvest(f.paths, f.runtime);
+  const foreign = harvest(other.paths, other.runtime);
+  const snapshots = path.join(f.paths.seed, 'snapshots');
+  fs.cpSync(foreign.root, path.join(snapshots, foreign.generation), { recursive: true, preserveTimestamps: true });
+  const legacy = path.join(snapshots, 'legacy');
+  fs.cpSync(first.root, legacy, { recursive: true, preserveTimestamps: true });
+  const legacyManifest = path.join(legacy, 'manifest.json');
+  const record = JSON.parse(fs.readFileSync(legacyManifest, 'utf8'));
+  delete record.publication;
+  fs.writeFileSync(legacyManifest, JSON.stringify(record));
+  fs.mkdirSync(path.join(f.paths.seed, '.harvest-interrupted'));
+  fs.mkdirSync(path.join(snapshots, 'partial'));
+  fs.symlinkSync(other.paths.seed, path.join(snapshots, 'unexpected-link'));
+  fs.writeFileSync(path.join(f.paths.seed, 'keep-generations'), pinned.generation + '\n', { mode: 0o600 });
+
+  assert.equal(seedRetention('all'), undefined);
+  assert.equal(seedRetention('1'), 1);
+  for (const invalid of ['0', '-2', '1.5', 'Infinity', '1000000000000000000000']) {
+    assert.throws(() => seedRetention(invalid), /invalid-seed-retention/);
+  }
+  assert.deepEqual(applySeedRetention(f.paths.seed, replacement, seedRetention('all')), []);
+  assert.throws(() => applySeedRetention(f.paths.seed, first, 1), /seed-retention-replacement-changed/);
+  const replacementFile = path.join(replacement.root, 'srv/gitlab/data/database');
+  fs.writeFileSync(replacementFile, 'corrupt');
+  assert.throws(() => applySeedRetention(f.paths.seed, replacement, 1), /seed-payload-invalid/);
+  assert.ok(fs.existsSync(first.root));
+  const listed = manifest.listSeedGenerations(f.paths.seed);
+  for (const [generation, status] of [
+    [first.generation, 'verified'], [replacement.generation, 'corrupt'],
+    ['legacy', 'verified'], ['partial', 'incomplete'],
+    ['interrupted', 'incomplete'], ['unexpected-link', 'corrupt'],
+  ]) {
+    assert.equal(listed.find((entry) => entry.generation === generation)?.status, status);
+  }
+
+  fs.writeFileSync(database, 'verified replacement after discovering damage');
+  const repaired = harvest(f.paths, f.runtime);
+  assert.deepEqual(applySeedRetention(f.paths.seed, repaired, 1), [first.generation]);
+  assert.ok(!fs.existsSync(first.root));
+  assert.ok(fs.existsSync(replacement.root), 'corruption has no automatic deletion authority');
+  assert.ok(fs.existsSync(pinned.root));
+  assert.ok(fs.existsSync(legacy));
+  assert.ok(fs.existsSync(path.join(snapshots, foreign.generation)));
+  assert.ok(fs.existsSync(path.join(snapshots, 'partial')));
+  assert.equal(manifest.verifiedGeneration(f.paths.seed).generation, repaired.generation);
+});
+
+test('coordinated history requires a verified completed-pair expiry receipt with the exact Seed digest', t => {
+  const { applySeedRetention } = require('../../apps/bootstrapper/dist/modules/storage/retention');
+  const f = fixture(t);
+  const token = 'a'.repeat(48);
+  fs.mkdirSync(f.certificate);
+  fs.writeFileSync(path.join(f.certificate, 'coordinated-owner'), token);
+  const former = harvest(f.paths, f.runtime, token);
+  const replacement = harvest(f.paths, f.runtime, token);
+  assert.deepEqual(applySeedRetention(f.paths.seed, replacement, 1), []);
+  assert.deepEqual(applySeedRetention(f.paths.seed, replacement, 1, {
+    paired: new Map([[former.generation, {
+      manifestSha256: 'a'.repeat(64),
+      expire: () => assert.fail('wrong digest'),
+    }]]),
+  }), []);
+  assert.throws(() => applySeedRetention(f.paths.seed, replacement, 1, {
+    paired: new Map([[former.generation, {
+      manifestSha256: former.manifestSha256,
+      expire: () => { throw Error('pair retirement receipt failure'); },
+    }]]),
+  }), /pair retirement receipt failure/);
+  assert.ok(fs.existsSync(former.root));
+  let expired = false;
+  const removed = applySeedRetention(f.paths.seed, replacement, 1, {
+    paired: new Map([[former.generation, {
+      manifestSha256: former.manifestSha256,
+      expire() {
+        assert.ok(fs.existsSync(former.root));
+        assert.deepEqual(manifest.verifiedGeneration(f.paths.seed), replacement);
+        expired = true;
+      },
+    }]]),
+  });
+  assert.ok(expired);
+  assert.deepEqual(removed, [former.generation]);
+  assert.ok(!fs.existsSync(former.root));
+  assert.deepEqual(manifest.verifiedGeneration(f.paths.seed), replacement);
+});
+
+test('the selected Seed medium blocks competing operations and refuses another lock owner', t => {
+  const { applySeedRetention, holdSeedMedium } = require('../../apps/bootstrapper/dist/modules/storage/retention');
+  const f = fixture(t);
+  const first = harvest(f.paths, f.runtime);
+  const release = holdSeedMedium(f.paths.seed);
+  f.calls.length = 0;
+  assert.throws(() => harvest(f.paths, f.runtime), /seed-operation-busy/);
+  assert.throws(() => restore(f.paths, f.runtime), /seed-operation-busy/);
+  assert.throws(() => applySeedRetention(f.paths.seed, first, 1), /seed-operation-busy/);
+  assert.deepEqual(f.calls, []);
+  assert.ok(fs.existsSync(f.lock));
+  fs.renameSync(f.lock, f.lock + '-fixture-old');
+  fs.mkdirSync(f.lock);
+  assert.throws(release, /seed-medium-lease-ownership-changed/);
+  assert.ok(fs.existsSync(f.lock));
+});
+
+test('corruption beneath a named Seed stops restore before configuration import and the live copy', t => {
+  const f = fixture(t);
+  const earlier = harvest(f.paths, f.runtime);
+  fs.writeFileSync(path.join(f.paths.srv, 'gitlab/data/database'), 'later');
+  const latest = harvest(f.paths, f.runtime);
+  fs.writeFileSync(path.join(earlier.root, 'srv/gitlab/data/database'), 'corruption');
+  f.calls.length = 0;
+  assert.throws(() => restore(f.paths, f.runtime, earlier, () => {
+    assert.fail('configuration import must not begin');
+  }), /seed-payload-invalid/);
+  assert.ok(!f.calls.some(([binary]) => binary === 'rsync'));
+  assert.equal(fs.readFileSync(path.join(f.paths.srv, 'gitlab/data/database'), 'utf8'), 'later');
+  assert.deepEqual(manifest.verifiedGeneration(f.paths.seed), latest);
+});
+
+test('interruption between snapshot and current renames preserves the selected recovery generation and barriers', t => {
+  const { applySeedRetention } = require('../../apps/bootstrapper/dist/modules/storage/retention');
+  const f = fixture(t);
+  const original = harvest(f.paths, f.runtime);
+  const current = path.join(f.paths.seed, 'current');
+  const renameSync = fs.renameSync;
+  fs.writeFileSync(path.join(f.paths.srv, 'gitlab/data/database'), 'unselected replacement');
+  try {
+    fs.renameSync = (source, destination) => {
+      if (destination === current) {
+        throw Error('fixture-publication-interruption');
+      }
+      return renameSync(source, destination);
+    };
+    assert.throws(() => harvest(f.paths, f.runtime), error =>
+      error.code === 'seed-publication-unconfirmed' && error.uncertain);
+  } finally {
+    fs.renameSync = renameSync;
+  }
+  assert.equal(fs.readlinkSync(current), 'snapshots/' + original.generation);
+  assert.deepEqual(manifest.verifiedGeneration(f.paths.seed), original);
+  assert.ok(fs.existsSync(f.lock));
+  assert.ok(fs.existsSync(f.certificate));
+  assert.throws(() => applySeedRetention(f.paths.seed, original, 1), /seed-operation-busy/);
+  assert.ok(fs.existsSync(original.root));
+});
