@@ -157,13 +157,16 @@ including a running BuildKit worker, foreign resources, lookalikes and protected
 production/recovery fixtures survive every sweep. A separate process holding
 the daemon lease is killed after an independent contender observes it. The
 contender must adopt a new lease, release it and verify the lock is gone.
+The three sweeps use pre-cleanup. A separate post-cleanup checks that an
+attested current job can remove its own disposable container.
 
 The receipt identifies `isolated-job-state-fixture` as the source of job state
 and runner eligibility. CI job-token verification runs through the actual CI
 cleanup entry point. The candidate measures real capacity after cleanup and
 records the signed difference in available bytes on the Docker volume filesystem
 for each cycle. Other activity on the backing filesystem can affect that net
-change. Docker object removal and bounded inventory growth are checked separately.
+change. Docker object removal and bounded inventory growth are checked separately
+against the inventory taken after the shared capacity probe is established.
 
 For a standalone run, obtain the same resource lease as the full candidate. Build
 the Controller from the [committed candidate context](../README.md#full-system-and-platform-gates)

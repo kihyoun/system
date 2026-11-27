@@ -103,11 +103,11 @@ async function run(candidate){
 function sanitize(value){
   if(value?.format!=='system-cleanup-native-v1'||value.jobEvidence!=='isolated-job-state-fixture'||
     value.repeatedSweeps!==3||value.protectedResourcesVerified!==true||value.killedOwnerVerified!==true||
-    value.capacityVerified!==true||value.cliVerified!==true||value.buildCacheVerified!==true||
+    value.capacityVerified!==true||value.cliVerified!==true||value.buildCacheVerified!==true||value.postCleanupVerified!==true||
     !Array.isArray(value.volumeAvailableBytesChange)||value.volumeAvailableBytesChange.length!==3||
     !value.volumeAvailableBytesChange.every(Number.isSafeInteger))return;
   return {format:value.format,jobEvidence:value.jobEvidence,repeatedSweeps:value.repeatedSweeps,
-    protectedResourcesVerified:true,killedOwnerVerified:true,capacityVerified:true,cliVerified:true,buildCacheVerified:true,
+    protectedResourcesVerified:true,killedOwnerVerified:true,capacityVerified:true,cliVerified:true,buildCacheVerified:true,postCleanupVerified:true,
     volumeAvailableBytesChange:[...value.volumeAvailableBytesChange]};
 }
 

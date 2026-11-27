@@ -15,7 +15,7 @@ const {buildWithJobCache,builderName,volumeName}=require('/system/dist/modules/c
 const {checkCapacity,measureDockerStorage}=require('/system/dist/modules/cleanup/capacity');
 const {cleanupScopes}=require('/system/dist/modules/cleanup/types');
 
-const project='919100',otherProject='919101',active='919180',failed='919181',canceled='919182';
+const project='919100',otherProject='919101',active='919180',failed='919181',canceled='919182',current='919185';
 const ciServer='https://gitlab.cleanup-fixture.invalid';
 const owns='org.system-bootstrapper.cleanup-fixture';
 const jobLabel='org.system-bootstrapper.test-job',projectLabel='org.system-bootstrapper.test-project';
@@ -103,7 +103,7 @@ async function run(context,processRunner,docker,runId,daemonId){
   const scopes=['containers','build-cache','runner-cache','networks','volumes','images'];
   const service=new CleanupService({backends:Object.fromEntries(cleanupScopes.map(scope=>[
     scope,scope==='build-cache'?buildBackend:dockerBackend])),
-  acquire:input=>lease.acquire(input),currentJob:async()=>false,jobState,
+  acquire:input=>lease.acquire(input),currentJob:async input=>input.jobId===current,jobState,
   usage:input=>measureDockerStorage(input,processRunner)});
   const execute=(apply=false,selected=scopes)=>service.execute({...context,now:Date.now()},selected,apply);
   const names=async()=>{
@@ -166,6 +166,10 @@ async function run(context,processRunner,docker,runId,daemonId){
   const legacyCache='runner-fixture-project-'+project+'-concurrent-0-cache-'+'d'.repeat(32);
   retainedVolumes.push(await volume(legacyCache,encodeLabels({[owns]:runId})));
   const activeImage=await build(active);
+  // Establish the daemon's shared capacity probe before taking the baseline.
+  phase='capacity';
+  const observedStorage=await measureDockerStorage(context,processRunner);
+  assert(Number.isSafeInteger(observedStorage.volumeAvailableBytes)&&Number.isSafeInteger(observedStorage.snapshotAvailableBytes));
   const rollingBaseline=await names();
   phase='protected';
   const initialDry=await execute();
@@ -214,7 +218,7 @@ async function run(context,processRunner,docker,runId,daemonId){
       assert(recent.items.some(item=>item.name===tag&&item.reason==='within-retention'));
     }
     phase='sweep';
-    const applied=await execute(true);
+    const applied=await service.execute({...context,now:Date.now(),phase:'pre'},scopes,true);
     assert(applied.complete&&!applied.dryRun&&applied.items.filter(item=>item.action==='removed').length===expected.size);
     for(const item of applied.items.filter(item=>item.action==='removed'))assert(expected.delete(item.scope));
     assert.equal(expected.size,0);
@@ -229,10 +233,19 @@ async function run(context,processRunner,docker,runId,daemonId){
     assert(followup.items.every(item=>item.action==='retained'));
   }
 
+  phase='sweep';
+  const currentContainer='system-tests-'+project+'-'+current;
+  await container(currentContainer,labels(current,'isolated'));
+  const post=await service.execute({...context,now:Date.now(),phase:'post',jobId:current},['containers'],true);
+  assert(post.complete&&post.items.filter(item=>item.action==='removed').length===1&&
+    post.items.some(item=>item.name===currentContainer&&item.action==='removed'));
+  assert.deepEqual(await names(),rollingBaseline);
+
   phase='capacity';
   const capacity=await checkCapacity({...context,env:{...context.env,SYSTEM_CI_MIN_MEMORY_GIB:'1',
     SYSTEM_CI_MIN_WORKSPACE_GIB:'1',SYSTEM_CI_MIN_DOCKER_GIB:'1'}},'build',processRunner);
-  assert(capacity.ready&&[capacity.memory,capacity.workspace,capacity.dockerVolumes,capacity.dockerSnapshots]
+  assert(capacity.ready&&[capacity.memory,capacity.workspace,capacity.dockerVolumes,capacity.dockerSnapshots,
+    ...(capacity.daemonMemory?[capacity.daemonMemory]:[])]
     .every(item=>item.status==='ready'&&Number.isSafeInteger(item.availableBytes)&&item.availableBytes>0));
   const aboveAvailable=Math.ceil(capacity.dockerVolumes.availableBytes/(1024**3))+2;
   if(aboveAvailable<=1024){
@@ -259,7 +272,7 @@ async function run(context,processRunner,docker,runId,daemonId){
     await docker(['volume','rm',name]);
   }
   return {format:'system-cleanup-native-v1',jobEvidence:'isolated-job-state-fixture',repeatedSweeps:3,
-    protectedResourcesVerified:true,killedOwnerVerified:true,capacityVerified:true,cliVerified:true,
+    protectedResourcesVerified:true,killedOwnerVerified:true,capacityVerified:true,cliVerified:true,postCleanupVerified:true,
     buildCacheVerified:true,volumeAvailableBytesChange};
 }
 

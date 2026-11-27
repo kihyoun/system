@@ -65,7 +65,7 @@ test('native cleanup verifies the exact owned daemon and socket before loading o
   const id='a'.repeat(24),name='system-candidate-'+id,daemon='b'.repeat(64),network='c'.repeat(64),image='sha256:'+'d'.repeat(64);
   const label='com.system-bootstrapper.test-run',daemonImage='docker:dind@sha256:'+'e'.repeat(64),calls=[];
   const evidence={format:'system-cleanup-native-v1',jobEvidence:'isolated-job-state-fixture',repeatedSweeps:3,
-    protectedResourcesVerified:true,killedOwnerVerified:true,capacityVerified:true,cliVerified:true,buildCacheVerified:true,
+    protectedResourcesVerified:true,killedOwnerVerified:true,capacityVerified:true,cliVerified:true,buildCacheVerified:true,postCleanupVerified:true,
     volumeAvailableBytesChange:[-4096,0,4096]};
   const inspect={Id:daemon,Name:'/'+name,Config:{Image:daemonImage,Labels:{[label]:id},Cmd:[
     '--host=unix:///var/run/docker.sock','--label='+native.marker+'='+id]},State:{Running:true},
