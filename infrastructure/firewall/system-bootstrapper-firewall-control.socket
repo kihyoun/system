@@ -1,0 +1,18 @@
+# Managed by System Bootstrapper firewall v1
+[Unit]
+Description=Private System Bootstrapper firewall administration socket
+Requires=system-bootstrapper-firewall.service
+After=system-bootstrapper-firewall.service
+RequiresMountsFor=@STATE@
+
+[Socket]
+ListenStream=@CONTROL@
+SocketMode=0600
+DirectoryMode=0700
+SocketUser=root
+SocketGroup=root
+RemoveOnStop=yes
+Backlog=16
+
+[Install]
+WantedBy=sockets.target

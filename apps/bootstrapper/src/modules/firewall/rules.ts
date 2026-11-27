@@ -72,7 +72,12 @@ function chains(family: 4 | 6, threshold: number, banSeconds: number): string[] 
   return [
     rule(ingress, 'ct state established,related return'),
     rule(ingress, 'meta l4proto != { tcp, udp } return'),
-    rule(ingress, 'fib daddr type { multicast, broadcast } return'),
+    rule(
+      ingress,
+      family === 4
+        ? 'udp sport 67 udp dport 68 fib daddr type { local, broadcast } return'
+        : 'udp sport 547 udp dport 546 fib daddr type local return',
+    ),
     rule(ingress, trusted + ' tcp dport @restricted return'),
     rule(ingress, self + ' tcp dport @public return'),
     rule(ingress, self + ' udp dport @public return'),

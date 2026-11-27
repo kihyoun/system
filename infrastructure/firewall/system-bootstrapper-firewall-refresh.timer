@@ -1,0 +1,11 @@
+# Managed by System Bootstrapper firewall v1
+[Unit]
+Description=Checkpoint System Bootstrapper firewall state
+
+[Timer]
+OnBootSec=15sec
+OnUnitActiveSec=15sec
+AccuracySec=1sec
+
+[Install]
+WantedBy=timers.target

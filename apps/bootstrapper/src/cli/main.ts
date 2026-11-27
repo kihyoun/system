@@ -212,6 +212,7 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
         '  backup sync ID      Transfer a verified pair to --destination SSH_ALIAS:TARGET [--json]\n' +
         '  harvest             Save persistent data to the configured Seed destination\n' +
         '  restore             Restore a completed Seed into fresh storage [--json]\n' +
+        '  firewall            Verify and manage the host firewall\n' +
         '  cleanup             Inventory or remove verified disposable CI resources\n' +
         '  runtime-version     Read the running Controller version from its image\n' +
         '  status [SERVICE]    Show local managed service state and health [--json]\n' +
@@ -263,6 +264,12 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
   }
 
   if (await applicationCommand(args[0], [...args.slice(1)])) {
+    return;
+  }
+
+  if (args[0] === 'firewall') {
+    const { firewallMain } = await import('./firewall.js');
+    await firewallMain(args.slice(1));
     return;
   }
 

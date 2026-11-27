@@ -79,7 +79,7 @@ function request(route, method = 'GET', token, body) {
       ['/projects/wizard/preview-setup/apply','POST'], ['/command/backup','POST'],
       ['/backup/latest','GET'], ['/backup/' + backupId,'GET'], ['/backup/' + backupId + '/download','GET'],
       ['/backup/' + readyId,'GET'], ['/backup/' + readyId + '/download','GET'],
-      ['/operations/credentials','GET'], ['/diagnostics','GET'],
+      ['/firewall/status','POST'], ['/operations/credentials','GET'], ['/diagnostics','GET'],
       ['/diagnostics/connection','POST'], ['/diagnostics/pull','POST']
     ];
     for (const [route, method] of routes) assert.equal((await request(route, method, undefined, method === 'POST' ? {} : undefined)).status, 401, route);
@@ -87,6 +87,10 @@ function request(route, method = 'GET', token, body) {
     const login = await request('/login','POST',undefined,{username:'fixture',password:'fixture-password'});
     const token = JSON.parse(login.body).accessToken;
     assert(token);
+    const protectedFirewall = await request('/firewall/status','POST',token,{});
+    assert.equal(protectedFirewall.status,409);
+    assert.equal(JSON.parse(protectedFirewall.body).code,'firewall-host-control-unavailable');
+    assert.equal((await request('/firewall/host-serve','POST',token,{})).status,404);
     const credentials = await request('/operations/credentials', 'GET', token);
     assert.equal(credentials.status,200);
     assert.equal(JSON.parse(credentials.body).readOnly,true);

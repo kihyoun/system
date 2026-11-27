@@ -565,6 +565,30 @@ export class HostInstallService {
       }
 
       try {
+        if (
+          fs
+            .lstatSync(
+              path.join(checkout, 'infrastructure/firewall/system-bootstrapper-firewall.service'),
+              { throwIfNoEntry: false },
+            )
+            ?.isFile()
+        ) {
+          this.run(
+            process.execPath,
+            [
+              cliPath(),
+              'firewall',
+              'host-provision',
+              '--checkout',
+              checkout,
+              '--state',
+              path.join(root, 'configuration'),
+            ],
+            environment,
+            300000,
+          );
+        }
+
         this.run(
           process.execPath,
           [cliPath(), 'start', '--checkout', checkout],

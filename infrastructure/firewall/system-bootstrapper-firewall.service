@@ -1,0 +1,19 @@
+# Managed by System Bootstrapper firewall v1
+[Unit]
+Description=System Bootstrapper host firewall
+Wants=network-online.target
+After=network-online.target nftables.service ufw.service
+Before=docker.service
+RequiresMountsFor=@STATE@
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=@NODE@ @CLI@ firewall host-refresh --state @STATE@ --checkout @CHECKOUT@
+ExecStop=@NODE@ @CLI@ firewall host-refresh --state @STATE@ --checkout @CHECKOUT@
+TimeoutStartSec=180
+TimeoutStopSec=60
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
