@@ -3,6 +3,8 @@ import { expect, test } from '@playwright/test';
 test('Overview works before login and keyboard navigation opens the existing Wizard', async ({ page }) => {
   const unexpected: string[] = [];
   page.on('request', request => {
+    if (new URL(request.url()).pathname === '/controller-runtime.json' &&
+        new URL(request.url()).origin === new URL(page.url()).origin) return;
     if (request.resourceType() === 'fetch' || request.resourceType() === 'xhr' ||
         /fonts\.googleapis|fonts\.gstatic/.test(request.url())) unexpected.push(request.url());
   });

@@ -11,6 +11,13 @@ import { dockerBuild } from './dockerBuild';
 import { contextSourcePath, controllerDockerfile } from './contextSelection';
 import { hasNestedSource } from '../../common/runtime/checkoutLayout';
 import { isMonorepoSourceLayout, sourceWizardPath } from '../../common/runtime/sourceLayout';
+import {
+  buildMetadataLabelArguments,
+  candidateBuildMetadata,
+  installWizardBuildInput,
+  verifyCandidateBuildLabels,
+  verifyWizardBuildOutput,
+} from '../../common/runtime/buildMetadata';
 
 type Check = 'isolated' | 'wizard-browser' | 'candidate-image';
 const components = [
@@ -246,11 +253,24 @@ export class ContainerCheckService {
           signal,
         });
         const wizard = path.join(staged, sourceWizardPath(layout));
+        const versionFile = await this.process.run(
+          'git',
+          ['show', env.CI_COMMIT_SHA + ':VERSION'],
+          {
+            cwd: root,
+            env,
+            timeout: 3000,
+            signal,
+          },
+        );
+        const metadata = candidateBuildMetadata(versionFile, env.CI_COMMIT_SHA, env);
+        installWizardBuildInput(wizard, metadata);
         await dockerBuild(
           this.process,
           [
             'build',
             ...labelArgs,
+            ...buildMetadataLabelArguments(metadata),
             '--provenance=false',
             '--sbom=false',
             '-f',
@@ -270,9 +290,39 @@ export class ContainerCheckService {
           throw Error('standalone-wizard-image-id-invalid');
         }
 
+        verifyCandidateBuildLabels(
+          JSON.parse(
+            await run(['image', 'inspect', '--format', '{{json .Config.Labels}}', imageId]),
+          ),
+          metadata,
+        );
+        verifyWizardBuildOutput(
+          JSON.parse(
+            await run(
+              [
+                'run',
+                '--rm',
+                '--network',
+                'none',
+                '--memory',
+                '64m',
+                '--pids-limit',
+                '16',
+                ...labelArgs,
+                '--entrypoint',
+                'cat',
+                imageId,
+                '/usr/share/nginx/html/wizard-build.json',
+              ],
+              30000,
+            ),
+          ),
+          metadata,
+        );
         fs.writeFileSync(
           path.join(report, 'standalone-image.json'),
-          JSON.stringify({ revision: env.CI_COMMIT_SHA, sourceLayout: layout, imageId }) + '\n',
+          JSON.stringify({ revision: env.CI_COMMIT_SHA, sourceLayout: layout, imageId, metadata }) +
+            '\n',
         );
       }
 

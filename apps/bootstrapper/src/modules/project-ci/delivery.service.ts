@@ -4,6 +4,12 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DeliverySessionService } from './deliverySession.service';
 import { candidateReference, deliveryIdentity } from './deliveryPolicy';
+import { readCliArtifact } from './cliArtifact';
+import {
+  buildMetadataLabelArguments,
+  candidateBuildMetadata,
+  installWizardBuildInput,
+} from '../../common/runtime/buildMetadata';
 const buildPrefix = (root: string) =>
   fs.existsSync(path.join(root, '.system-bootstrapper/build-v3/Dockerfile'))
     ? '.system-bootstrapper/build-v3'
@@ -17,23 +23,38 @@ export class DeliveryService {
     const prefix = buildPrefix(root);
     await this.sessions.use(root, env, identity, signal, async (session) => {
       const image = `${identity.registryImage}:wizard-${identity.source}-${identity.pipeline}-${identity.job}-${session.operation}`;
+      const metadata = fs.existsSync(path.join(root, 'src/runtime/buildMetadata.ts'))
+        ? candidateBuildMetadata(
+            readCliArtifact(path.join(root, '.gitlab/cli/system-bootstrapper.tgz')).version,
+            identity.source,
+            env,
+          )
+        : undefined;
       await session.login();
       await session.createBuilder();
-      await session.buildImage(image, [
-        'buildx',
-        'build',
-        '--builder',
-        session.builder,
-        '--load',
-        '--provenance=false',
-        '--label',
-        'org.opencontainers.image.revision=' + identity.source,
-        '-f',
-        prefix + '/Dockerfile',
-        '-t',
-        image,
-        '.',
-      ]);
+      const inputFile = metadata ? installWizardBuildInput(root, metadata) : undefined;
+      try {
+        await session.buildImage(image, [
+          'buildx',
+          'build',
+          '--builder',
+          session.builder,
+          '--load',
+          '--provenance=false',
+          ...(metadata
+            ? buildMetadataLabelArguments(metadata)
+            : ['--label', 'org.opencontainers.image.revision=' + identity.source]),
+          '-f',
+          prefix + '/Dockerfile',
+          '-t',
+          image,
+          '.',
+        ]);
+      } finally {
+        if (inputFile) {
+          fs.unlinkSync(inputFile);
+        }
+      }
       await session.run(['push', image], 300000);
       const digests = await session.run([
         'image',

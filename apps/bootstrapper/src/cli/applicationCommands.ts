@@ -4,6 +4,15 @@ import path from 'node:path';
 /** Thin command adapters. Every operation belongs to its shared feature module. */
 export async function applicationCommand(command: string, args: string[]): Promise<boolean> {
   switch (command) {
+    case 'runtime-version': {
+      if (args.length) {
+        throw Error('unexpected-runtime-version-arguments');
+      }
+
+      const { runningControllerVersion } = await import('../common/runtime/controllerVersion.js');
+      process.stdout.write(JSON.stringify({ version: runningControllerVersion() }) + '\n');
+      return true;
+    }
     case 'cleanup': {
       const { cleanupMain } = await import('../modules/cleanup/entry.js');
       await cleanupMain(args);

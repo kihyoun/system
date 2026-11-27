@@ -55,6 +55,7 @@ import ViewInArIcon from '@mui/icons-material/ViewInAr';
 import MenuBookIcon from '@mui/icons-material/MenuBook';
 import Privacy from './components/Privacy';
 import Imprint from './components/Imprint';
+import RuntimeMetadataFooter from './components/RuntimeMetadataFooter';
 import { usePublicSiteInfo } from './components/legal/PublicSiteInfo';
 const drawerWidth = 240;
 type MainView = 'overview' | 'wizard' | 'docs' | 'privacy' | 'imprint';
@@ -729,6 +730,7 @@ const AppContent = observer(() => {
                   >
                     {t('System Bootstrapper on GitHub')}
                   </Link>
+                  <RuntimeMetadataFooter />
                 </Box>
               </Box>
             </div>

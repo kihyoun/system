@@ -12,9 +12,10 @@ import { ProjectsRoutingService } from '../projects-routing/projectsRouting.serv
 import { WizardRecoveryService } from '../wizard-recovery/wizardRecovery.service';
 import { RunnerLifecycleService } from './runner.service';
 import { RootPasswordService } from './rootPassword.service';
-import { WizardPublicSettingsService } from './publicSettings.service';
+import { publicationMounts, WizardPublicSettingsService } from './publicSettings.service';
 import { initializeMountedState } from '../storage/persistence';
 import { lifecycleChild, lifecycleConfiguration, settings, type LifecycleContext } from './types';
+import { listenForControllerMetadata } from '../../api/runtime/controllerMetadata';
 export const lifecyclePathsToken = Symbol('LIFECYCLE_PATHS');
 export interface LifecyclePaths {
   gitlabConfig: string;
@@ -472,12 +473,19 @@ export class LifecycleService {
         environment: { ...context.environment, SYSTEM_STARTUP_OPERATION: operation },
       };
       let settled: number | null = 1;
+      let stopMetadata: (() => Promise<void>) | undefined;
       try {
         initializeMountedState(
           path.resolve(context.state),
           runtimeResource(context.root, 'config/system'),
         );
         this.publicSettings.publishMounted(context.state, '/wizard-public');
+        try {
+          const { directory } = publicationMounts(context.state, '/wizard-public');
+          stopMetadata = await listenForControllerMetadata(directory);
+        } catch {
+          console.warn('The public Controller version is unavailable.');
+        }
         active.environment = settings(
           this.configuration,
           [path.join(context.state, 'sync-auth.env')],
@@ -519,7 +527,11 @@ export class LifecycleService {
 
         throw error;
       } finally {
-        startupSettled(context.state, operation, settled);
+        try {
+          await stopMetadata?.();
+        } finally {
+          startupSettled(context.state, operation, settled);
+        }
       }
     } else if (action === 'start-main') {
       await this.main(context, true);

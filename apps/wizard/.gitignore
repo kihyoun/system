@@ -10,6 +10,7 @@
 
 # production
 /build
+/.wizard-build-input.json
 
 # misc
 .DS_Store

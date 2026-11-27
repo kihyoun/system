@@ -13,6 +13,11 @@ const {cleanupAuthority}=require('../../apps/bootstrapper/dist/modules/cleanup/a
 const {ManagedChildProcess}=require('../../apps/bootstrapper/dist/common/runtime/managedChild');
 const {contextSourcePath,controllerDockerfile}=require('../../apps/bootstrapper/dist/modules/ci/contextSelection');
 const {checkoutIdentity}=require('../../apps/bootstrapper/dist/modules/release/sourceIdentity');
+const {productVersion}=require('../../apps/bootstrapper/dist/common/runtime/productVersion');
+const {
+  candidateBuildMetadata,buildMetadataLabelArguments,installWizardBuildInput,
+  verifyCandidateBuildLabels,verifyWizardBuildOutput
+}=require('../../apps/bootstrapper/dist/common/runtime/buildMetadata');
 const defaults={
   daemon:'docker:29.9.2-dind@sha256:9e79b879b177fbd72c34376a3dd3d91747da5db49e1f560f76aea59561471977',
   gitlab:securityRelease.toImage,
@@ -74,6 +79,16 @@ function verifyPreparedTrust(tags,execute=execFileSync){
     if(trust.check(trust.certificates(bundle))<50)throw Error('Incomplete prepared '+role+' CA trust.');
   }
 }
+function verifyPreparedBuildMetadata(tags,controller,wizard,ownerLabels,execute=execFileSync){
+  const capture=args=>execute('docker',args,{encoding:'utf8'});
+  for(const [reference,metadata] of [[tags.candidate,controller],[tags.wizard,wizard]]){
+    verifyCandidateBuildLabels(JSON.parse(capture(['image','inspect','--format','{{json .Config.Labels}}',reference])),metadata);
+  }
+  const read=(reference,file)=>capture(['run','--rm','--network','none','--memory','64m','--pids-limit','16',
+    ...ownerLabels,'--entrypoint','cat',reference,file]);
+  if(productVersion(read(tags.candidate,'/system/VERSION'))!==controller.version)throw Error('controller-build-version-mismatch');
+  verifyWizardBuildOutput(JSON.parse(read(tags.wizard,'/usr/share/nginx/html/wizard-build.json')),wizard);
+}
 async function prepare(){
   if(process.arch!=='x64'||process.platform!=='linux')throw Error('Current pinned candidate images require Linux amd64.');
   const tags=identifiers();
@@ -93,6 +108,9 @@ async function prepare(){
     snapshot.sourceRevision!==process.env.CI_COMMIT_SHA||trackedManifest.sourceLayout!==sourceLayout||
     trackedManifest.revision!==process.env.CI_COMMIT_SHA||trackedManifest.wizardSourceTree!==wizardSourceTree||
     trackedManifest.checksum!==checksum)throw Error('Exact candidate source tree required.');
+  const versionFile=execFileSync('git',['show',source.sourceRevision+':VERSION'],{cwd:root,encoding:'utf8'});
+  const controllerMetadata=candidateBuildMetadata(versionFile,source.sourceRevision,process.env);
+  const wizardMetadata=candidateBuildMetadata(versionFile,snapshot.sourceRevision,process.env);
   const sharedSourceBundle=require('./shared-source-bundle').prepare(root,output,source);
   const guidedPreviewSettings=guidedSettings();
   const recoveryAcceptance=trackedManifest.files.includes(contextSourcePath(sourceLayout,'src/modules/storage/manifest.ts'));
@@ -113,7 +131,7 @@ async function prepare(){
     cwd:root,env:process.env,timeout:null,inherit:true,inheritGroup:true,inputFile
   });
   await build(['build','--provenance=false','--sbom=false',...ownerLabels,
-    '--label','org.opencontainers.image.revision='+process.env.CI_COMMIT_SHA,
+    ...buildMetadataLabelArguments(controllerMetadata),
     '--label','org.system-bootstrapper.source-tree='+sourceTree,
     '-f',contextSourcePath(sourceLayout,controllerDockerfile),'-t',tags.candidate,'-'],archive);
   run(['run','--rm','--network','none','--memory','128m','--cpus','0.25',
@@ -122,19 +140,25 @@ async function prepare(){
   require('../bootstrapper/log-rotation-docker').run({helperImage:tags.candidate});
   run(['pull',defaults.nginx]);
   require('../persistence/http01-nginx-probe').run({helperImage:tags.candidate,nginxImage:defaults.nginx});
-  const context=path.join(output,'wizard-context');fs.mkdirSync(context,{recursive:true});
-  for(const file of snapshot.files){const name=path.join(context,file.path);fs.mkdirSync(path.dirname(name),{recursive:true});fs.writeFileSync(name,Buffer.from(file.content,'base64'),{mode:file.mode==='100755'?0o755:0o644});}
-  const recipes=require('../../apps/bootstrapper/dist/modules/project-lifecycle/buildRecipe.service');
-  const logo=fs.readFileSync(path.join(root,contextSourcePath(sourceLayout,'config/system/.docker.env.example')),'utf8').slice(0,1184);
-  const recipe=recipes.forSource?recipes.forSource(logo,snapshot.sourceRevision):recipes.generate(logo);
-  const buildFiles=recipe.files;
-  const dockerfile=wizardDockerfile(buildFiles);
-  for(const file of buildFiles){const filename=path.join(context,file.path);fs.mkdirSync(path.dirname(filename),{recursive:true});fs.writeFileSync(filename,file.content);}
-  await build(['build','--provenance=false','--sbom=false',...ownerLabels,
-    '--label','org.system-bootstrapper.source-tree='+sourceTree,
-    '--label','org.opencontainers.image.revision='+snapshot.sourceRevision,
-    '--label','org.system-bootstrapper.source-revision='+process.env.CI_COMMIT_SHA,
-    '-f',path.join(context,dockerfile),'-t',tags.wizard,context]);
+  const context=fs.mkdtempSync(path.join(output,'wizard-context-'));
+  try{
+    for(const file of snapshot.files){const name=path.join(context,file.path);fs.mkdirSync(path.dirname(name),{recursive:true});fs.writeFileSync(name,Buffer.from(file.content,'base64'),{mode:file.mode==='100755'?0o755:0o644});}
+    const recipes=require('../../apps/bootstrapper/dist/modules/project-lifecycle/buildRecipe.service');
+    const logo=fs.readFileSync(path.join(root,contextSourcePath(sourceLayout,'config/system/.docker.env.example')),'utf8').slice(0,1184);
+    const recipe=recipes.forSource?recipes.forSource(logo,snapshot.sourceRevision):recipes.generate(logo);
+    const buildFiles=recipe.files;
+    const dockerfile=wizardDockerfile(buildFiles);
+    for(const file of buildFiles){const filename=path.join(context,file.path);fs.mkdirSync(path.dirname(filename),{recursive:true});fs.writeFileSync(filename,file.content);}
+    installWizardBuildInput(context,wizardMetadata);
+    await build(['build','--provenance=false','--sbom=false',...ownerLabels,
+      ...buildMetadataLabelArguments(wizardMetadata),
+      '--label','org.system-bootstrapper.source-tree='+sourceTree,
+      '--label','org.system-bootstrapper.source-revision='+process.env.CI_COMMIT_SHA,
+      '-f',path.join(context,dockerfile),'-t',tags.wizard,context]);
+  }finally{
+    fs.rmSync(context,{recursive:true,force:true});
+  }
+  verifyPreparedBuildMetadata(tags,controllerMetadata,wizardMetadata,ownerLabels);
   let configurationExporter;
   if(recoveryAcceptance){
     const filename=path.join(output,'export-configuration.cjs');const descriptor=fs.openSync(filename,'wx',0o600);
@@ -158,7 +182,7 @@ async function prepare(){
   const acmeImages=acmeRenewalAcceptance?require('./prepare-acme-images').prepare(output):undefined;
   if(acmeRenewalAcceptance)require('./local-acme').validate({acmeImages});
   const spec={sourceRevision:process.env.CI_COMMIT_SHA,sourceTree,wizardSourceRevision:snapshot.sourceRevision,
-    sourceLayout,wizardSourceTree,sharedSourceBundle,ciIdentity:identity,
+    sourceLayout,wizardSourceTree,sharedSourceBundle,ciIdentity:identity,buildMetadata:{controller:controllerMetadata,wizard:wizardMetadata},
     guidedPreviewAcceptance:true,guidedPreviewSettings,configurationExporter,recoveryAcceptance,privateWizardRecovery,acmeRenewalAcceptance,acmeImages,daemonImage:defaults.daemon,images:Object.fromEntries(Object.entries(images).filter(([role])=>!['helper','previousGitlab','previousRunner','previousHelper','proxy'].includes(role))),
     cleanupImages,publicUpgrade, supportImages:{...publicUpgrade.images,proxy:images.proxy,helper:images.helper,previousGitlab:images.previousGitlab,previousRunner:images.previousRunner,previousHelper:images.previousHelper},gitlabUpgradeAcceptance:true,fullAcceptance:true,readinessMilliseconds:600000};
   fs.writeFileSync(path.join(output,'spec.json'),JSON.stringify(spec,null,2)+'\n',{mode:0o600});
@@ -170,8 +194,9 @@ function preparationFailure(error){
     'public-upgrade-download-redirect','public-upgrade-download-redirect-limit','previous-public-release-unavailable',
     'previous-public-metadata-too-large','previous-public-release-identity-invalid','previous-public-image-reference-invalid',
     'previous-public-manifest-verification-failed','previous-public-manifest-identity-mismatch','previous-public-image-identity-mismatch',
-    'public-upgrade-candidate-archive-config-invalid','public-upgrade-exact-source-required','previous-public-source-identity-mismatch']);
+    'public-upgrade-candidate-archive-config-invalid','public-upgrade-exact-source-required','previous-public-source-identity-mismatch',
+    'candidate-build-metadata-invalid','candidate-build-labels-mismatch','controller-build-version-mismatch','wizard-build-output-mismatch']);
   return 'Candidate image preparation failed: '+(known.has(error?.message)?error.message:'candidate-preparation-failed')+'; see public build log.';
 }
-module.exports={defaults,identifiers,ciIdentity,wizardDockerfile,guidedSettings,privateWizardAcceptance,acmeAcceptance,verifyPreparedTrust,preparationFailure};
+module.exports={defaults,identifiers,ciIdentity,wizardDockerfile,guidedSettings,privateWizardAcceptance,acmeAcceptance,verifyPreparedTrust,verifyPreparedBuildMetadata,preparationFailure};
 if(require.main===module)prepare().catch(error=>{console.error(preparationFailure(error));process.exitCode=1;});
