@@ -51,7 +51,10 @@ function chains(family: 4 | 6, threshold: number, banSeconds: number): string[] 
   const source = ip + ' saddr';
   const self = source + ' @self' + family;
   const trusted = source + ' @trusted' + family;
-  const unknown = ['tcp flags & (fin|syn|rst|ack) == syn ct state new', 'meta l4proto udp ct state new'];
+  const unknown = [
+    'tcp flags & (fin|syn|rst|ack) == syn ct state new',
+    'meta l4proto udp ct state new',
+  ];
   const count = Math.max(0, threshold - 1);
   const ban = ' add @banned' + family + ' { ' + source + ' timeout ' + banSeconds + 's }';
   const limiter =
