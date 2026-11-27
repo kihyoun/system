@@ -130,6 +130,8 @@ test('release gate binds the proof to the exact committed source and accepted or
     sourceLayout:'system-monorepo-v2',wizardSourceTree:'c'.repeat(40)};
   const ci={projectId:2,pipelineId:5,candidateJobId:3,sourceRevision:prefeature};
   requireFirewallCandidate(root,sourceIdentity,ci,{},execute); // An uncommitted file cannot require a historical gate.
+  assert.throws(()=>requireFirewallCandidate(root,sourceIdentity,ci,{},execute,'2.1.0'),
+    /firewall-candidate-source-marker-required/);
   git('add',marker);git('commit','--quiet','-m','Committed feature');
   sourceIdentity.sourceRevision=git('rev-parse','HEAD');
   ci.sourceRevision=sourceIdentity.sourceRevision;

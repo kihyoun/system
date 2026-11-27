@@ -47,9 +47,10 @@ export function publishSuccessor(
   };
   const source = checkoutIdentity(root, ci.sourceRevision, execute);
   evidence.validateEvidence(proof, { ...ci, ...source });
+  let version: string | undefined;
 
   if (source.sourceLayout === 'system-monorepo-v2') {
-    const version = execute('git', ['show', source.sourceRevision + ':VERSION'], {
+    version = execute('git', ['show', source.sourceRevision + ':VERSION'], {
       cwd: root,
       env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' },
     }).trim();
@@ -61,7 +62,7 @@ export function publishSuccessor(
     requireGuidedPublicUpgradeReceipt(version, proof);
   }
 
-  requireFirewallCandidate(root, source, ci, proof, execute);
+  requireFirewallCandidate(root, source, ci, proof, execute, version);
   const image = inspect(local);
 
   if (

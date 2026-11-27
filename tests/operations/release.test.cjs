@@ -38,6 +38,10 @@ test('monorepo publication binds both accepted images to one source and retains 
  let auth;let wizardRevision=revision;const calls=[];
  const execute=(binary,args,options={})=>{
   calls.push([binary,...args]);
+  if(binary==='git'&&args[0]==='--no-replace-objects'){
+   assert.deepEqual(args,['--no-replace-objects','-C',root,'ls-tree','--full-tree',revision,'--','src/modules/firewall/rules.ts']);
+   return '';
+  }
   if(binary==='git')return args[0]==='ls-tree'?'040000 tree '+wizardTree+'\twizard':args[1]==='HEAD'?revision:sourceTree;
   if(args[0]==='login'){auth=options.env.DOCKER_CONFIG;assert.equal(options.input,env.CI_REGISTRY_PASSWORD);return '';}
   if(args[0]==='image'&&args[1]==='inspect'){

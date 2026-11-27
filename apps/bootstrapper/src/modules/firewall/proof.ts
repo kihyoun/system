@@ -38,6 +38,7 @@ export function requireFirewallCandidate(
   ci: PublicationContext,
   selected: CandidateProof,
   execute: Execute,
+  releaseVersion?: string,
 ): void {
   const marker =
     (source.sourceLayout === 'system-monorepo-v2' ? 'apps/bootstrapper/' : '') +
@@ -54,6 +55,7 @@ export function requireFirewallCandidate(
   ]).trim();
 
   if (!feature) {
+    firewallRequire(releaseVersion !== '2.1.0', 'firewall-candidate-source-marker-required');
     return;
   }
 
