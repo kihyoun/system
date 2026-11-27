@@ -87,6 +87,10 @@ node tests/firewall/namespace.js
 
 Die Prüfung setzt separate Benutzer-, Netzwerk- und Mount-Namensräume voraus. Sie verwendet ausschließlich ihre eigenen privaten Verbindungen und Adressen.
 
+Das Prüfprogramm im Wegwerf-Container erhält `SYS_ADMIN`, um Namensräume zu erstellen, und `SETFCAP`, um seine UID 0 im neuen Benutzernamensraum abzubilden. Der Kernel erlaubt die Netzwerkverwaltung innerhalb dieses Namensraums. Das Root-Dateisystem des Containers ist schreibgeschützt. Auf seinem privaten temporären Dateisystem können keine Programme ausgeführt werden. Die Regeln für die UID-Zuordnung stehen in [user_namespaces(7)](https://man7.org/linux/man-pages/man7/user_namespaces.7.html).
+
+Im Prüfbericht des Kandidaten bedeutet `firewall-native-namespace-isolation-required`, dass die Prüfung des Startprozesses oder der geerbten Namensraum-Handles fehlgeschlagen ist. `firewall-native-namespace-creation-refused` bedeutet, dass `unshare` beim Erstellen der Namensräume oder bei der Zuordnung der Benutzerkennung eine fehlende Berechtigung gemeldet hat.
+
 ### Neustart und Wechsel der Laufzeit prüfen
 
 Die Kandidaten-CI führt diese Prüfung nach der privaten nftables-Prüfung und vor dem Plattformstart aus. Sie prüft, aus welchem Quellstand und Job das Testimage stammt. Beide Laufzeitverzeichnisse im Gast werden aus dem kompilierten Kandidaten aufgebaut. Die Releaseprüfung verlangt den erfolgreichen Schritt und den versionierten Neustartbeleg des ursprünglichen Kandidaten. Beim Imagebau werden das signierte Ubuntu-Abbild und die genau passenden Kernelpakete vorbereitet. Der Gast startet per TCG in einem Container ohne Netzwerk von seinem privaten Testdatenträger.

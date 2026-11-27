@@ -339,6 +339,13 @@ function nativeCandidate(t, stopAt, failure, deadline) {
       case 'run':
         if (args.at(-1) === '/system/tests/firewall/systemd-guest.js') return step('host-reboot');
         if (args.at(-1) === '/system/tests/firewall/namespace.js') {
+          assert.deepEqual(args.flatMap((value, index) => value === '--cap-add' ? [args[index + 1]] : []),
+            ['SYS_ADMIN', 'SETFCAP']);
+          assert.equal(args[args.indexOf('--cap-drop') + 1], 'ALL');
+          assert.equal(args[args.indexOf('--network') + 1], 'none');
+          assert(args.includes('--read-only') && args.includes('no-new-privileges'));
+          assert(!args.some(value => ['--privileged', '--mount', '--volume'].includes(value)));
+          assert(args.includes('/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777'));
           return step('namespace-proof', JSON.stringify({
             format: 'system-firewall-native-v1', dualStack: true, preDnat: true,
             repliesAndDhcp: true, selfExemption: true, originalBanExpiry: true,

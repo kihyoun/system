@@ -188,6 +188,13 @@ node tests/firewall/namespace.js
 
 The namespace fixture refuses to program the firewall without separate user,
 network and mount namespaces. It uses only its private links and addresses.
+
+The disposable verifier starts with `SYS_ADMIN` to create namespaces and
+`SETFCAP` to map its UID 0 into the new user namespace. The kernel grants
+network administration within that namespace. The container has a read-only
+root and a private, non-executable temporary filesystem. See the UID mapping
+rules in [user_namespaces(7)](https://man7.org/linux/man-pages/man7/user_namespaces.7.html).
+
 In the candidate receipt, `firewall-native-namespace-isolation-required` identifies
 a refused launcher or inherited namespace guard. The
 `firewall-native-namespace-creation-refused` reason identifies a confirmed

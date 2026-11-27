@@ -76,9 +76,9 @@ async function run(candidate) {
   const proof=await operation('namespace-proof',async()=>{
     const output=await candidate.inner(['run','--rm','--pull','never','--network','none','--read-only',
       '--memory','256m','--cpus','1','--pids-limit','128',
-      '--cap-drop','ALL','--cap-add','SYS_ADMIN','--cap-add','NET_ADMIN','--cap-add','NET_BIND_SERVICE',
+      '--cap-drop','ALL','--cap-add','SYS_ADMIN','--cap-add','SETFCAP',
       '--security-opt','no-new-privileges','--security-opt','seccomp=unconfined',
-      '--tmpfs','/tmp:rw,size=64m,mode=1777','--entrypoint','node',archive.id,
+      '--tmpfs','/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777','--entrypoint','node',archive.id,
       '/system/tests/firewall/namespace.js'],{timeout:90000,boundedTransport:true,failureCodes:namespaceFailureCodes});
     const receipt=sanitize(JSON.parse(output));
     assert(receipt,'firewall-native-evidence-invalid');
