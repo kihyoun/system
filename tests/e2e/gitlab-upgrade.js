@@ -51,7 +51,7 @@ async function run(candidate,dependencies={}){
   let expected,checkpointSha256,runnerBefore,runnerPromoted,publicSession;
   await candidate.stage('gitlab-upgrade-record-existing-data',async()=>{expected=await (dependencies.recordIdentity||recovery.recordIdentity)(candidate);runnerBefore=await (dependencies.runnerState||runnerState)(candidate,false);});
   await candidate.stage('gitlab-upgrade-migrated-data',async()=>{
-    if(candidate.spec.publicUpgrade) publicSession=await (dependencies.preparePublicMigration||require('./public-upgrade').prepareGitlabMigration)(candidate,expected);
+    if(candidate.spec.publicUpgrade?.edge.databaseMigration) publicSession=await (dependencies.preparePublicMigration||require('./public-upgrade').prepareGitlabMigration)(candidate,expected);
     const result=publicSession?await publicSession.migrate():await call(candidate,'migrate');checkpointSha256=result.checkpointSha256;
     if(result.status!=='promoted'||result.toImage!==release.toImage||!/^[a-f0-9]{64}$/.test(checkpointSha256||''))throw Error('upgrade-checkpoint-proof-invalid');
     await (dependencies.verifyServiceIdentity||recovery.verifyServiceIdentity)(candidate,expected);

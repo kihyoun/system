@@ -3,6 +3,23 @@
 Versions follow [Semantic Versioning](https://semver.org/). A version belongs to
 one accepted System source revision and tested controller/Wizard image attempt.
 
+## 2.1.0
+
+The supported direct predecessor is 2.0.1. The Controller and Wizard update as a
+pair and retain their existing GitLab and runner image selections. Use the
+verified target CLI for the transition to the nested application layout. Keep
+the previous CLI, paired images, configuration ZIP and matching physical Seed
+until independent restore verification succeeds.
+
+- The host CLI reports service status, bounded logs and running image versions.
+  Coordinated backup operations now support progress, named export and external
+  delta synchronization.
+- Physical Seeds support verified immutable generations and configurable
+  retention. The recovery CLI can test a selected pair in an isolated GitLab
+  clone and check a known project commit.
+- The installation can verify and atomically select a new public CLI runtime,
+  with recovery of the previous selection.
+
 ## 2.0.1
 
 ### Fixes

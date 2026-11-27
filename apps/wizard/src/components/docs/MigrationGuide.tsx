@@ -147,7 +147,79 @@ const messages = {
   },
 };
 
+const guidedSteps = {
+  en: {
+    prerequisites:
+      'Prepare the verified 2.1.0 CLI and target checkout. Check that the installed GitLab automation account can verify the running services.',
+    backup:
+      'Select the configured Seed filesystem and fresh ZIP paths for the backups before and after the upgrade.',
+    preflight:
+      'Review the published transition, service identities, storage requirements and rollback boundaries. Keep the printed plan hash.',
+    apply:
+      'Approve the exact plan hash. The guide verifies the matching backup before switching the controller and Wizard.',
+    verify:
+      'Check upgrade verification and the post-upgrade backup result separately. A failed final backup can be retried using the same plan.',
+    recovery:
+      'Inspect status first. Use the reviewed plan to restore the previous controller and Wizard. This transition preserves the GitLab database.',
+  },
+  de: {
+    prerequisites:
+      'Bereiten Sie die verifizierte CLI für 2.1.0 und den Checkout der Zielversion vor. Das eingerichtete GitLab-Automatisierungskonto muss die laufenden Dienste prüfen können.',
+    backup:
+      'Wählen Sie das konfigurierte Seed-Dateisystem und neue ZIP-Pfade für die Sicherungen vor und nach dem Upgrade.',
+    preflight:
+      'Prüfen Sie den veröffentlichten Übergang, die Dienstidentitäten, den Speicherbedarf und die Wiederherstellungsgrenzen. Bewahren Sie den ausgegebenen Plan-Hash auf.',
+    apply:
+      'Bestätigen Sie den exakten Plan-Hash. Der Assistent verifiziert die zusammengehörige Sicherung vor dem Wechsel von Controller und Wizard.',
+    verify:
+      'Prüfen Sie die Verifikation des Upgrades und das Ergebnis der anschließenden Sicherung einzeln. Eine fehlgeschlagene Sicherung lässt sich mit demselben Plan wiederholen.',
+    recovery:
+      'Prüfen Sie zuerst den Status. Stellen Sie den vorherigen Controller und Wizard mit dem geprüften Plan wieder her. Die GitLab-Datenbank bleibt bei diesem Übergang erhalten.',
+  },
+  ko: {
+    prerequisites:
+      '검증된 2.1.0 CLI와 대상 버전의 체크아웃을 준비하세요. 설치된 GitLab 자동화 계정이 실행 중인 서비스를 확인할 수 있어야 합니다.',
+    backup:
+      '구성된 Seed 파일시스템에서 업그레이드 전후 백업에 사용할 새 ZIP 경로를 각각 선택하세요.',
+    preflight:
+      '공개된 전환 경로, 서비스 식별 정보, 필요한 저장 공간과 복구 범위를 검토하고 출력된 계획 해시를 보관하세요.',
+    apply:
+      '검토한 계획의 해시를 승인하세요. 도우미는 컨트롤러와 Wizard를 전환하기 전에 서로 일치하는 백업을 검증합니다.',
+    verify:
+      '업그레이드 검증 결과와 후속 백업 결과를 각각 확인하세요. 최종 백업이 실패하면 같은 계획으로 다시 실행할 수 있습니다.',
+    recovery:
+      '먼저 상태를 확인하세요. 검토한 계획으로 이전 컨트롤러와 Wizard를 복구하세요. 이 전환에서는 GitLab 데이터베이스가 유지됩니다.',
+  },
+};
+
+function usesGuidedUpgrade(edge: UpgradeTransition) {
+  return edge.from === '2.0.1' && edge.to === '2.1.0';
+}
+
 export function migrationCommand(edge: UpgradeTransition, operation: string) {
+  if (usesGuidedUpgrade(edge)) {
+    const args = [
+      'sudo system-bootstrapper upgrade guided',
+      '--checkout "$PWD" --persistence-env /etc/system-bootstrapper/persistence.env',
+      '--plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/to-' + edge.to,
+    ];
+    if (operation === 'preflight') {
+      args.push(
+        '--target ' + edge.to,
+        '--backup-file /mnt/backup/configuration-before-' + edge.to + '.zip',
+        '--post-backup-file /mnt/backup/configuration-after-' + edge.to + '.zip',
+      );
+    } else if (operation === 'verify') {
+      args.push('--operation status');
+    } else {
+      args.push(
+        '--operation ' + (operation === 'recovery' ? 'recover-paired' : 'apply'),
+        '--confirm-plan PLAN_SHA256',
+      );
+    }
+    return args.join(' \\\n  ');
+  }
+
   // Historical stops run from their own release checkout, which predates the CLI.
   const command =
     Number(edge.to.split('.')[0]) >= 2
@@ -293,7 +365,7 @@ export default function MigrationGuide({ graph = upgradeGraph }: { graph?: Upgra
                     </Stack>
                     <Typography>
                       {
-                        text[
+                        (usesGuidedUpgrade(edge) ? guidedSteps[locale] : text)[
                           step as
                             | 'prerequisites'
                             | 'backup'
