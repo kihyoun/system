@@ -143,6 +143,38 @@ export async function worker(
 
   process.exitCode = !result.error && Number.isInteger(result.status) ? result.status! : 1;
 }
+function registerWorker(
+  directory: string,
+  operation: string,
+  group: number | undefined,
+  timeout: number | null,
+) {
+  if (!group) {
+    throw Error('operation-child-start-failed');
+  }
+
+  const watchdogIdentity = stat(process.pid),
+    workerIdentity = stat(group);
+
+  if (!watchdogIdentity || !workerIdentity) {
+    throw Error('operation-child-identity-unavailable');
+  }
+
+  const witness = {
+    format: 'system-gitlab-upgrade-child-v1',
+    operation,
+    watchdogPid: process.pid,
+    watchdogStart: watchdogIdentity.start,
+    group,
+    workerStart: workerIdentity.start,
+    deadline: timeout === null ? null : uptime() + timeout / 1000 + 3,
+    phase: 'running',
+  };
+  const filename = path.join(directory, 'child.json');
+  record(filename, witness);
+  return { filename, witness, owned: new OwnedProcessGroup(group, workerIdentity.start) };
+}
+
 export async function watchdog(directory: string): Promise<void> {
   const job = await input(),
     owner = object(
@@ -162,32 +194,42 @@ export async function watchdog(directory: string): Promise<void> {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 
-  if (!child.pid) {
-    throw Error('operation-child-start-failed');
-  }
-
-  const group = child.pid,
-    watchdogIdentity = stat(process.pid),
-    workerIdentity = stat(group);
-
-  if (!watchdogIdentity || !workerIdentity) {
-    throw Error('operation-child-identity-unavailable');
-  }
-
-  const owned = new OwnedProcessGroup(group, workerIdentity.start);
-  const witness = {
-    format: 'system-gitlab-upgrade-child-v1',
-    operation: owner.operation,
-    watchdogPid: process.pid,
-    watchdogStart: watchdogIdentity.start,
-    group,
-    workerStart: workerIdentity.start,
-    deadline: job.timeout === null ? null : uptime() + job.timeout / 1000 + 3,
-    phase: 'running',
-    exitCode: undefined as number | undefined,
+  let outcome: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+  let primary: UpgradeNativeFailureFacts | undefined;
+  const exited = new Promise<true>((resolve) => {
+    child.once('exit', (code, signal) => {
+      outcome = { code, signal };
+      resolve(true);
+    });
+    child.once('error', (error) => {
+      primary ??= nativeFailureFacts(error, null, null);
+      resolve(true);
+    });
+  });
+  const closed = new Promise<true>((resolve) => child.once('close', () => resolve(true)));
+  const waitForPipes = () => Promise.race([closed, sleep(2000, false, { ref: false })]);
+  const closePipes = () => {
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
   };
-  const filename = path.join(directory, 'child.json');
-  record(filename, witness);
+  let registered: ReturnType<typeof registerWorker>;
+  try {
+    registered = registerWorker(directory, owner.operation, child.pid, job.timeout);
+  } catch (error) {
+    // The worker has received no job. Closing stdin revokes its only start
+    // permission. Only the directly spawned child may be signalled here.
+    closePipes();
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // EOF still prevents startup if delivery of the signal fails.
+    }
+    await waitForPipes();
+    child.unref();
+    throw error;
+  }
+  const { filename, witness, owned } = registered;
   const detachOutput = (error: NodeJS.ErrnoException) => {
     if (error.code !== 'EPIPE' && error.code !== 'ECONNRESET') {
       throw error;
@@ -200,25 +242,12 @@ export async function watchdog(directory: string): Promise<void> {
   child.stdout.on('data', (bytes: Buffer) => stdout.push(bytes));
   child.stderr.on('data', (bytes: Buffer) => stderr.push(bytes));
 
-  let outcome: { code: number | null; signal: NodeJS.Signals | null } | undefined;
-  let primary: UpgradeNativeFailureFacts | undefined;
   let hardKillTimer: NodeJS.Timeout | undefined;
   let drainTimer: NodeJS.Timeout | undefined;
   let stopUnconfirmed: () => void;
   const settlement = new Promise<false>((resolve) => {
     stopUnconfirmed = () => resolve(false);
   });
-  const exited = new Promise<true>((resolve) => {
-    child.once('exit', (code, signal) => {
-      outcome = { code, signal };
-      resolve(true);
-    });
-    child.once('error', (error) => {
-      primary ??= nativeFailureFacts(error, null, null);
-      resolve(true);
-    });
-  });
-  const closed = new Promise<true>((resolve) => child.once('close', () => resolve(true)));
   const cleanupFailure: UpgradeNativeFailureFacts = {
     kind: 'native-error',
     exitCode: 1,
@@ -282,7 +311,9 @@ export async function watchdog(directory: string): Promise<void> {
       }
 
       if (!owned.active()) {
-        settled = await Promise.race([closed, settlement]);
+        // The local group can drain while an escaped process still owns a
+        // descriptor. Only the local transport is closed on expiry.
+        settled = await Promise.race([waitForPipes(), settlement]);
       }
     }
   } catch {
@@ -298,9 +329,7 @@ export async function watchdog(directory: string): Promise<void> {
 
   if (!settled) {
     child.unref();
-    child.stdin.destroy();
-    child.stdout.destroy();
-    child.stderr.destroy();
+    closePipes();
 
     if (!outcome || outcome.code === 0) {
       primary ??= cleanupFailure;

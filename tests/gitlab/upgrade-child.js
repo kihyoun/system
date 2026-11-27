@@ -146,6 +146,85 @@ test('a native watchdog never reports success after cancellation or input transp
     }
   }
 });
+test('registration faults close and reap the native worker before delivering a job', {timeout:8000}, async t=>{
+  const {once}=require('node:events');
+  for(const fault of ['stat','fsync','fsync-and-signal']){
+    const f=fixture(t),spawned=path.join(f.state,'worker-pid'),ran=path.join(f.state,'unexpected-command');
+    const watch=(modulePath,lease,fault,spawned)=>{
+      const fs=require('node:fs'),cp=require('node:child_process'),start=cp.spawn,read=fs.readFileSync;
+      let worker;
+      cp.spawn=(...args)=>{
+        const child=start(...args);worker=child.pid;
+        if(fault==='fsync-and-signal')child.kill=()=>{throw Object.assign(Error('injected kill failure'),{code:'EPERM'});};
+        fs.writeFileSync(spawned,String(worker));
+        return child;
+      };
+      if(fault==='stat'){
+        fs.readFileSync=(filename,...args)=>{
+          if(filename==='/proc/'+worker+'/stat')throw Object.assign(Error('injected stat failure'),{code:'EIO'});
+          return read(filename,...args);
+        };
+      }else{
+        fs.fsyncSync=()=>{throw Object.assign(Error('injected fsync failure'),{code:'EIO'});};
+      }
+      require(modulePath).watchdog(lease).catch(error=>{console.error(error.message);process.exitCode=1;});
+    };
+    const watcher=spawn(process.execPath,['-e','('+watch.toString()+')(...process.argv.slice(1))',require.resolve('../../dist/modules/gitlab-upgrade/childProcess'),f.lease,fault,spawned],{stdio:['pipe','ignore','pipe']});
+    const exit=once(watcher,'close');let stderr='';
+    watcher.stderr.on('data',bytes=>{stderr+=bytes;});
+    watcher.stdin.end(JSON.stringify({binary:process.execPath,args:['-e',"require('fs').writeFileSync(process.argv[1],'unexpected')",ran],timeout:5000}));
+    try{
+      assert.deepEqual(await exit,[1,null]);
+      assert.equal(stderr.trim(),'injected '+(fault==='stat'?'stat':'fsync')+' failure');
+      assert(!fs.existsSync(ran));
+      assert(!fs.existsSync(path.join(f.lease,'child.json')));
+      const pid=Number(fs.readFileSync(spawned,'utf8'));
+      assert(!stat(pid),'the coordinator must reap the unstarted worker');
+    }finally{
+      if(watcher.exitCode===null&&watcher.signalCode===null)watcher.kill('SIGKILL');
+    }
+  }
+});
+test('an escaped pipe holder cannot extend watchdog observation after its owned worker exits', {timeout:9000}, async t=>{
+  const {once}=require('node:events');
+  const {workerFailureFacts}=require('../../dist/modules/gitlab-upgrade/commandFailurePolicy');
+  const f=fixture(t),holder=path.join(f.state,'owned-test-holder');
+  const watch=(modulePath,lease,holder)=>{
+    const cp=require('node:child_process'),start=cp.spawn;
+    const worker=(holder)=>{
+      const fs=require('node:fs'),{spawn}=require('node:child_process');
+      process.stdin.resume();
+      process.stdin.once('end',()=>{
+        const escaped=spawn(process.execPath,['-e',"require('fs').writeFileSync(process.argv[1],String(process.pid));setTimeout(()=>{},8000)",holder],{detached:true,stdio:['ignore','inherit','inherit']});
+        escaped.unref();
+        const wait=setInterval(()=>{if(fs.existsSync(holder)){clearInterval(wait);process.exit(0);}},10);
+      });
+    };
+    cp.spawn=(binary,_args,options)=>start(binary,['-e','('+worker.toString()+')(process.argv[1])',holder],options);
+    require(modulePath).watchdog(lease).catch(error=>{console.error(error.message);process.exitCode=1;});
+  };
+  const watcher=spawn(process.execPath,['-e','('+watch.toString()+')(...process.argv.slice(1))',require.resolve('../../dist/modules/gitlab-upgrade/childProcess'),f.lease,holder],{stdio:['pipe','pipe','pipe']});
+  const exit=once(watcher,'close');let stdout='',stderr='';
+  watcher.stdout.on('data',bytes=>{stdout+=bytes;});watcher.stderr.on('data',bytes=>{stderr+=bytes;});
+  watcher.stdin.end(JSON.stringify({binary:'du',args:['-sb',f.state],timeout:null}));
+  try{
+    assert.deepEqual(await exit,[1,null]);
+    const record=JSON.parse(fs.readFileSync(path.join(f.lease,'child.json'),'utf8'));
+    assert.equal(record.phase,'running','the incomplete transport must preserve the witness');
+    assert.equal(activeGroup(record.group),false);
+    const pid=Number(fs.readFileSync(holder,'utf8'));
+    assert.notEqual(pid,record.group);
+    assert.equal(stat(pid).group,pid);
+    assert(activeGroup(pid),'the watcher must leave the foreign group untouched');
+    assert.equal(workerFailureFacts(stdout,stderr).kind,'native-error');
+  }finally{
+    if(fs.existsSync(holder)){
+      const pid=Number(fs.readFileSync(holder,'utf8'));
+      if(stat(pid)?.group===pid)process.kill(pid,'SIGKILL');
+    }
+    if(watcher.exitCode===null&&watcher.signalCode===null)watcher.kill('SIGKILL');
+  }
+});
 test('only cold GitLab native I/O can explicitly run without a wall-clock deadline',t=>{
   const f=fixture(t),{parseJob}=require('../../dist/modules/gitlab-upgrade/childProcess');
   assert.throws(()=>parseJob({binary:'docker',args:[],timeout:null}),/owner-invalid/);
