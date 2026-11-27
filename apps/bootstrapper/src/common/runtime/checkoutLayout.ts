@@ -71,7 +71,13 @@ function selectedLayout(root: string) {
     throw Error('unsupported-checkout-layout-version');
   }
 
-  return { version, layout };
+  const configuration =
+    layout === 'historical'
+      ? ''
+      : version === '2.1.0' || hasNestedSource(root)
+        ? 'infrastructure'
+        : 'config';
+  return { layout, configuration };
 }
 
 /** Select the declared layout of this exact checkout. */
@@ -84,19 +90,12 @@ export function checkoutConfiguration(
   component: 'system' | 'gitlab',
   ...parts: string[]
 ): string {
-  const { version, layout } = selectedLayout(root);
-  const directory =
-    layout === 'historical' ? '' : version === '2.1.0' ? 'infrastructure' : 'config';
-  return path.join(root, directory, component, ...parts);
+  const { configuration } = selectedLayout(root);
+  return path.join(root, configuration, component, ...parts);
 }
 
 export function checkoutUpgradeGraph(root: string): string {
-  const { version, layout } = selectedLayout(root);
-  const directory =
-    layout === 'historical'
-      ? 'bootstrapper'
-      : version === '2.1.0'
-        ? 'infrastructure/releases'
-        : 'config/releases';
+  const { configuration, layout } = selectedLayout(root);
+  const directory = layout === 'historical' ? 'bootstrapper' : path.join(configuration, 'releases');
   return path.join(root, directory, 'upgrade-paths.json');
 }

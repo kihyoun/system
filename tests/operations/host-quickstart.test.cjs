@@ -135,6 +135,10 @@ test('checkout configuration recognizes historical, flat native and nested nativ
    assert.equal(checkoutUpgradeGraph(f.root),path.join(f.root,graph,'upgrade-paths.json'));
    assert.equal(releaseLayout(version),version==='1.2.0'?'historical':'native');
  }
+ fs.writeFileSync(path.join(f.root,'VERSION'),'2.0.1\n');
+ const app=path.join(f.root,'apps/bootstrapper');fs.mkdirSync(app,{recursive:true});fs.writeFileSync(path.join(app,'package.json'),'{}');
+ assert.equal(checkoutConfiguration(f.root,'system','.docker.env.example'),path.join(f.root,'infrastructure/system/.docker.env.example'));
+ assert.equal(checkoutUpgradeGraph(f.root),path.join(f.root,'infrastructure/releases/upgrade-paths.json'));
  fs.writeFileSync(path.join(f.root,'VERSION'),'99.0.0\n');
  assert.throws(()=>checkoutConfiguration(f.root,'system','file'),/unsupported-checkout-layout-version/);
 });
