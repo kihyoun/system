@@ -127,7 +127,12 @@ export class FirewallService {
     readonly now = Date.now,
   ) {}
 
-  execute(operation: FirewallOperation, input?: unknown, origin: FirewallOrigin = {}): unknown {
+  execute(
+    operation: FirewallOperation,
+    input?: unknown,
+    origin: FirewallOrigin = {},
+    waitMilliseconds?: number,
+  ): unknown {
     firewallRequire(firewallOperations.includes(operation), 'invalid-firewall-operation');
 
     if (readOnly.has(operation)) {
@@ -237,7 +242,7 @@ export class FirewallService {
       this.unban(state, current, address);
       this.store.write(state);
       return { address, active: false };
-    });
+    }, waitMilliseconds);
   }
 
   refresh(): FirewallOverview {

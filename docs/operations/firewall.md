@@ -106,7 +106,8 @@ An existing host can provision the current units with
 `system-bootstrapper firewall install` after preparing the reviewed checkout
 and native host dependencies. When provisioning a successor changes the managed
 units, the installer refreshes enforcement with the selected CLI and restarts
-an active control service on that runtime. At boot the private socket can open
+an active control service on that runtime. The installer waits up to 30 seconds
+for each required lock acquisition while a scheduled checkpoint finishes. At boot the private socket can open
 early. Requests wait for enforcement before the control service handles them.
 
 Updating the platform images leaves the host

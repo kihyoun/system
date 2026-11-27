@@ -102,7 +102,7 @@ async function timerContention(generation) {
       run('journalctl', [...log, '--after-cursor=' + cursor]).includes('System Bootstrapper: firewall-state-busy'),
     'a real scheduled checkpoint refused the held state lock');
     assert.deepEqual(fs.readFileSync(saved), before);
-    assert(!fw(generation, 'banned').some(ban => ban.address === extra));
+    assert(!(await contact('banned')).some(ban => ban.address === extra));
   } finally {
     holder.stdin.end();
     outcome = await exit;
@@ -137,11 +137,15 @@ async function health(generation) {
   }
 }
 
-async function control(expected) {
+function contact(operation) {
   const { firewallControl } = require(successor + '/apps/bootstrapper/dist/modules/firewall/control');
-  const status = await firewallControl(state, 'status');
+  return firewallControl(state, operation);
+}
+
+async function control(expected) {
+  const status = await contact('status');
   assert.equal(status.support.ufw, 'active');
-  await assert.rejects(firewallControl(state, 'host-provision'), /firewall-invalid-operation/);
+  await assert.rejects(contact('host-provision'), /firewall-invalid-operation/);
   const pid = Number(property(base + '-control.service', 'MainPID'));
   assert(pid > 1);
   assert.equal(fs.readlinkSync('/proc/' + pid + '/exe'), expected + '/node');
@@ -160,21 +164,21 @@ async function reconcileJails(label) {
   }, label);
 }
 
-function checkLayers(generation, proof) {
-  const status = fw(generation, 'status');
+async function checkLayers(proof) {
+  const status = await contact('status');
   assert.equal(status.support.ufw, 'active');
   assert.equal(status.support.fail2ban, 'active');
-  assert.deepEqual(fw(generation, 'whitelist'), proof.whitelist);
+  assert.deepEqual(status.policy.whitelist, proof.whitelist);
   const rules = run('ufw', ['show', 'added']);
   assert.match(rules, /comment 'original-fixture-rule'/);
   assert.match(rules, /comment 'system-bootstrapper-firewall'/);
   assert.match(run('iptables', ['-S', 'ufw-user-input']), /--dport 22/);
   assert.match(run('ip6tables', ['-S', 'ufw6-user-input']), /--dport 443/);
   assert(hasNativeWhitelist());
-  for (const ban of fw(generation, 'banned')) {
+  const bans = await contact('banned');
+  for (const ban of bans) {
     if (proof.bans[ban.address]) assert.equal(ban.expiresAt, proof.bans[ban.address]);
   }
-  const bans = fw(generation, 'banned');
   assert(bans.some(row => row.address === manual));
   assert(bans.some(row => row.address === failedLogin));
 }
@@ -212,17 +216,17 @@ async function firstBoot() {
   fs.appendFileSync(gitlabLog, line.repeat(3));
   await until(() => f2b('get', 'system-gitlab-ssh', 'banip').split(/\s+/).includes(failedLogin), 'GitLab SSH failure detection');
   systemctl('start', base + '-refresh.service');
-  const bans = Object.fromEntries(fw(previous, 'banned').map(row => [row.address, row.expiresAt]));
+  const bans = Object.fromEntries((await contact('banned')).map(row => [row.address, row.expiresAt]));
   assert.equal(bans[manual], startBan.expiresAt);
   assert(bans[failedLogin]);
-  const whitelist = fw(previous, 'whitelist');
+  const whitelist = (await contact('status')).policy.whitelist;
   assert.equal(whitelist[0].network, peer);
   const proof = { bans, whitelist, bootId: fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() };
-  checkLayers(previous, proof);
+  await checkLayers(proof);
   milestone('native-ban-readback');
   systemctl('restart', base + '-fail2ban.service');
   await reconcileJails('Fail2Ban restart and policy reconciliation');
-  checkLayers(previous, proof);
+  await checkLayers(proof);
 
   const unit = successor + '/infrastructure/firewall/' + base + '-control.service';
   const original = fs.readFileSync(unit, 'utf8');
@@ -235,7 +239,7 @@ async function firstBoot() {
   await control(previous);
   assert.equal(fs.existsSync(state + '/.firewall/provision-recovery.json'), false);
   milestone('rejected-successor-rolled-back');
-  checkLayers(previous, proof);
+  await checkLayers(proof);
   await operate(successor, ['install']);
   await control(successor);
   fs.renameSync(previous, previous + '-retired');
@@ -246,7 +250,7 @@ async function firstBoot() {
   await reconcileJails('successor Fail2Ban restart and policy reconciliation');
   await health(successor);
   await control(successor);
-  checkLayers(successor, proof);
+  await checkLayers(proof);
   milestone('accepted-successor-ready');
   proof.timerContention = await timerContention(successor);
   milestone('timer-contention-settled');
@@ -267,7 +271,7 @@ async function secondBoot() {
   }
   assert.deepEqual(interfaces(), ['lo', 'fwedge0']);
   await reconcileJails('Fail2Ban and policy restored at boot');
-  checkLayers(successor, proof);
+  await checkLayers(proof);
   await health(successor);
   await control(successor);
   console.log('\n' + JSON.stringify({ format: 'system-firewall-host-reboot-v1', freshSshGuard: true,

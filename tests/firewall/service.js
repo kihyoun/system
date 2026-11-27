@@ -317,6 +317,8 @@ test('exclusive lock contention has its own retryable outcome', t => {
   const release = fileLock(lock);
   try {
     assert.throws(() => fileLock(lock), FileLockBusy);
+    assert.throws(() => fileLock(lock, false, 30),
+      error => error.message === 'Operation mutex is busy or unavailable.' && !(error instanceof FileLockBusy));
     assert.throws(() => fileLock(path.join(directory, 'missing', 'state.lock')),
       error => error.code === 'ENOENT' && !(error instanceof FileLockBusy));
   } finally {

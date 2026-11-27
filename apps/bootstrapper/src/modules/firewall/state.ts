@@ -290,11 +290,15 @@ export class FirewallStore {
     );
   }
 
-  locked<T>(action: () => T): T {
+  locked<T>(action: () => T, waitMilliseconds?: number): T {
     this.prepare();
     let release: () => void;
     try {
-      release = fileLock(path.join(this.directory, 'state.lock'));
+      release = fileLock(
+        path.join(this.directory, 'state.lock'),
+        waitMilliseconds === undefined,
+        waitMilliseconds,
+      );
     } catch (error) {
       if (error instanceof FileLockBusy) {
         throw Error('firewall-state-busy');

@@ -13,6 +13,7 @@ const marker = '# Managed by System Bootstrapper firewall v1';
 const base = 'system-bootstrapper-firewall';
 const controlService = base + '-control.service';
 const refreshService = base + '-refresh.service';
+const checkpointWaitMilliseconds = 30_000;
 const units = [
   base + '.service',
   refreshService,
@@ -200,13 +201,13 @@ export class FirewallProvisioning {
           { mode: 0o600, flag: 'wx', flush: true },
         );
         durableDirectory(service.store.directory);
-      });
+      }, checkpointWaitMilliseconds);
       let unitsAttempted = false;
       let controlRestartAttempted = false;
       let activationAttempted = false;
       try {
         activationAttempted = true;
-        const overview = service.execute('apply', undefined, origin);
+        const overview = service.execute('apply', undefined, origin, checkpointWaitMilliseconds);
         this.prepareJails(checkout, service);
         const changed = assigned.map((file) => publish(file.filename, file.payload)).some(Boolean);
 
@@ -297,7 +298,7 @@ export class FirewallProvisioning {
 
               service.layers.restore(initialLayer);
               service.store.write(previous);
-            });
+            }, checkpointWaitMilliseconds);
           }
 
           if (controlRestartAttempted) {
