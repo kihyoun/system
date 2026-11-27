@@ -181,3 +181,23 @@ test('sudo without trustworthy SSH session details refuses a lockout-prone chang
   assert.throws(()=>f.run('ban',{address:'192.0.2.5'},{sshConnection:'192.0.2.5 55000 192.0.2.1 2222'}),
     /would-ban-ssh-session/);
 });
+
+test('a previously imported Fail2Ban ticket cannot extend an original kernel expiration',()=>{
+  const f=fixture();
+  f.run('apply');
+  const address='192.0.2.77', createdAt=new Date(f.time()).toISOString();
+  const record={address,createdAt,expiresAt:new Date(f.time()+60000).toISOString(),
+    source:'fail2ban',reason:'ssh-authentication'};
+  f.jails.set(address,record);
+  f.service.refresh();
+  assert.deepEqual(f.run('banned').map((ban)=>ban.expiresAt),[record.expiresAt]);
+  f.delay(61000);
+  f.kernel.unban(address);
+  f.jails.set(address,{...record,expiresAt:new Date(f.time()+120000).toISOString()});
+  f.service.refresh();
+  assert.deepEqual(f.run('banned'),[]);
+  const next={...record,createdAt:new Date(f.time()).toISOString(),expiresAt:new Date(f.time()+60000).toISOString()};
+  f.jails.set(address,next);
+  f.service.refresh();
+  assert.deepEqual(f.run('banned').map((ban)=>ban.expiresAt),[next.expiresAt]);
+});

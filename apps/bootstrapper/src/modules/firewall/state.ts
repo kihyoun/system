@@ -50,6 +50,7 @@ export interface FirewallState {
   network: NetworkIdentity;
   resolved: ResolvedAddress[];
   bans: FirewallBan[];
+  sshTickets: { address: string; createdAt: string }[];
   events: FirewallEvent[];
   history: string[];
   historicalEvents: number;
@@ -161,6 +162,7 @@ export const defaultFirewallState = (): FirewallState => ({
   network: { interfaces: [], self: [] },
   resolved: [],
   bans: [],
+  sshTickets: [],
   events: [],
   history: [],
   historicalEvents: 0,
@@ -205,6 +207,10 @@ function decodeState(input: unknown): FirewallState {
     network: networkIdentity({ interfaces, self }),
     resolved,
     bans: array(row.bans, maxBans).map(validBan),
+    sshTickets: array(row.sshTickets ?? [], maxBans).map((value) => {
+      const ticket = firewallObject(value);
+      return { address: address(ticket.address), createdAt: timestamp(ticket.createdAt) };
+    }),
     events: array(row.events, maxEvents).map(validEvent),
     history: array(row.history, maxHistory).map(address),
     historicalEvents: counter(row.historicalEvents),

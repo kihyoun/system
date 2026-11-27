@@ -81,13 +81,13 @@ function migrationFixture() {
   const service={store:new FirewallStore(parent),
     now,kernel:{inspect:()=>({present:methods.own}),apply:(input)=>fake('nft',['-f','-'],{input})},
     discovery:{discover:()=>({network:{interfaces:['edge0'],self:['192.0.2.44']},resolved:[]})},
-    layers:{verifyCompatible(){},apply(){if(methods.fail)throw methods.fail;}},
+    layers:{verifyCompatible(){},checkpoint(){return {};},restore(){},apply(){if(methods.fail)throw methods.fail;}},
   };
   return {root,source,adapter,service,methods,transactions};
 }
 
 function run() {
-  for(const outcome of ['changed','rollback','success']){
+  for(const outcome of ['changed','rollback','post-provision','uncertain-provision','success']){
     const fixture=migrationFixture();
     try {
       const {source,adapter,service,methods,transactions}=fixture;
@@ -103,6 +103,21 @@ function run() {
         assert(methods.old&&!methods.own&&methods.enabled&&methods.active);
         assert(fs.existsSync(source));
         assert.equal(transactions.length,2);
+      } else if(outcome==='post-provision'){
+        assert.throws(()=>adapter.apply(plan,service,{},()=>{throw Error('fixture-boot-failure');}),/fixture-boot-failure/);
+        assert(methods.old&&!methods.own&&methods.enabled&&methods.active);
+        assert(fs.existsSync(source));
+        assert.equal(transactions.length,2);
+      } else if(outcome==='uncertain-provision') {
+        const original=Error('fixture-boot-rollback-failed');
+        assert.throws(()=>adapter.apply(plan,service,{},()=>{
+          fs.writeFileSync(path.join(service.store.directory,'provision-recovery.json'),'{}',{mode:0o600});
+          throw original;
+        }),(error)=>error instanceof AggregateError&&error.cause===original&&
+          /legacy-rollback-state-uncertain/.test(error.message));
+        assert(!methods.old&&methods.own&&!methods.enabled&&!methods.active);
+        assert(!fs.existsSync(source));
+        assert.equal(transactions.length,1);
       } else {
         adapter.apply(plan,service,{sshConnection:'198.51.100.2 50003 192.0.2.44 2222'});
         assert(!methods.old&&methods.own&&!methods.enabled&&!methods.active);

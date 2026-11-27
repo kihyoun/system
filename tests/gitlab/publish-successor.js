@@ -135,6 +135,7 @@ try {
     if (binary === 'git') {
       if (args.join(' ') === 'rev-parse HEAD^{tree}') return tree;
       if (args.join(' ') === 'rev-parse HEAD') return sha;
+      if (args.includes('--full-tree') && args.at(-1) === 'src/modules/firewall/rules.ts') return '';
       return '160000 commit ' + wizard + '\twizard';
     }
     if (args[0] === 'login') {

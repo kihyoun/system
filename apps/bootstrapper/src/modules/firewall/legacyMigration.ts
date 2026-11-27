@@ -309,9 +309,14 @@ export class FirewallLegacyMigration {
     return this.snapshot(now).plan;
   }
 
-  apply(input: unknown, service: FirewallService, origin: FirewallOrigin): LegacyPlan {
+  apply(
+    input: unknown,
+    service: FirewallService,
+    origin: FirewallOrigin,
+    settle?: () => void,
+  ): LegacyPlan {
     const reviewed = firewallObject(input);
-    return service.store.locked(() => {
+    const completion = service.store.locked(() => {
       const now = service.now();
       const observed = this.snapshot(now);
       firewallRequire(
@@ -325,6 +330,7 @@ export class FirewallLegacyMigration {
         'firewall-migration-requires-one-authority',
       );
       service.layers.verifyCompatible();
+      const priorLayer = service.layers.checkpoint();
       const discovery = service.discovery.discover(service.store.state, state.resolved, now);
       const whitelist = new Map(state.desired.whitelist.map((entry) => [entry.network, entry]));
       for (const network of observed.tables.flatMap((table) => table.whitelist)) {
@@ -374,6 +380,63 @@ export class FirewallLegacyMigration {
         written = false,
         serviceChanged = false;
       const stopped: string[] = [];
+      const rollback = () => {
+        if (written) {
+          fs.unlinkSync(retiredJail);
+        }
+
+        if (moved) {
+          firewallRequire(
+            digest(sourceFile(original)!) === observed.plan.files[0].sha256 &&
+              !fs.lstatSync(oldSource, { throwIfNoEntry: false }),
+            'legacy-firewall-rollback-source-changed',
+          );
+          fs.renameSync(original, oldSource);
+        }
+
+        if (activated) {
+          const existing = nodes(jsonRows(this.command('nft', ['-j', 'list', 'tables'])), 'table')
+            .filter((row) => row.family === 'inet')
+            .map((row) => row.name);
+          const resets = observed.tables
+            .filter((table) => existing.includes(table.name))
+            .map((table) => 'delete table inet ' + table.name + '\n')
+            .join('');
+          const restore =
+            'delete table inet ' +
+            firewallTable +
+            '\n' +
+            resets +
+            observed.tables.map((table) => table.restore).join('\n') +
+            '\n';
+          service.kernel.apply(restore);
+        }
+
+        for (const name of stopped) {
+          this.f2b(['reload', name]);
+        }
+
+        if (serviceChanged && unit.enabled) {
+          this.command('systemctl', ['enable', unit.unit]);
+        }
+
+        if (serviceChanged && unit.active) {
+          this.command('systemctl', ['start', unit.unit]);
+        }
+
+        service.layers.restore(priorLayer);
+        service.store.write(prior);
+      };
+      const restore = (error: unknown): never => {
+        try {
+          rollback();
+        } catch (failure) {
+          throw new AggregateError([error, failure], 'firewall-migration-and-rollback-failed', {
+            cause: error,
+          });
+        }
+        throw error;
+      };
       try {
         this.command('nft', ['-f', '-'], transaction);
         activated = true;
@@ -417,55 +480,44 @@ export class FirewallLegacyMigration {
         state.bans = [...bans.values()];
         state.applying = undefined;
         service.store.write(state);
-        return observed.plan;
+        return {
+          plan: observed.plan,
+          abort: (error: unknown) =>
+            service.store.locked(() => {
+              try {
+                const current = service.store.read();
+                firewallRequire(
+                  !current.applying &&
+                    current.active &&
+                    firewallDigest(current.active) === firewallDigest(policy) &&
+                    firewallDigest(current.desired) === firewallDigest(policy) &&
+                    service.kernel.inspect(service.now()).present &&
+                    !fs.lstatSync(path.join(service.store.directory, 'provision-recovery.json'), {
+                      throwIfNoEntry: false,
+                    }),
+                  'firewall-legacy-rollback-state-uncertain',
+                );
+              } catch (failure) {
+                throw new AggregateError(
+                  [error, failure],
+                  'firewall-legacy-rollback-state-uncertain',
+                  {
+                    cause: error,
+                  },
+                );
+              }
+              restore(error);
+            }),
+        };
       } catch (error) {
-        try {
-          if (written) {
-            fs.unlinkSync(retiredJail);
-          }
-
-          if (moved) {
-            fs.renameSync(original, oldSource);
-          }
-
-          if (activated) {
-            const existing = nodes(jsonRows(this.command('nft', ['-j', 'list', 'tables'])), 'table')
-              .filter((row) => row.family === 'inet')
-              .map((row) => row.name);
-            const resets = observed.tables
-              .filter((table) => existing.includes(table.name))
-              .map((table) => 'delete table inet ' + table.name + '\n')
-              .join('');
-            const restore =
-              'delete table inet ' +
-              firewallTable +
-              '\n' +
-              resets +
-              observed.tables.map((table) => table.restore).join('\n') +
-              '\n';
-            service.kernel.apply(restore);
-          }
-
-          for (const name of stopped) {
-            this.f2b(['reload', name]);
-          }
-
-          if (serviceChanged && unit.enabled) {
-            this.command('systemctl', ['enable', unit.unit]);
-          }
-
-          if (serviceChanged && unit.active) {
-            this.command('systemctl', ['start', unit.unit]);
-          }
-
-          service.store.write(prior);
-        } catch (rollback) {
-          throw new AggregateError([error, rollback], 'firewall-migration-and-rollback-failed', {
-            cause: error,
-          });
-        }
-        throw error;
+        return restore(error);
       }
     });
+    try {
+      settle?.();
+    } catch (error) {
+      completion.abort(error);
+    }
+    return completion.plan;
   }
 }

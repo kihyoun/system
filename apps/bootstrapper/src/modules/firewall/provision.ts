@@ -117,7 +117,7 @@ export class FirewallProvisioning {
       CLI: quoted(cliPath()),
       STATE: quoted(state),
       CHECKOUT: quoted(checkout),
-      CONTROL: quoted(socket),
+      CONTROL: socket.replaceAll('%', '%%'),
       FAIL2BAN: quoted(fail2ban),
       F2B_SOCKET: quoted(service.layers.socket),
       F2B_PID: quoted(path.join(path.dirname(service.layers.socket), 'fail2ban.pid')),

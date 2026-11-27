@@ -436,6 +436,8 @@ export class FirewallService {
         },
       );
     }
+    const knownTickets = new Map(state.sshTickets.map((item) => [item.address, item.createdAt]));
+    const observedTickets = new Map<string, string>();
     for (const ban of this.layers.bans()) {
       if (exempt(ban.address)) {
         this.layers.unban(ban.address);
@@ -443,8 +445,13 @@ export class FirewallService {
       }
 
       const remaining = expiry(ban, now);
+      observedTickets.set(ban.address, ban.createdAt);
 
-      if (remaining > 0 && !byAddress.has(ban.address)) {
+      if (
+        remaining > 0 &&
+        !byAddress.has(ban.address) &&
+        knownTickets.get(ban.address) !== ban.createdAt
+      ) {
         this.kernel.ban(ban.address, remaining);
         byAddress.set(ban.address, remembered.get(ban.address) ?? ban);
       }
@@ -462,6 +469,7 @@ export class FirewallService {
       }
     }
     state.bans = [...byAddress.values()];
+    state.sshTickets = [...observedTickets].map(([address, createdAt]) => ({ address, createdAt }));
     state.checkedAt = new Date(now).toISOString();
   }
 

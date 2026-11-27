@@ -133,8 +133,11 @@ export async function firewallMain(args: readonly string[]): Promise<void> {
       );
       const migration = new FirewallLegacyMigration();
       const origin = firewallOperator();
-      const reviewed = migration.apply(inputFile(values.file), service, origin);
-      output({ migration: reviewed, status: provision.install(checkout, service, origin) });
+      let status: unknown;
+      const reviewed = migration.apply(inputFile(values.file), service, origin, () => {
+        status = provision.install(checkout, service, origin);
+      });
+      output({ migration: reviewed, status });
     } else if (operation === 'install' || operation === 'host-provision') {
       firewallRequire(checkout && path.isAbsolute(checkout), 'absolute-firewall-checkout-required');
       output(provision.install(checkout, service, firewallOperator()));
