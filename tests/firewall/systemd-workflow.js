@@ -20,7 +20,9 @@ const peer = '192.0.2.20';
 const device = '192.0.2.1';
 const manual = '198.51.100.10';
 const failedLogin = '198.51.100.20';
-const awaitLimit = 25_000;
+const awaitLimit = 40_000;
+const milestone = name => console.log('firewall-guest ' + name + ' at ' +
+  fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0] + 's');
 
 function run(binary, args, options = {}) {
   return execFileSync(binary, args, { encoding: 'utf8', timeout: 65_000, maxBuffer: 2 * 1024 ** 2, ...options }).trim();
@@ -32,7 +34,7 @@ const property = (unit, name) => systemctl('show', unit, '--property=' + name, '
 const cli = (generation, args, options) => run(generation + '/node', [
   generation + '/apps/bootstrapper/dist/cli/main.js', 'firewall', args[0], '--checkout', generation,
   '--persistence-env', persistence, ...args.slice(1),
-], options);
+], { timeout: 100_000, ...options });
 const fw = (generation, ...args) => JSON.parse(cli(generation, args));
 
 function requireGuest() {
@@ -57,6 +59,59 @@ async function until(check, name) {
     await delay(200);
   }
   throw Error(name + ' did not settle');
+}
+
+function busyRefusal(error) {
+  return error.status === 1 && /^System Bootstrapper: firewall-state-busy\s*$/m.test(error.stderr ?? '');
+}
+
+async function operate(generation, args) {
+  const finish = Date.now() + awaitLimit;
+  for (;;) {
+    try {
+      return cli(generation, args);
+    } catch (error) {
+      if (!busyRefusal(error) || Date.now() >= finish) throw error;
+      await until(() => property(base + '-refresh.service', 'ActiveState') !== 'activating',
+        'active checkpoint before operator retry');
+    }
+  }
+}
+
+async function timerContention(generation) {
+  const timer = base + '-refresh.timer';
+  const refresher = base + '-refresh.service';
+  const lock = state + '/.firewall/state.lock';
+  const saved = state + '/.firewall/state.json';
+  const extra = '198.51.100.30';
+  assert.equal(property(timer, 'ActiveState'), 'active');
+  const holder = spawn('flock', ['-x', '-F', lock, generation + '/node', __filename, '--hold-state'],
+    { stdio: ['pipe', 'pipe', 'inherit'] });
+  const exit = once(holder, 'exit');
+  let outcome;
+  try {
+    const [ready] = await once(holder.stdout, 'data', { signal: AbortSignal.timeout(awaitLimit) });
+    assert.equal(String(ready), 'state-lock-held\n');
+    const before = fs.readFileSync(saved);
+    const tick = property(timer, 'LastTriggerUSecMonotonic');
+    const log = ['--boot', '--unit', refresher, '--output=cat', '--no-pager'];
+    const cursor = /^-- cursor: (.+)$/m.exec(run('journalctl', [...log, '--lines=1', '--show-cursor']))?.[1];
+    assert(cursor, 'The prior checkpoint journal cursor is required');
+    assert.throws(() => cli(generation, ['ban', extra]), busyRefusal);
+    await until(() => property(timer, 'LastTriggerUSecMonotonic') !== tick &&
+      run('journalctl', [...log, '--after-cursor=' + cursor]).includes('System Bootstrapper: firewall-state-busy'),
+    'a real scheduled checkpoint refused the held state lock');
+    assert.deepEqual(fs.readFileSync(saved), before);
+    assert(!fw(generation, 'banned').some(ban => ban.address === extra));
+  } finally {
+    holder.stdin.end();
+    outcome = await exit;
+  }
+  assert.equal(outcome[0], 0);
+  await reconcileJails('checkpoint after releasing the held state lock');
+  assert.equal(JSON.parse(await operate(generation, ['ban', extra])).address, extra);
+  await operate(generation, ['unban', extra]);
+  return true;
 }
 
 function addLink() {
@@ -145,12 +200,13 @@ async function firstBoot() {
   fs.mkdirSync(path.dirname(gitlabLog), { recursive: true });
   fs.writeFileSync(gitlabLog, '');
   fw(previous, 'allow', '--network', peer + '/32', '--description', 'Fixture console management');
-  fw(previous, 'install');
+  await operate(previous, ['install']);
   await until(() => /system-gitlab-ssh/.test(f2b('status')), 'scoped SSH and GitLab Fail2Ban jails');
   systemctl('start', base + '-refresh.service');
   await health(previous);
   await control(previous);
-  const startBan = fw(previous, 'ban', manual);
+  milestone('initial-runtime-ready');
+  const startBan = JSON.parse(await operate(previous, ['ban', manual]));
   const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
   const line = `${stamp} test-gitlab sshd[2376]: Failed password for invalid user fixture from ${failedLogin} port 50123 ssh2\n`;
   fs.appendFileSync(gitlabLog, line.repeat(3));
@@ -163,6 +219,7 @@ async function firstBoot() {
   assert.equal(whitelist[0].network, peer);
   const proof = { bans, whitelist, bootId: fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() };
   checkLayers(previous, proof);
+  milestone('native-ban-readback');
   systemctl('restart', base + '-fail2ban.service');
   await reconcileJails('Fail2Ban restart and policy reconciliation');
   checkLayers(previous, proof);
@@ -171,14 +228,15 @@ async function firstBoot() {
   const original = fs.readFileSync(unit, 'utf8');
   try {
     fs.writeFileSync(unit, original.replace(/^ExecStart=.*$/m, 'ExecStart=/opt/fixture-missing-executable'));
-    assert.throws(() => cli(successor, ['install']), /restart|provision/i);
+    await assert.rejects(operate(successor, ['install']), /restart|provision/i);
   } finally {
     fs.writeFileSync(unit, original);
   }
   await control(previous);
   assert.equal(fs.existsSync(state + '/.firewall/provision-recovery.json'), false);
+  milestone('rejected-successor-rolled-back');
   checkLayers(previous, proof);
-  fw(successor, 'install');
+  await operate(successor, ['install']);
   await control(successor);
   fs.renameSync(previous, previous + '-retired');
   assert(property(base + '.service', 'ExecStart').includes(successor + '/node'));
@@ -189,6 +247,9 @@ async function firstBoot() {
   await health(successor);
   await control(successor);
   checkLayers(successor, proof);
+  milestone('accepted-successor-ready');
+  proof.timerContention = await timerContention(successor);
+  milestone('timer-contention-settled');
   fs.writeFileSync(persisted, JSON.stringify(proof), { mode: 0o600, flush: true });
   console.log('firewall-systemd-guest-rebooting');
   systemctl('--no-block', 'reboot');
@@ -198,6 +259,7 @@ async function secondBoot() {
   const proof = JSON.parse(fs.readFileSync(persisted));
   assert.notEqual(fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(), proof.bootId);
   assert.equal(fs.existsSync(previous), false);
+  assert.equal(proof.timerContention, true);
   assert.equal(property('sockets.target', 'ActiveState'), 'active');
   for (const unit of [base + '.service', base + '-control.socket', base + '-refresh.timer', base + '-fail2ban.service', 'ufw.service']) {
     assert.equal(property(unit, 'ActiveState'), 'active', unit);
@@ -211,7 +273,7 @@ async function secondBoot() {
   console.log('\n' + JSON.stringify({ format: 'system-firewall-host-reboot-v1', freshSshGuard: true,
     nativeUfw: true, nativeFail2Ban: true, successorRuntime: true, rejectedRuntimeRolledBack: true,
     restarted: true, rebooted: true, originalBanExpiry: true, whitelistPreserved: true,
-    permittedHealth: true }));
+    permittedHealth: true, timerContention: true }));
   systemctl('--no-block', 'poweroff');
 }
 
@@ -219,6 +281,11 @@ const interfaces = () => JSON.parse(run('ip', ['-j', 'link'])).map(row => row.if
 
 async function main() {
   requireGuest();
+  if (process.argv[2] === '--hold-state') {
+    process.stdin.resume();
+    console.log('state-lock-held');
+    return;
+  }
   if (process.argv[2] === '--uplink') {
     assert(fs.existsSync(persisted));
     assert.deepEqual(interfaces(), ['lo']);

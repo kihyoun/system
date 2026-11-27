@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
-import { fileLock } from '../../common/runtime/fileLock';
+import { fileLock, FileLockBusy } from '../../common/runtime/fileLock';
 import { firewallRequire, networkAddress } from './address';
 import {
   defaultPolicy,
@@ -292,7 +292,16 @@ export class FirewallStore {
 
   locked<T>(action: () => T): T {
     this.prepare();
-    const release = fileLock(path.join(this.directory, 'state.lock'));
+    let release: () => void;
+    try {
+      release = fileLock(path.join(this.directory, 'state.lock'));
+    } catch (error) {
+      if (error instanceof FileLockBusy) {
+        throw Error('firewall-state-busy');
+      }
+
+      throw error;
+    }
     try {
       return action();
     } finally {

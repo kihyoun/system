@@ -194,7 +194,8 @@ networkless container using its private test disk.
 offline x86-64 QEMU guest. Use a Linux verifier with QEMU and its BIOS,
 `e2fsprogs` with libarchive support, GNU tar with XZ support, Node and two CPU slots. The check starts
 one VM at a time with 896 MiB of memory and a private sparse 2 GiB disk. It
-boots twice, with a four-minute timeout per boot. Allocate the same runner
+boots twice, with an eight-minute first boot and a five-minute second boot limit.
+Allocate the same runner
 lease used for other guest checks on that verifier. The guest has no virtual NIC,
 shared host filesystems or Docker socket. It creates its own veth link and uses
 only documentation addresses for the permitted TCP health connections.
@@ -245,5 +246,7 @@ node tests/firewall/systemd-guest.js
 A successful `system-firewall-host-reboot-v1` receipt covers the fresh install
 SSH guard, actual native UFW and scoped Fail2Ban, systemd restart and reboot,
 absolute ban deadlines, whitelist retention, successful runtime relocation
-and rollback of an unusable successor unit. Use the full candidate platform
+and rollback of an unusable successor unit. It also verifies that a scheduled
+checkpoint and an operator command report a busy state before changing bans
+and the command succeeds after the lock clears. Use the full candidate platform
 tests for Docker, GitLab, runner and public domain connectivity.

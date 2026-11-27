@@ -11,7 +11,8 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const guestTest = '/opt/firewall-fixture/systemd-workflow.js';
 const guestState = '/var/lib/system-bootstrapper/firewall-fixture';
-const bootTimeout = 240_000;
+const firstBootTimeout = 480_000;
+const secondBootTimeout = 300_000;
 
 function selected(name, kind = 'file') {
   const value = process.env[name];
@@ -91,7 +92,7 @@ function prepare(rootfs, input, nonce) {
     'ExecStart=/opt/firewall-successor/node ' + guestTest,
     'StandardOutput=tty', 'StandardError=tty', 'TTYPath=/dev/ttyS0',
     'Environment=PERSISTENCE_MIN_FREE_BYTES=67108864',
-    'TimeoutStartSec=210', '',
+    'TimeoutStartSec=445', '',
   ].join('\n'));
   const wants = guestPath(rootfs, '/etc/systemd/system/graphical.target.wants/firewall-fixture.service');
   fs.symlinkSync('../firewall-fixture.service', wants);
@@ -109,16 +110,16 @@ function prepare(rootfs, input, nonce) {
   }
 }
 
-function boot(input, disk, nonce) {
+function boot(input, disk, nonce, timeout) {
   const result = spawnSync(input.qemu, [
     '-no-user-config', '-nodefaults', '-no-reboot', '-machine', 'pc',
-    '-accel', input.accelerator === 'kvm' ? 'kvm' : 'tcg,thread=multi,tb-size=64', '-smp', '2', '-m', '896',
+    '-accel', input.accelerator === 'kvm' ? 'kvm' : 'tcg,thread=multi,tb-size=128', '-smp', '2', '-m', '896',
     '-display', 'none', '-serial', 'stdio', '-monitor', 'none', '-nic', 'none',
     '-L', input.firmware, '-bios', input.bios, '-kernel', input.kernel,
     '-smbios', 'type=1,serial=' + nonce,
     '-append', 'root=/dev/vda rw rootwait console=ttyS0 quiet panic=1 systemd.unit=graphical.target',
     '-drive', 'file=' + disk + ',format=raw,if=virtio',
-  ], { encoding: 'utf8', timeout: bootTimeout, maxBuffer: 256 * 1024, env: {
+  ], { encoding: 'utf8', timeout, maxBuffer: 256 * 1024, env: {
     PATH: process.env.PATH,
     ...(process.env.SYSTEM_TEST_GUEST_QEMU_LIBRARIES ? { LD_LIBRARY_PATH: selected('SYSTEM_TEST_GUEST_QEMU_LIBRARIES', 'dir') } : {}),
   } });
@@ -159,15 +160,15 @@ function run() {
     fs.truncateSync(disk, 2 * 1024 ** 3);
     native('mkfs.ext4', ['-q', '-m', '0', '-L', 'cloudimg-rootfs', '-d', archive, disk]);
     fs.unlinkSync(archive);
-    const first = boot(input, disk, nonce);
+    const first = boot(input, disk, nonce, firstBootTimeout);
     assert(/^firewall-systemd-guest-rebooting\r?$/m.test(first), first);
-    const second = boot(input, disk, nonce);
+    const second = boot(input, disk, nonce, secondBootTimeout);
     const receipt = second.split('\n').find(line => line.startsWith('{"format":"system-firewall-host-reboot-v1"'));
     assert(receipt, second);
     const proof = JSON.parse(receipt);
     for (const field of ['freshSshGuard', 'nativeUfw', 'nativeFail2Ban', 'successorRuntime',
       'rejectedRuntimeRolledBack', 'restarted', 'rebooted', 'originalBanExpiry', 'whitelistPreserved',
-      'permittedHealth']) assert.equal(proof[field], true, field);
+      'permittedHealth', 'timerContention']) assert.equal(proof[field], true, field);
     console.log(receipt.trim());
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true });

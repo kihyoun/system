@@ -36,6 +36,7 @@ const hostChecks = [
   'originalBanExpiry',
   'whitelistPreserved',
   'permittedHealth',
+  'timerContention',
 ] as const;
 
 export function firewallHostReceipt(value: unknown) {

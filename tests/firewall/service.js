@@ -188,7 +188,7 @@ test('release gate binds the proof to the exact committed source and accepted or
   const stages=[firewallHostStage,...Object.values(firewallWebStages)].map(name=>({name,status:'passed'}));
   const firewallHost={format:'system-firewall-host-reboot-v1',freshSshGuard:true,nativeUfw:true,nativeFail2Ban:true,
     successorRuntime:true,rejectedRuntimeRolledBack:true,restarted:true,rebooted:true,originalBanExpiry:true,
-    whitelistPreserved:true,permittedHealth:true};
+    whitelistPreserved:true,permittedHealth:true,timerContention:true};
   const complete={...fixture,results:[...fixture.results,...stages],evidence:{...fixture.evidence,firewallHost}};
   save(origin,{...complete,evidence:fixture.evidence});
   assert.throws(()=>check(),/required-proof-unavailable/,'the native reboot stage requires its verified readback');
@@ -282,7 +282,7 @@ test('candidate host reboot uses its source-bound verifier without native host a
     'org.system-bootstrapper.test-project': '5', 'org.system-bootstrapper.test-job': '7' };
   const proof = { format: 'system-firewall-host-reboot-v1', freshSshGuard: true, nativeUfw: true,
     nativeFail2Ban: true, successorRuntime: true, rejectedRuntimeRolledBack: true, restarted: true,
-    rebooted: true, originalBanExpiry: true, whitelistPreserved: true, permittedHealth: true };
+    rebooted: true, originalBanExpiry: true, whitelistPreserved: true, permittedHealth: true, timerContention: true };
   const calls=[];
   const candidate = { id, name, daemon, spec, resources: [{kind:'container',name,id:daemon},{kind:'volume',name,id:name}],
     async call(args) {
@@ -307,4 +307,20 @@ test('candidate host reboot uses its source-bound verifier without native host a
   labels['org.system-bootstrapper.test-job'] = '42';
   await assert.rejects(runHost(candidate),/firewall-native-verification-image-mismatch/);
   assert.equal(calls.filter(args=>args[0]==='run').length,1);
+});
+
+test('exclusive lock contention has its own retryable outcome', t => {
+  const { fileLock, FileLockBusy } = require('../../apps/bootstrapper/dist/common/runtime/fileLock');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'firewall-state-lock-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const lock = path.join(directory, 'state.lock');
+  const release = fileLock(lock);
+  try {
+    assert.throws(() => fileLock(lock), FileLockBusy);
+    assert.throws(() => fileLock(path.join(directory, 'missing', 'state.lock')),
+      error => error.code === 'ENOENT' && !(error instanceof FileLockBusy));
+  } finally {
+    release();
+  }
+  fileLock(lock)();
 });

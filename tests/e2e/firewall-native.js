@@ -65,7 +65,7 @@ async function runHost(candidate) {
     '--memory','4g','--cpus','2','--pids-limit','256','--cap-drop','ALL',
     '--security-opt','no-new-privileges','--tmpfs','/tmp:rw,size=3g,mode=1777',
     '--entrypoint','node',archive.id,'/system/tests/firewall/systemd-guest.js'],
-  {timeout:900000,boundedTransport:true});
+  {timeout:1200000,boundedTransport:true});
   const proof=sanitizeHost(JSON.parse(output));
   assert(proof,'firewall-host-reboot-evidence-invalid');
   candidate.evidence={...candidate.evidence,firewallHost:proof};
