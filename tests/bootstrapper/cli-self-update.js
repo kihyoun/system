@@ -133,7 +133,12 @@ test('the exact public CLI is installed offline, selected by one symlink and rol
   const f = fixture(t, process.env.SYSTEM_TEST_REAL_CLI_TARBALL);
   assert.deepEqual(await f.update.execute('status'), { activeVersion: '2.0.1', previousVersion: null, pending: null });
   assert(!fs.existsSync(f.paths.releases));
-  assert.deepEqual(await f.update.execute('install', f.target.tag), { activeVersion: '2.1.0', previousVersion: '2.0.1', pending: null });
+  const previousMask = process.umask(0o002);
+  try {
+    assert.deepEqual(await f.update.execute('install', f.target.tag), { activeVersion: '2.1.0', previousVersion: '2.0.1', pending: null });
+  } finally {
+    process.umask(previousMask);
+  }
   assert.equal(execFileSync(f.paths.command, ['--version'], { encoding: 'utf8' }).trim(), '2.1.0');
   assert.equal(fs.readFileSync(f.paths.binding, 'utf8'), f.bindingBytes);
   assert(fs.existsSync(f.previousEntry));

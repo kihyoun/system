@@ -361,6 +361,9 @@ export class CliSelfUpdateService {
         },
       );
       fs.rmSync(scratch, { recursive: true });
+      // npm inherits the invoking user's umask. Secure the still-private installation
+      // before checking ownership and executing anything from the new package.
+      this.syncPublicTree(path.join(stage, 'cli'));
       const root = runtimePackage(stage);
       this.installation.verifyArtifact(root, prior.node, accepted.receipt, archive);
       const entry = path.join(root, 'dist/cli/main.js');
@@ -391,7 +394,6 @@ export class CliSelfUpdateService {
         version.trim() === accepted.version && help.includes('self-update install'),
         'cli-update-target-does-not-support-atomic-selection',
       );
-      this.syncPublicTree(path.join(stage, 'cli'));
       fs.chmodSync(stage, 0o755);
       directoryBarrier(stage);
       signal?.throwIfAborted();
