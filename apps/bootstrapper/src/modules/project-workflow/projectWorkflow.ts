@@ -32,7 +32,7 @@ const withoutReceipt = (data: string) =>
     .join('\n');
 import * as wizardAliases from '../projects-routing/wizardAliases';
 import * as applicationAliases from '../projects-routing/applicationAliases';
-import { checkoutRoot, cliArguments } from '../../common/runtime/installationPaths';
+import { sourceCheckoutRoot, cliArguments } from '../../common/runtime/installationPaths';
 
 export function validateAliasProject(data: string, projectKey: string) {
   if (!fs.existsSync(mainConfigPath())) {
@@ -224,8 +224,8 @@ function runNativeProject(
       );
     const child = execFile(
       process.execPath,
-      cliArguments('gitlab-provision', [command, '--checkout', checkoutRoot()]),
-      { cwd: checkoutRoot(), timeout: 240000, maxBuffer: 2 * 1024 * 1024 },
+      cliArguments('gitlab-provision', [command, '--checkout', sourceCheckoutRoot()]),
+      { cwd: sourceCheckoutRoot(), timeout: 240000, maxBuffer: 2 * 1024 * 1024 },
       (error, stdout) => {
         if (error) {
           reject(failure());
@@ -288,8 +288,8 @@ function runNativeActivation(input: NativeProjectRequest): Promise<NativeProject
     let launched = false;
     const child = execFile(
       process.execPath,
-      cliArguments('gitlab-provision', ['activate', '--checkout', checkoutRoot()]),
-      { cwd: checkoutRoot(), timeout: 240000, maxBuffer: 2 * 1024 * 1024 },
+      cliArguments('gitlab-provision', ['activate', '--checkout', sourceCheckoutRoot()]),
+      { cwd: sourceCheckoutRoot(), timeout: 240000, maxBuffer: 2 * 1024 * 1024 },
       (error, stdout) => {
         const failure = () =>
           Object.assign(
@@ -339,8 +339,8 @@ function runNativeTokenMetadata(input: NativeProjectRequest): Promise<NativeProj
   return new Promise((resolve, reject) => {
     const child = execFile(
       process.execPath,
-      cliArguments('gitlab-provision', ['token-metadata', '--checkout', checkoutRoot()]),
-      { cwd: checkoutRoot(), timeout: 240000, maxBuffer: 2 * 1024 * 1024 },
+      cliArguments('gitlab-provision', ['token-metadata', '--checkout', sourceCheckoutRoot()]),
+      { cwd: sourceCheckoutRoot(), timeout: 240000, maxBuffer: 2 * 1024 * 1024 },
       (error, stdout) => {
         if (error) {
           reject(new Error('GitLab token metadata is unavailable.'));
@@ -390,8 +390,8 @@ function runNativeWizardSource(
       );
     const child = execFile(
       process.execPath,
-      cliArguments('gitlab-provision', [command, '--checkout', checkoutRoot()]),
-      { cwd: checkoutRoot(), timeout: 240000, maxBuffer: 2 * 1024 * 1024 },
+      cliArguments('gitlab-provision', [command, '--checkout', sourceCheckoutRoot()]),
+      { cwd: sourceCheckoutRoot(), timeout: 240000, maxBuffer: 2 * 1024 * 1024 },
       (error, stdout) => {
         if (error) {
           reject(failure());
@@ -692,8 +692,13 @@ export function createProject(value: unknown, defaultProject = false): ProjectJo
       await new Promise<void>((resolve, reject) =>
         execFile(
           process.execPath,
-          cliArguments('projects-routing', ['routing', 'apply', checkoutRoot(), '/templates']),
-          { cwd: checkoutRoot(), timeout: 180000 },
+          cliArguments('projects-routing', [
+            'routing',
+            'apply',
+            sourceCheckoutRoot(),
+            '/templates',
+          ]),
+          { cwd: sourceCheckoutRoot(), timeout: 180000 },
           (error) =>
             error ? reject(new Error('Repository ready; routing failed. Retry Save.')) : resolve(),
         ),

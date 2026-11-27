@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { bootstrapperSourceDirectory, hasNestedSource } from './checkoutLayout';
+import { bootstrapperSourceDirectory, checkoutResource, hasNestedSource } from './checkoutLayout';
 
 /** The compiled package and installed runtime keep their own resource root. */
 export function checkoutRoot(): string {
@@ -19,13 +19,20 @@ export function sourceCheckoutRoot(runtimeRoot = checkoutRoot()): string {
   return sourceBootstrapperRoot(parent) === runtimeRoot ? parent : runtimeRoot;
 }
 
+/** Lifecycle paths stay flat in an installed image and follow the source layout in a checkout. */
+export function runtimeResource(root: string, relative: string): string {
+  return path.resolve(root) === checkoutRoot()
+    ? path.join(root, relative)
+    : checkoutResource(root, relative);
+}
+
 /** Prefer the executing image's flat package for its own runtime checkout. */
 export function bootstrapperRuntimeRoot(checkout = checkoutRoot()): string {
   if (!path.isAbsolute(checkout)) {
     throw Error('absolute-checkout-required');
   }
 
-  return checkout === checkoutRoot() ? checkout : sourceBootstrapperRoot(checkout);
+  return path.resolve(checkout) === checkoutRoot() ? checkout : sourceBootstrapperRoot(checkout);
 }
 
 export function cliPath(checkout = checkoutRoot()): string {

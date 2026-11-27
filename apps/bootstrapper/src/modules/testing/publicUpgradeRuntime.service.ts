@@ -1,3 +1,5 @@
+import { checkoutResource } from '../../common/runtime/checkoutLayout';
+import { bootstrapperRuntimeRoot } from '../../common/runtime/installationPaths';
 import { Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,21 +17,22 @@ export class PublicUpgradeRuntimeService {
 
     // Relocate the complete native application, including its offline dependency
     // closure and the release profile loaded by the full host module.
+    const packageRoot = bootstrapperRuntimeRoot(source);
     for (const name of ['dist', 'node_modules', 'assets']) {
-      fs.cpSync(path.join(source, name), path.join(runtime, name), {
+      fs.cpSync(path.join(packageRoot, name), path.join(runtime, name), {
         recursive: true,
         dereference: true,
       });
     }
     fs.copyFileSync(
-      path.join(source, 'package.json'),
+      path.join(packageRoot, 'package.json'),
       path.join(runtime, 'package.json'),
       fs.constants.COPYFILE_EXCL,
     );
     const gitlab = path.join(runtime, 'config/gitlab');
     fs.mkdirSync(gitlab, { recursive: true, mode: 0o755 });
     fs.copyFileSync(
-      path.join(source, 'config/gitlab/security-release.json'),
+      checkoutResource(source, 'config/gitlab/security-release.json'),
       path.join(gitlab, 'security-release.json'),
       fs.constants.COPYFILE_EXCL,
     );

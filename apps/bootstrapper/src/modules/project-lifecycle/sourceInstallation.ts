@@ -1,9 +1,10 @@
+import { sourceCheckoutRoot } from '../../common/runtime/installationPaths';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { nativeProcess } from '../../common/runtime/process';
 import { signature } from './productionSession';
-const sourceRoot = path.resolve(__dirname, '../../..');
+const sourceRoot = sourceCheckoutRoot();
 import { validate as validateSnapshot } from '../source-preparation/wizardSource.service';
 export interface InstallationImage {
   reference: string;

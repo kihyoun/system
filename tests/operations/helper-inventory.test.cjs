@@ -27,3 +27,33 @@ test('helper identity includes compiled implementation, native adapters and reso
   assert.throws(() => helperInventory(root), /links are unsupported/);
  } finally {fs.rmSync(root, {recursive: true, force: true});}
 });
+
+test('nested and flat helper layouts retain the same logical inventory paths', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'helper-layout-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const flat = path.join(root, 'flat');
+  const nested = path.join(root, 'nested');
+  const { sourceResourcePath } = require('../../apps/bootstrapper/dist/common/runtime/checkoutLayout');
+  const write = (directory, name, contents) => {
+    const target = path.join(directory, name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, contents);
+  };
+  const files = {
+    'package.json': JSON.stringify({ name: 'fixture' }),
+    'dist/main.js': 'compiled runtime',
+    'config/ca/cacert-2026-10-20.crt': 'ca bundle',
+    'config/ca/provenance.json': 'ca provenance',
+    'templates/project-bootstrap/fixture.txt': 'template',
+    'tools/gitlab/bootstrap-token.rb': 'native bootstrap',
+    'assets/wizard-source/snapshot.json': 'source snapshot',
+  };
+  for (const [name, contents] of Object.entries(files)) {
+    write(flat, name, contents);
+    write(nested, name.startsWith('dist/') ? 'apps/bootstrapper/' + name : sourceResourcePath(name), contents);
+  }
+  const identity = helperInventory(flat);
+  assert.equal(helperInventory(nested), identity);
+  write(nested, 'infrastructure/gitlab/bootstrap-token.rb', 'changed');
+  assert.notEqual(helperInventory(nested), identity);
+});

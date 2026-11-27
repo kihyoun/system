@@ -1,10 +1,15 @@
+import { checkoutResource } from '../../common/runtime/checkoutLayout';
+import {
+  bootstrapperRuntimeRoot,
+  sourceCheckoutRoot,
+} from '../../common/runtime/installationPaths';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 const hash = (value: string | Buffer) => crypto.createHash('sha256').update(value).digest('hex');
 /** Deterministic helper implementation identity, independent of host paths. */
-export function helperInventory(root = path.resolve(__dirname, '../../..')): string {
+export function helperInventory(root = sourceCheckoutRoot()): string {
   const files: { path: string; sha256: string }[] = [];
   const walk = (directory: string, prefix: string) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -25,14 +30,15 @@ export function helperInventory(root = path.resolve(__dirname, '../../..')): str
     }
   };
   walk(path.join(root, 'templates/project-bootstrap'), 'templates/project-bootstrap');
-  walk(path.join(root, 'dist'), 'dist');
+  const runtime = bootstrapperRuntimeRoot(root);
+  walk(path.join(runtime, 'dist'), 'dist');
   for (const relative of [
     'assets/wizard-source/snapshot.json',
     'tools/gitlab/bootstrap-token.rb',
     'config/ca/cacert-2026-10-20.crt',
     'config/ca/provenance.json',
   ]) {
-    const filename = path.join(root, relative);
+    const filename = checkoutResource(root, relative);
 
     if (!fs.lstatSync(filename).isFile()) {
       throw Error('Helper dependency links are unsupported.');
@@ -103,7 +109,7 @@ export function helperInventory(root = path.resolve(__dirname, '../../..')): str
       collect(path.join(directory, 'package.json'));
     }
   };
-  collect(path.join(root, 'package.json'));
+  collect(path.join(runtime, 'package.json'));
   files.sort((a, b) => a.path.localeCompare(b.path, 'en'));
   return hash(JSON.stringify(files));
 }

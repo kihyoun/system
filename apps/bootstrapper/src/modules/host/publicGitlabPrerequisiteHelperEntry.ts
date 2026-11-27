@@ -1,4 +1,5 @@
 import { checkoutResource } from '../../common/runtime/checkoutLayout';
+import { runtimeResource } from '../../common/runtime/installationPaths';
 import 'reflect-metadata';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -136,7 +137,7 @@ export async function publicGitlabHelperMain(args = process.argv.slice(2)): Prom
       ['.projects.env', true],
     ] as const) {
       const source = path.join('/state', name),
-        destination = checkoutResource(root, 'config/system/' + name);
+        destination = runtimeResource(root, 'config/system/' + name);
       const stat = fs.lstatSync(source);
       ensure(
         !stat.isSymbolicLink() && (directory ? stat.isDirectory() : stat.isFile()),
@@ -180,7 +181,7 @@ export async function publicGitlabHelperMain(args = process.argv.slice(2)): Prom
         ])
         .trim();
       ensure(/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address), 'public-gitlab-service-address-required');
-      fs.writeFileSync(path.join(root, relative), 'export ' + key + '=' + address + '\n', {
+      fs.writeFileSync(runtimeResource(root, relative), 'export ' + key + '=' + address + '\n', {
         mode: 0o600,
         flag: 'wx',
       });

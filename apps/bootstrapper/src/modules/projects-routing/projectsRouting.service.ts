@@ -1,3 +1,4 @@
+import { runtimeResource } from '../../common/runtime/installationPaths';
 import { Inject, Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -75,7 +76,7 @@ export class ProjectsRoutingService {
 
     if (command.action === 'apply') {
       return this.transaction(
-        path.join(command.root, 'config/nginx-proxy/.projects'),
+        runtimeResource(command.root, 'config/nginx-proxy/.projects'),
         '.env',
         () => {
           this.proxies(command, true);
@@ -187,7 +188,7 @@ export class ProjectsRoutingService {
   }
 
   private writeProxyRecord(root: string, name: string, content: string): void {
-    const directory = path.join(root, 'config/nginx-proxy/.projects');
+    const directory = runtimeResource(root, 'config/nginx-proxy/.projects');
     fs.mkdirSync(directory, { recursive: true });
     const temporary = fs.mkdtempSync(path.join(directory, '.routing-'));
     try {
@@ -201,13 +202,13 @@ export class ProjectsRoutingService {
 
   private stop(command: RoutingCommand): void {
     const root = command.root,
-      main = path.join(root, 'config/system/.docker.env'),
-      gitlab = path.join(root, 'config/gitlab/.docker.env');
+      main = runtimeResource(root, 'config/system/.docker.env'),
+      gitlab = runtimeResource(root, 'config/gitlab/.docker.env');
     const files =
       fs.existsSync(main) && fs.existsSync(gitlab)
         ? [main, gitlab]
-        : [path.join(root, 'config/system/.seed.env'), path.join(root, '.docker.env')];
-    const compose = path.join(root, 'config/system/docker-compose.yml');
+        : [runtimeResource(root, 'config/system/.seed.env'), path.join(root, '.docker.env')];
+    const compose = runtimeResource(root, 'config/system/docker-compose.yml');
     const selected = [
       ...new Set(
         [...fs.readFileSync(compose, 'utf8').matchAll(/\$\{([A-Z_][A-Z0-9_]*)/g)].map(
@@ -232,7 +233,7 @@ export class ProjectsRoutingService {
         'web',
       ],
       {
-        cwd: path.join(root, 'config/system'),
+        cwd: runtimeResource(root, 'config/system'),
         env: { ...process.env, ...environment },
         timeout: 180000,
       },
@@ -256,7 +257,7 @@ export class ProjectsRoutingService {
         'docker',
         ['--host=unix:///var/run/docker.sock', 'compose', '--compatibility', '-p', name, 'down'],
         {
-          cwd: path.join(command.root, 'config/nginx-proxy'),
+          cwd: runtimeResource(command.root, 'config/nginx-proxy'),
           timeout: 180000,
         },
       );
@@ -265,7 +266,7 @@ export class ProjectsRoutingService {
 
   private projectPaths(root: string): string[] {
     return ['.projects.env', 'projects.env'].flatMap((name) => {
-      const directory = path.join(root, 'config/system', name);
+      const directory = runtimeResource(root, 'config/system/' + name);
       return fs.existsSync(directory)
         ? fs
             .readdirSync(directory)
@@ -301,9 +302,9 @@ export class ProjectsRoutingService {
 
   private proxies(command: RoutingCommand, targeted: boolean): void {
     const root = command.root,
-      directory = path.join(root, 'config/nginx-proxy/.projects');
+      directory = runtimeResource(root, 'config/nginx-proxy/.projects');
     fs.mkdirSync(directory, { recursive: true });
-    const mainFile = path.join(root, 'config/system/.docker.env');
+    const mainFile = runtimeResource(root, 'config/system/.docker.env');
     const main = this.configuration.read(
       fs.existsSync(mainFile) ? [mainFile] : [],
       ['NGINX_PROXY_IMAGE', 'SYSTEM_LOG_MAX_SIZE', 'SYSTEM_LOG_MAX_FILES'],
@@ -330,7 +331,7 @@ export class ProjectsRoutingService {
       }
 
       const options = {
-        cwd: path.join(root, 'config/nginx-proxy'),
+        cwd: runtimeResource(root, 'config/nginx-proxy'),
         env: { ...process.env, ...main },
         timeout: 180000,
       };
@@ -386,8 +387,8 @@ export class ProjectsRoutingService {
     const environment = command.environment ?? process.env;
     const root = command.root,
       recovery = command.action === 'recovery',
-      mainFile = path.join(root, 'config/system/.docker.env'),
-      projects = path.join(root, 'config/system/.projects.env');
+      mainFile = runtimeResource(root, 'config/system/.docker.env'),
+      projects = runtimeResource(root, 'config/system/.projects.env');
     // Every alias is checked before replacing templates or invoking Docker.
     const wizardAliases = recovery ? '' : wizard.render(wizard.validateFiles(mainFile, projects));
     const appAliases = recovery
@@ -399,7 +400,7 @@ export class ProjectsRoutingService {
             true,
           ),
         );
-    const composeFile = path.join(root, 'config/system/docker-compose.yml');
+    const composeFile = runtimeResource(root, 'config/system/docker-compose.yml');
     const composeKeys = fs.existsSync(composeFile)
       ? [...fs.readFileSync(composeFile, 'utf8').matchAll(/\$\{([A-Z_][A-Z0-9_]*)/g)].map(
           (match) => match[1],
@@ -407,7 +408,11 @@ export class ProjectsRoutingService {
       : [];
     const mainKeys = [...new Set([...keys, ...composeKeys])];
     const main = this.configuration.read(
-      [path.join(root, '.docker.env'), path.join(root, 'config/gitlab/.docker.env'), mainFile],
+      [
+        path.join(root, '.docker.env'),
+        runtimeResource(root, 'config/gitlab/.docker.env'),
+        mainFile,
+      ],
       mainKeys,
       Object.fromEntries(mainKeys.map((key) => [key, environment[key] || ''])),
     );
@@ -481,7 +486,7 @@ export class ProjectsRoutingService {
         }
 
         const selected = this.configuration.read(
-          [file, path.join(root, 'config/nginx-proxy/.projects/.' + name + '.env')],
+          [file, runtimeResource(root, 'config/nginx-proxy/.projects/.' + name + '.env')],
           keys,
           defaults,
         );
@@ -503,7 +508,7 @@ export class ProjectsRoutingService {
 
       if (main.WIZARD_ENABLE === 'true') {
         const wizardSettings = this.configuration.read(
-          [path.join(root, 'wizard/.docker.env')],
+          [runtimeResource(root, 'wizard/.docker.env')],
           ['WIZARD_IP'],
           defaults,
         );
@@ -546,7 +551,7 @@ export class ProjectsRoutingService {
             'web',
           ],
           {
-            cwd: path.join(root, 'config/system'),
+            cwd: runtimeResource(root, 'config/system'),
             env: { ...environment, ...main },
             timeout: 180000,
           },

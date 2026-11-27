@@ -1,3 +1,4 @@
+import { sourceCheckoutRoot } from '../../common/runtime/installationPaths';
 import {
   cliArtifactFiles,
   selectedCliArtifact,
@@ -31,7 +32,7 @@ import {
   UpgradeOptions,
   UpgradeRequest,
 } from './upgradeTypes';
-const sourceRoot = path.resolve(__dirname, '../../..');
+const sourceRoot = sourceCheckoutRoot();
 import { validate, safePath, sourceMetadata } from '../source-preparation/wizardSource.service';
 import * as builds from './buildRecipe.service';
 import * as environments from './environmentRecipe.service';

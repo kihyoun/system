@@ -1,3 +1,4 @@
+import { runtimeResource } from '../../common/runtime/installationPaths';
 import { GitlabRunnerCredentialService } from '../gitlab-provision/runnerCredential.service';
 import { Injectable, Inject } from '@nestjs/common';
 import fs from 'node:fs';
@@ -42,7 +43,7 @@ export class RunnerLifecycleService {
 
   private run(context: LifecycleContext, binary: string, args: string[], input?: string) {
     return this.children.run(binary, args, {
-      cwd: path.join(context.root, 'config/gitlab-runner'),
+      cwd: runtimeResource(context.root, 'config/gitlab-runner'),
       env: context.environment,
       signal: context.signal,
       inheritGroup: context.supervisedGroup,
@@ -155,7 +156,7 @@ export class RunnerLifecycleService {
     await this.ready(context, 90);
     const modern = token.startsWith('glrt-');
     const policy = JSON.parse(
-      fs.readFileSync(path.join(context.root, 'config/gitlab/security-release.json'), 'utf8'),
+      fs.readFileSync(runtimeResource(context.root, 'config/gitlab/security-release.json'), 'utf8'),
     );
     const variable = modern ? 'CI_SERVER_TOKEN' : 'REGISTRATION_TOKEN';
     await this.run(
@@ -265,7 +266,7 @@ export class RunnerLifecycleService {
         pool,
         up ? count : '1',
         context.environment.PERSISTENT_DIR || '',
-        path.join(context.root, 'config/gitlab-runner/docker-compose.yml'),
+        runtimeResource(context.root, 'config/gitlab-runner/docker-compose.yml'),
       );
 
       if (up) {
@@ -298,8 +299,8 @@ export class RunnerLifecycleService {
       throw Error('Invalid runner scope.');
     }
 
-    const main = path.join(context.root, 'config/system/.docker.env'),
-      gitlab = path.join(context.root, 'config/gitlab/.docker.env');
+    const main = runtimeResource(context.root, 'config/system/.docker.env'),
+      gitlab = runtimeResource(context.root, 'config/gitlab/.docker.env');
 
     if (!fs.existsSync(main) || !fs.existsSync(gitlab)) {
       return;
@@ -317,7 +318,7 @@ export class RunnerLifecycleService {
 
     if (!scope || scope === 'projects') {
       for (const directory of ['.projects.env', 'projects.env']) {
-        const parent = path.join(context.root, 'config/system', directory);
+        const parent = runtimeResource(context.root, 'config/system/' + directory);
 
         if (!fs.existsSync(parent)) {
           continue;

@@ -1,3 +1,4 @@
+import { sourceCheckoutRoot } from '../../common/runtime/installationPaths';
 import { Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -282,7 +283,10 @@ export function select(logo: string, recipeHash: string, cliArtifactSha256?: str
 export function forSource(logo: string, sourceRevision: string): BuildRecipe {
   const snapshot = validate(
     JSON.parse(
-      fs.readFileSync(path.join(sourceRoot, 'assets/wizard-source/snapshot.json'), 'utf8'),
+      fs.readFileSync(
+        path.join(sourceCheckoutRoot(), 'assets/wizard-source/snapshot.json'),
+        'utf8',
+      ),
     ),
   );
 

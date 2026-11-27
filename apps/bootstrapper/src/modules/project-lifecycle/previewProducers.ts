@@ -1,7 +1,8 @@
+import { sourceCheckoutRoot } from '../../common/runtime/installationPaths';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CiFile, producerPaths } from './sourcePrimaryEnvironment';
-const sourceRoot = path.resolve(__dirname, '../../..');
+const sourceRoot = sourceCheckoutRoot();
 import * as source from '../source-preparation/wizardSource.service';
 // Guided adoption must not approve whatever producer bytes an arbitrary fork
 // reports. The accepted controller carries the exact Git-pinned native CI.

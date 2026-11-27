@@ -1,4 +1,4 @@
-import { cliArguments } from '../../common/runtime/installationPaths';
+import { cliArguments, runtimeResource } from '../../common/runtime/installationPaths';
 import { Inject, Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -49,7 +49,7 @@ export class LifecycleService {
     long = false,
   ) {
     return this.children.run(binary, args, {
-      cwd: path.join(context.root, directory),
+      cwd: runtimeResource(context.root, directory),
       env: context.environment,
       signal: context.signal,
       timeout: long ? null : 180000,
@@ -59,7 +59,7 @@ export class LifecycleService {
   }
 
   private configured(context: LifecycleContext): boolean {
-    return fs.existsSync(path.join(context.root, 'config/system/.docker.env'));
+    return fs.existsSync(runtimeResource(context.root, 'config/system/.docker.env'));
   }
 
   private load(context: LifecycleContext, files: string[]): LifecycleContext {
@@ -67,7 +67,7 @@ export class LifecycleService {
       ...context,
       environment: settings(
         this.configuration,
-        files.map((file) => path.join(context.root, file)),
+        files.map((file) => runtimeResource(context.root, file)),
         context.environment,
       ),
     };
@@ -79,7 +79,7 @@ export class LifecycleService {
       'compose',
       '--compatibility',
       '-f',
-      path.join(context.root, 'config/system/docker-compose.yml'),
+      runtimeResource(context.root, 'config/system/docker-compose.yml'),
       ...args,
       service,
     ]);
@@ -99,9 +99,13 @@ export class LifecycleService {
       throw Error('Invalid service address.');
     }
 
-    fs.writeFileSync(path.join(context.root, filename), 'export ' + key + '=' + value + '\n', {
-      mode: 0o600,
-    });
+    fs.writeFileSync(
+      runtimeResource(context.root, filename),
+      'export ' + key + '=' + value + '\n',
+      {
+        mode: 0o600,
+      },
+    );
     return value;
   }
 
@@ -193,7 +197,7 @@ export class LifecycleService {
         Number(selected.environment.GITLAB_REGISTRY_DOMAIN_MODE) < 2 ? '' : '#',
     };
     const rendered = fs
-      .readFileSync(path.join(context.root, 'config/gitlab/gitlab.rb'), 'utf8')
+      .readFileSync(runtimeResource(context.root, 'config/gitlab/gitlab.rb'), 'utf8')
       .replace(
         /\$\{(GITLAB_REGISTRY_URL|GITLAB_REGISTRY_HOST|GITLAB_EXTERNAL_URL|DISABLE_INSECURE_REGISTRY)\}/g,
         (_, key: string) => values[key as keyof typeof values] || '',
@@ -219,9 +223,9 @@ export class LifecycleService {
         'compose',
         '--compatibility',
         '-f',
-        path.join(context.root, 'config/system/docker-compose.yml'),
+        runtimeResource(context.root, 'config/system/docker-compose.yml'),
         ...(selected.environment.GITLAB_OMNIBUS_CONFIG
-          ? ['-f', path.join(context.root, 'config/gitlab/docker-compose.omnibus.yml')]
+          ? ['-f', runtimeResource(context.root, 'config/gitlab/docker-compose.omnibus.yml')]
           : []),
         'up',
         ...(changed ? ['--force-recreate'] : []),
@@ -471,7 +475,7 @@ export class LifecycleService {
       try {
         initializeMountedState(
           path.resolve(context.state),
-          path.join(context.root, 'config/system'),
+          runtimeResource(context.root, 'config/system'),
         );
         this.publicSettings.publishMounted(context.state, '/wizard-public');
         active.environment = settings(

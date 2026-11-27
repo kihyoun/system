@@ -1,3 +1,4 @@
+import { cliArguments } from '../../common/runtime/installationPaths';
 import { Inject, Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -37,7 +38,7 @@ export class ConfigurationService {
 
     this.process.run(
       process.execPath,
-      [path.join(root, 'dist/cli/main.js'), 'lifecycle', 'stop-intermediate', root],
+      cliArguments('lifecycle', ['stop-intermediate', root], root),
       {
         cwd: root,
         env: { ...process.env, SYSTEM_CONFIG_DIR: state },

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import fs from 'node:fs';
-import path from 'node:path';
+import { checkoutResource } from '../../common/runtime/checkoutLayout';
 import crypto from 'node:crypto';
 const hash = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
 export const typedBuildProfile = 'node24-vite8-typed-v6';
@@ -32,7 +32,7 @@ export function generateTypedBuildRecipe(logo: string, checkout: string) {
   // Keep the managed project's installed path stable while reading the canonical source asset.
   locations['bootstrapper/ca/cacert-2026-10-20.crt'] = 'config/ca/cacert-2026-10-20.crt';
   const files = Object.entries(locations).map(([relative, source]) => {
-    const content = fs.readFileSync(path.join(checkout, source), 'utf8');
+    const content = fs.readFileSync(checkoutResource(checkout, source), 'utf8');
     return { path: prefix + relative, content, sha256: hash(content) };
   });
   const runtime = prefix + 'runtime/project-ci.cjs';
