@@ -20,6 +20,7 @@ import { RuntimeInspectionService, runnerCount, type RuntimeConfig } from './run
 import { ControllerLeaseService } from './controllerLease.service';
 import { PublicUpgradePreparationService } from './publicUpgradePreparation.service';
 import { record } from '../release/sourceIdentity';
+import { assertOperationActive } from './operationCancellation';
 
 export interface RecoveryExportInput {
   checkout: string;
@@ -131,11 +132,12 @@ export class RecoveryExportService {
     output: string,
     signal?: AbortSignal,
   ): Promise<Row> {
+    assertOperationActive(signal);
     this.source.verifyCheckout(release, checkout);
     const source = this.host.source(checkout),
       directory = path.join(config._root, 'recovery');
     this.lease.acquire({ root: config._root, seedDirectory: config.SEED_DIR || undefined });
-    let failed = true;
+    let primary: { error: unknown } | undefined;
     try {
       // All runtime identities and the selected manifest are observed under the shared lease.
       const previousBytes = fs.readFileSync(path.join(directory, 'images.json'));
@@ -200,6 +202,7 @@ export class RecoveryExportService {
         source,
         signal,
       );
+      assertOperationActive(signal);
       const value = this.publication.refresh(
         previous,
         archive,
@@ -232,10 +235,26 @@ export class RecoveryExportService {
         savedConfigurationUnchanged: fs.readFileSync(config._main).equals(before),
       };
       writePrivate(output, Buffer.from(JSON.stringify(result, null, 2) + '\n'));
-      failed = false;
       return result;
+    } catch (error) {
+      primary = { error };
+      throw error;
     } finally {
-      this.lease.finish(failed);
+      try {
+        this.lease.finish(primary !== undefined);
+      } catch (release) {
+        if (primary) {
+          throw new AggregateError(
+            [primary.error, release],
+            'recovery-export-and-lease-release-failed',
+            {
+              cause: primary.error,
+            },
+          );
+        }
+
+        throw release;
+      }
     }
   }
 }

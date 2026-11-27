@@ -260,6 +260,7 @@ export class PublicUpgradeService {
 
     const directory = retainedDirectory(config, input.directory),
       unlock = fileLock(path.join(directory, '.coordinator.lock'));
+    let primary: { error: unknown } | undefined;
     try {
       return await this.applies.apply(
         directory,
@@ -316,10 +317,33 @@ export class PublicUpgradeService {
         input.progress,
       );
     } catch (error) {
-      this.lifecycle.interrupt(directory);
+      primary = { error };
+      try {
+        this.lifecycle.interrupt(directory);
+      } catch (journal) {
+        const failure = new AggregateError([error, journal], 'public-upgrade-and-journal-failed', {
+          cause: error,
+        });
+        primary = { error: failure };
+        throw failure;
+      }
       throw error;
     } finally {
-      unlock();
+      try {
+        unlock();
+      } catch (release) {
+        if (primary) {
+          throw new AggregateError(
+            [primary.error, release],
+            'public-upgrade-and-lock-release-failed',
+            {
+              cause: primary.error,
+            },
+          );
+        }
+
+        throw release;
+      }
     }
   }
 

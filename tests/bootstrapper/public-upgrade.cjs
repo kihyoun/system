@@ -640,3 +640,24 @@ test('public native apply coordinator excludes a second caller before repeating 
   release();
   assert.equal((await first).phase, 'completed');
 });
+
+test('public native upgrade journals the archive timeout before any live mutation despite cleanup errors', async t => {
+  const { ManagedChildFailure } = require('../../apps/bootstrapper/dist/common/runtime/managedChild');
+  const f = publicFixture(t);
+  const plan = await f.plan();
+  const nativeFailure = new ManagedChildFailure('docker', null, null, true, undefined, 'timeout',
+    ['group-drain-unconfirmed'], 'docker image save', true);
+  const cleanup = Error('private-archive-cleanup-path');
+  const failure = new AggregateError([nativeFailure, cleanup], 'controller-image-archive-and-cleanup-failed',
+    { cause: nativeFailure });
+  f.publicService.archives.save = async () => { throw failure; };
+  await assert.rejects(f.apply(plan.confirmPlanSha256), error => error === failure);
+  const journal = f.publicJournal();
+  assert.equal(journal.phase, 'needs-inspection');
+  assert.equal(journal.lastActivePhase, 'retaining-previous-images');
+  assert.equal(journal.failure.reason, 'timeout');
+  assert.equal(journal.failure.uncertain, true);
+  assert(!JSON.stringify(journal).includes(cleanup.message));
+  assert(!f.calls.includes('backup'));
+  assert(!fs.existsSync(path.join(f.publicInput.directory, 'previous-images.json')));
+});

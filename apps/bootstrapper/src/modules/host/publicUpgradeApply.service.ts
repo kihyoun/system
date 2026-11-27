@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { ProcessFailure } from '../../common/runtime/process';
 import { record } from '../release/sourceIdentity';
 import { requireValue as ensure, privateFile, writePrivate } from './install';
 import { UpgradeLifecycleService } from './upgradeLifecycle.service';
@@ -124,7 +125,11 @@ export class PublicUpgradeApplyService {
       });
     } catch (error) {
       try {
-        await journal('needs-inspection', { failure: error });
+        const failure =
+          error instanceof AggregateError && error.cause instanceof ProcessFailure
+            ? error.cause
+            : error;
+        await journal('needs-inspection', { failure });
       } catch (journalError) {
         throw new AggregateError([error, journalError], 'upgrade-and-journal-failed', {
           cause: error,

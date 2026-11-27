@@ -1,68 +1,31 @@
-import { spawn, type ChildProcessByStdio } from 'node:child_process';
-import { type Readable, type Writable } from 'node:stream';
+import type { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
+import { ManagedChildProcess, type LifecycleProcess } from './managedChild';
 
 export interface ArchiveProcess {
-  save(reference: string, destination: Writable, signal: AbortSignal): Promise<void>;
+  save(reference: string, destination: Writable, signal?: AbortSignal): Promise<void>;
 }
-type ArchiveChild = ChildProcessByStdio<null, Readable, null>;
-/** Streaming Docker export with bounded cancellation; never buffers an image in memory. */
+
+/** Export an immutable image with the shared process owner and one backpressured stream. */
 export class DockerArchiveProcess implements ArchiveProcess {
   constructor(
-    private readonly launch: (reference: string) => ArchiveChild = (reference) =>
-      spawn('docker', ['--host=unix:///var/run/docker.sock', 'image', 'save', reference], {
-        stdio: ['ignore', 'pipe', 'ignore'],
-        shell: false,
-      }),
+    private readonly process: LifecycleProcess = new ManagedChildProcess(),
+    private readonly timeout = 300_000,
   ) {}
 
-  async save(reference: string, destination: Writable, signal: AbortSignal): Promise<void> {
-    if (signal.aborted) {
-      throw Error('controller-image-archive-cancelled');
-    }
-
-    const child = this.launch(reference);
-    const cancellation = new AbortController();
-    let failed = false;
-    const stop = () => {
-      cancellation.abort();
-      child.kill('SIGKILL');
-    };
-    const completion = new Promise<void>((resolve) => {
-      child.once('error', () => {
-        failed = true;
-        cancellation.abort();
-      });
-      child.once('close', (code, killed) => {
-        failed ||= code !== 0 || killed !== null;
-
-        if (failed) {
-          cancellation.abort();
-        }
-
-        resolve();
-      });
-    });
-    signal.addEventListener('abort', stop, { once: true });
-
-    if (signal.aborted) {
-      stop();
-    }
-
-    try {
-      await pipeline(child.stdout, createGzip(), destination, { signal: cancellation.signal });
-      await completion;
-
-      if (failed || signal.aborted) {
-        throw Error('controller-image-archive-failed');
-      }
-    } catch {
-      stop();
-      await completion;
-      throw Error('controller-image-archive-failed-or-cancelled');
-    } finally {
-      signal.removeEventListener('abort', stop);
-    }
+  async save(reference: string, destination: Writable, signal?: AbortSignal): Promise<void> {
+    await this.process.run(
+      'docker',
+      ['--host=unix:///var/run/docker.sock', 'image', 'save', reference],
+      {
+        cwd: process.cwd(),
+        env: process.env,
+        signal,
+        timeout: this.timeout,
+        streamStdout: (source, outputSignal) =>
+          pipeline(source, createGzip(), destination, { signal: outputSignal }),
+      },
+    );
   }
 }
