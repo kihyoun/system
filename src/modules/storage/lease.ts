@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { MountRow, requireValue } from './types';
+import { MountRow, requireValue, storageHelperName } from './types';
 export function startupAllowed(
   state: string,
   staged = process.env.SYSTEM_BOOTSTRAPPER_STAGED_CONTROLLER === '1',
@@ -138,18 +138,146 @@ export interface StorageLeaseSpec {
   operation?: string;
 }
 
-export function assertHelperReleased(state: string, helperName: string) {
-  const owner = path.join(state, '.storage-operation-lock', 'operation.json');
-  const stat = fs.lstatSync(owner, { throwIfNoEntry: false });
+const releaseUnconfirmed = 'storage-lease-release-unconfirmed';
 
-  if (stat) {
-    requireValue(stat.isFile() && !stat.isSymbolicLink(), 'storage-lease-release-unconfirmed');
-    const current = JSON.parse(fs.readFileSync(owner, 'utf8'));
-    requireValue(
-      current?.format === 'system-storage-operation-v1' && current.helperName !== helperName,
-      'storage-lease-release-unconfirmed',
-    );
+function differentOwner(filename: string, owner: Record<string, unknown>, helperName: string) {
+  const { format, operation, pid } = owner;
+
+  if (filename === 'operation.json') {
+    const name = owner.helperName;
+
+    if (
+      format !== 'system-storage-operation-v1' ||
+      typeof name !== 'string' ||
+      name === helperName ||
+      typeof owner.imageId !== 'string' ||
+      !/^sha256:[a-f0-9]{64}$/.test(owner.imageId) ||
+      (owner.completion !== 'running' && owner.completion !== 'uncertain')
+    ) {
+      return false;
+    }
+
+    const helper = storageHelperName.exec(name);
+    return helper
+      ? operation === helper[1]
+      : (name === 'wizard-environments' || name === 'wizard-beta-setup') &&
+          typeof operation === 'string' &&
+          /^[a-f0-9]{48}$/.test(operation);
   }
+
+  if (
+    typeof operation !== 'string' ||
+    !/^[a-f0-9]{32}$/.test(operation) ||
+    typeof pid !== 'number' ||
+    !Number.isSafeInteger(pid) ||
+    pid < 1
+  ) {
+    return false;
+  }
+
+  switch (filename) {
+    case 'startup-owner.json':
+      return format === 'system-controller-startup-v1';
+    case 'controller-owner.json':
+      return (
+        format === 'system-controller-operation-v1' &&
+        typeof owner.processStart === 'string' &&
+        /^\d+$/.test(owner.processStart) &&
+        typeof owner.bootId === 'string' &&
+        /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(owner.bootId)
+      );
+    case 'upgrade-owner.json':
+      return (
+        format === 'system-gitlab-upgrade-lock-v1' &&
+        typeof owner.start === 'string' &&
+        /^\d+$/.test(owner.start)
+      );
+    default:
+      return false;
+  }
+}
+
+function readLeaseOwner(file: string) {
+  const descriptor = fs.openSync(
+    file,
+    fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+  );
+  try {
+    const stat = fs.fstatSync(descriptor);
+    requireValue(
+      stat.isFile() && stat.nlink === 1 && (stat.mode & 0o077) === 0 && stat.size <= 65536,
+      releaseUnconfirmed,
+    );
+    const bytes = Buffer.alloc(stat.size + 1);
+    const length = fs.readSync(descriptor, bytes, 0, bytes.length, 0);
+    const observed = fs.lstatSync(file);
+    requireValue(
+      stat.dev === observed.dev &&
+        stat.ino === observed.ino &&
+        stat.ctimeMs === observed.ctimeMs &&
+        length === stat.size,
+      releaseUnconfirmed,
+    );
+    return JSON.parse(bytes.subarray(0, length).toString('utf8')) as unknown;
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
+export function helperLeaseReleased(state: string, helperName: string): boolean {
+  if (!storageHelperName.test(helperName)) {
+    return false;
+  }
+
+  const directory = path.join(state, '.storage-operation-lock');
+  try {
+    requireValue(fs.lstatSync(state).isDirectory(), releaseUnconfirmed);
+    const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
+
+    if (!stat) {
+      const projects = path.join(state, '.projects.env');
+      const projectState = fs.lstatSync(projects, { throwIfNoEntry: false });
+      return (
+        !projectState ||
+        (projectState.isDirectory() &&
+          !fs.lstatSync(path.join(projects, '.wizard.env.environments.lock'), {
+            throwIfNoEntry: false,
+          }))
+      );
+    }
+
+    requireValue(stat.isDirectory() && (stat.mode & 0o077) === 0, releaseUnconfirmed);
+    const files = fs.readdirSync(directory);
+    requireValue(
+      files.length === 1 &&
+        [
+          'operation.json',
+          'startup-owner.json',
+          'controller-owner.json',
+          'upgrade-owner.json',
+        ].includes(files[0]),
+      releaseUnconfirmed,
+    );
+    const owner = readLeaseOwner(path.join(directory, files[0]));
+    const observed = fs.lstatSync(directory);
+    // A second owner can acquire the global directory only after the previous
+    // owner's environment lock and global directory have been released.
+    return (
+      stat.dev === observed.dev &&
+      stat.ino === observed.ino &&
+      stat.ctimeMs === observed.ctimeMs &&
+      !!owner &&
+      typeof owner === 'object' &&
+      !Array.isArray(owner) &&
+      differentOwner(files[0], owner as Record<string, unknown>, helperName)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function assertHelperReleased(state: string, helperName: string) {
+  requireValue(helperLeaseReleased(state, helperName), releaseUnconfirmed);
 }
 
 export class StorageLease {

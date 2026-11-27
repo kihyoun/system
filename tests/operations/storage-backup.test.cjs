@@ -9,6 +9,7 @@ const normalizePreview=require('../../dist/common/runtime/previewSettings').norm
 const backup={...core,capture: state=>core.capture(state,normalizePreview),runWorkflow: options=>core.runWorkflow({...options,normalizePreview})};
 const seedOperation=require('../../dist/modules/storage/lease');
 const logo=fs.readFileSync(path.join(__dirname,'../../src/common/configurationSignature.ts'),'utf8').match(/return `([\s\S]*?)`;/)[1];
+const helperName='system-storage-harvest-'+'a'.repeat(24);
 function fixture(run) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'coordinated-backup-'));
   try {
@@ -95,7 +96,7 @@ test('stopped helper with unreleased global lease cannot publish ready after int
   const root=backup.directory(options.state,options.id);
   backup.writeStatus(root,{id:options.id,state:'ready',configuration:{status:'ready'}});
   fs.mkdirSync(path.join(options.state,'.storage-operation-lock'));
-  assert.equal(backup.helperCompleted(options.state,options.id),false);
+  assert.equal(backup.helperCompleted(options.state,options.id,helperName),false);
   const result=JSON.parse(fs.readFileSync(path.join(root,'status.json')));
   assert.equal(result.state,'interrupted');assert.equal(result.configuration.status,'unavailable');
   assert.equal(result.error,'storage-lease-release-unconfirmed');
@@ -104,10 +105,31 @@ test('stopped helper with unreleased global lease cannot publish ready after int
 test('the ready pair gains its helper completion marker only after the live barriers clear',()=>fixture(options=>{
   const root=backup.directory(options.state,options.id);
   backup.writeStatus(root,{id:options.id,state:'ready',configuration:{status:'ready'}});
-  assert.equal(backup.helperCompleted(options.state,options.id),true);
+  assert.equal(backup.helperCompleted(options.state,options.id,helperName),true);
   const result=JSON.parse(fs.readFileSync(path.join(root,'status.json')));
   assert.equal(result.state,'ready');
   assert(Number.isFinite(Date.parse(result.helperCompletedAt)));
+}));
+test('a successor operation can hold both leases while the completed backup is published',()=>fixture(options=>{
+  const root=backup.directory(options.state,options.id);
+  const held=new seedOperation.StorageLease(options.state,{helperName,
+    operation:'harvest',imageId:'sha256:'+'c'.repeat(64)});
+  held.acquireEnvironment();
+  backup.writeStatus(root,{id:options.id,state:'ready',configuration:{status:'ready'}});
+  held.release(true);
+
+  const successor=new seedOperation.StorageLease(options.state,{
+    helperName:'system-storage-restore-'+'b'.repeat(24),operation:'restore',imageId:'sha256:'+'e'.repeat(64),
+  });
+  successor.acquireEnvironment();
+  const owner=fs.readFileSync(successor.owner,'utf8');
+  assert.equal(backup.helperCompleted(options.state,options.id,helperName),true);
+  assert.equal(fs.readFileSync(successor.owner,'utf8'),owner);
+  assert(fs.existsSync(successor.environment));
+  const result=JSON.parse(fs.readFileSync(path.join(root,'status.json')));
+  assert.equal(result.state,'ready');
+  assert(Number.isFinite(Date.parse(result.helperCompletedAt)));
+  successor.release(true);
 }));
 test('native capture exports validated portable preview intent without server IDs or evidence',()=>fixture(options=>{
   const intent={version:1,namespace:'team',wizard:{mode:'import',project:'wizard-source',origin:'https://github.com/example/wizard.git'},

@@ -90,7 +90,9 @@ test('native launch preserves exact missing-media, busy, nonempty and corrupt-Se
     fs.writeFileSync(path.join(live,'.system-bootstrapper-volume'),'system-bootstrapper-persistence-v1\n');
     fs.writeFileSync(path.join(live,'configuration/.docker.env'),fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example')).subarray(0,1184).toString()+'\nGITLAB_IMAGE=gitlab:fixture\n');
     if(code==='seed-target-unavailable')fs.rmSync(path.join(host,'external-seed'),{recursive:true});
-    if(code==='storage-operation-busy')fs.mkdirSync(path.join(live,'configuration/.storage-operation-lock'));
+    if(code==='storage-operation-busy')new StorageLease(path.join(live,'configuration'),{
+      helperName:'wizard-environments',operation:'a'.repeat(48),imageId:'sha256:'+'b'.repeat(64),
+    });
     if(code==='restore-target-not-empty')fs.writeFileSync(path.join(live,'gitlab/data/user-data'),'retained');
     if(code==='seed-payload-invalid'){
       const snapshot=path.join(seed,'snapshots/completed');for(const directory of ['srv/gitlab/config','ssl','letsencrypt'])fs.mkdirSync(path.join(snapshot,directory),{recursive:true});
@@ -215,13 +217,63 @@ test('helper failure survives secondary removal and readback failure',()=>{
 
 test('the matching live lease remains recovery evidence after helper exit',t=>{
   const state=fixture(t),helperName='system-storage-harvest-'+'d'.repeat(24);
-  const held=new StorageLease(state,{helperName,operation:'harvest'});
+  const held=new StorageLease(state,{helperName,operation:'harvest',imageId:'sha256:'+'e'.repeat(64)});
   held.acquireEnvironment();
   held.release(false);
   assert.throws(()=>assertHelperReleased(state,helperName),/storage-lease-release-unconfirmed/);
-  assert.doesNotThrow(()=>assertHelperReleased(state,'another-helper'));
+  assert.doesNotThrow(()=>assertHelperReleased(state,'system-storage-harvest-'+'e'.repeat(24)));
   assert.equal(JSON.parse(fs.readFileSync(held.owner,'utf8')).completion,'uncertain');
   assert(fs.existsSync(held.environment));
+});
+
+test('partial release, malformed ownership and redirected lease paths cannot prove settlement',async t=>{
+  const helperName='system-storage-harvest-'+'d'.repeat(24);
+  for(const situation of ['partial release','unknown owner','unknown helper','invalid JSON','symlink owner','symlink directory','symlink environment','environment without owner']) {
+    await t.test(situation,subtest=>{
+      const state=fixture(subtest), directory=path.join(state,'.storage-operation-lock'),
+        owner=path.join(directory,'operation.json'), environment=path.join(state,'.projects.env/.wizard.env.environments.lock');
+      const foreign=JSON.stringify({format:'system-storage-operation-v1',helperName:'foreign',
+        operation:'harvest',imageId:'sha256:'+'e'.repeat(64),completion:'running'});
+      if(situation==='environment without owner') {
+        fs.mkdirSync(environment,{recursive:true,mode:0o700});
+      } else if(situation==='symlink environment') {
+        fs.mkdirSync(path.dirname(environment));fs.symlinkSync('missing',environment);
+      } else if(situation==='symlink directory'||situation==='symlink owner') {
+        const target=path.join(state,'foreign');fs.mkdirSync(target,{mode:0o700});
+        const visibleOwner=path.join(target,'operation.json');
+        fs.writeFileSync(visibleOwner,foreign.replace('"foreign"','"system-storage-harvest-'+'e'.repeat(24)+'"'),{mode:0o600});
+        if(situation==='symlink directory')fs.symlinkSync(target,directory);
+        else {fs.mkdirSync(directory,{mode:0o700});fs.symlinkSync(visibleOwner,owner);}
+      } else {
+        fs.mkdirSync(directory,{mode:0o700});
+        if(situation==='invalid JSON')fs.writeFileSync(owner,'invalid',{mode:0o600});
+        if(situation==='unknown helper')fs.writeFileSync(owner,foreign,{mode:0o600});
+        if(situation==='unknown owner')fs.writeFileSync(path.join(directory,'foreign-owner.json'),foreign,{mode:0o600});
+      }
+      assert.throws(()=>assertHelperReleased(state,helperName),/storage-lease-release-unconfirmed/);
+      assert(fs.lstatSync(situation.startsWith('environment')||situation==='symlink environment'?environment:directory));
+    });
+  }
+});
+
+test('controller startup, promotion and GitLab upgrade have independently recognizable owners',t=>{
+  const helperName='system-storage-harvest-'+'d'.repeat(24), operation='f'.repeat(32);
+  const fixtures=[
+    ['startup-owner.json',{format:'system-controller-startup-v1'}],
+    ['controller-owner.json',{format:'system-controller-operation-v1',processStart:'12',
+      bootId:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'}],
+    ['upgrade-owner.json',{format:'system-gitlab-upgrade-lock-v1',start:'12'}],
+  ];
+  for(const [filename,fields] of fixtures) {
+    const state=fixture(t), directory=path.join(state,'.storage-operation-lock');
+    fs.mkdirSync(directory,{mode:0o700});
+    const owner=path.join(directory,filename), record={operation,pid:1234,...fields};
+    fs.writeFileSync(owner,JSON.stringify(record),{mode:0o600});
+    assert.doesNotThrow(()=>assertHelperReleased(state,helperName));
+    fs.writeFileSync(owner,JSON.stringify({...record,pid:0}));
+    assert.throws(()=>assertHelperReleased(state,helperName),/storage-lease-release-unconfirmed/);
+  }
+  assert.throws(()=>assertHelperReleased(path.join(fixture(t),'missing'),helperName),/storage-lease-release-unconfirmed/);
 });
 test('manifest refusal codes classify schema and payload mismatches without hiding read or JSON failures',t=>{
   const root=fixture(t),file=path.join(root,'manifest.json');

@@ -176,7 +176,7 @@ export class StorageService {
       completed: () => {
         if (spec.coordinatedBackup) {
           requireValue(
-            coordinated.helperCompleted(state, spec.coordinatedBackup),
+            coordinated.helperCompleted(state, spec.coordinatedBackup, name),
             'storage-lease-release-unconfirmed',
           );
         }

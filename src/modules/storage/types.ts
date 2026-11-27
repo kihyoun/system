@@ -1,6 +1,8 @@
 import { uncertainFailure } from '../../common/runtime/operationError';
 import { ProcessFailure } from '../../common/runtime/process';
 
+export const storageHelperName = /^system-storage-(harvest|restore)-[a-f0-9]{24}$/;
+
 export interface StorageSpec {
   PERSISTENCE_MODE?: string;
   PERSISTENT_MOUNT?: string;

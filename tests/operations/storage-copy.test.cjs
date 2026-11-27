@@ -246,3 +246,20 @@ test('interrupted restore retains startup guards and permits only settled failur
     if(!uncertainCopy){f.settings.copyFailure=false;restore(f.paths,f.runtime);assert(!fs.existsSync(marker));}
   }
 });
+test('restore preserves the original transfer failure if certificate lock cleanup fails',t=>{
+  const f=fixture(t);
+  harvest(f.paths,f.runtime);
+  f.settings.copyFailure='ssl';
+  const rmdirSync=fs.rmdirSync, cleanup=Error('fixture certificate cleanup failure');
+  fs.rmdirSync=(target,options)=>{
+    if(target===f.certificate)throw cleanup;
+    return rmdirSync(target,options);
+  };
+  try {
+    assert.throws(()=>restore(f.paths,f.runtime),error=>error.uncertain&&error.exitCode===12&&
+      error.cause instanceof ProcessFailure&&error.cause.status===12&&
+      error.secondaryFailure.code==='restore-cleanup-failed'&&error.secondaryFailure.cause===cleanup);
+  } finally {fs.rmdirSync=rmdirSync;}
+  assert(fs.existsSync(path.join(f.paths.srv,'gitlab/data/.system-bootstrapper-restore-incomplete')));
+  assert(fs.existsSync(f.lock));assert(fs.existsSync(f.certificate));
+});

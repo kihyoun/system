@@ -9,12 +9,17 @@ import {
   ProcessRunner,
   nativeProcess,
 } from '../../common/runtime/process';
-import { StorageError, StorageSpec, preserveStorageFailure, requireValue } from './types';
+import {
+  StorageError,
+  StorageSpec,
+  preserveStorageFailure,
+  requireValue,
+  storageHelperName,
+} from './types';
 import { absolute } from './validation';
 import { imageFromConfiguration } from './configuration';
 import * as manifest from './manifest';
 export type DockerRun = (args: string[], options?: ProcessOptions) => string;
-const helperNamePattern = /^system-storage-(harvest|restore)-[a-f0-9]{24}$/;
 const containerIdPattern = /^[a-f0-9]{64}$/;
 const helperLabel = 'org.system-bootstrapper.storage-operation';
 const refusalCodes = [
@@ -213,7 +218,7 @@ export function helperArguments(
   const live = absolute(spec.PERSISTENT_DIR),
     seed = absolute(spec.SEED_DIR);
   requireValue(
-    /^sha256:[a-f0-9]{64}$/.test(image) && helperNamePattern.test(name),
+    /^sha256:[a-f0-9]{64}$/.test(image) && storageHelperName.test(name),
     'invalid-helper-identity',
   );
   const args = [

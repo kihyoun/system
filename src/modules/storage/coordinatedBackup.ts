@@ -5,6 +5,7 @@ import { ProcessRunner, nativeProcess } from '../../common/runtime/process';
 import { uncertainFailure } from '../../common/runtime/operationError';
 import { StorageError, preserveStorageFailure, requireValue } from './types';
 import { durableDirectory } from './manifest';
+import { helperLeaseReleased } from './lease';
 export type PreviewNormalizer = (input: unknown) => unknown;
 export interface ConfigurationCapture {
   main: { data: string };
@@ -316,16 +317,12 @@ export function runWorkflow({
 
   return result;
 }
-export function helperCompleted(state: string, id: string) {
+export function helperCompleted(state: string, id: string, helperName: string) {
   const root = directory(state, id),
     status = JSON.parse(fs.readFileSync(path.join(root, 'status.json'), 'utf8'));
-  const leasesRemain =
-    fs.lstatSync(path.join(state, '.storage-operation-lock'), { throwIfNoEntry: false }) ||
-    fs.lstatSync(path.join(state, '.projects.env/.wizard.env.environments.lock'), {
-      throwIfNoEntry: false,
-    });
+  const released = helperLeaseReleased(state, helperName);
 
-  if (leasesRemain && status.state === 'ready') {
+  if (!released && status.state === 'ready') {
     writeStatus(root, {
       ...status,
       state: 'interrupted',
@@ -335,7 +332,7 @@ export function helperCompleted(state: string, id: string) {
     });
   }
 
-  if (leasesRemain || status.state !== 'ready') {
+  if (!released || status.state !== 'ready') {
     return false;
   }
 

@@ -81,7 +81,7 @@ test('stopped helper with unreleased global lease cannot publish ready after int
   const root=backup.directory(options.state,options.id);
   backup.writeStatus(root,{id:options.id,state:'ready',configuration:{status:'ready'}});
   fs.mkdirSync(path.join(options.state,'.storage-operation-lock'));
-  backup.helperCompleted(options.state,options.id);
+  backup.helperCompleted(options.state,options.id,'system-storage-harvest-'+'a'.repeat(24));
   const result=JSON.parse(fs.readFileSync(path.join(root,'status.json')));
   assert.equal(result.state,'interrupted');assert.equal(result.configuration.status,'unavailable');
   assert.equal(result.error,'storage-lease-release-unconfirmed');
