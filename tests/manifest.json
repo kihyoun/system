@@ -100,6 +100,7 @@
   {"component":"gitlab","file":"gitlab/security-runners.js","timeoutSeconds":250},
   {"component":"sync","file":"sync/token-overview.js","timeoutSeconds":200},
   {"component":"sync","file":"sync/system-diagnostics.js","timeoutSeconds":200},
+  {"component":"bootstrapper","file":"firewall/policy.js","timeoutSeconds":60},
   {"component":"sync","file":"sync/backup-workflow.js","timeoutSeconds":200},
   {"component":"bootstrapper","file":"seed/coordinated-backup.js","timeoutSeconds":300},
   {"component":"wizard","file":"wizard/preview-setup.js","timeoutSeconds":300},
