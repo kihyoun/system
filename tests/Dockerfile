@@ -16,9 +16,7 @@ COPY . .
 RUN npm --prefix apps/bootstrapper run build
 RUN npm --prefix apps/bootstrapper link --offline --ignore-scripts --no-audit --no-fund
 ENV SYSTEM_CLI_ARTIFACT=/candidate/assets/cli-companion/system-bootstrapper.tgz
-RUN ln -s apps/bootstrapper/dist /candidate/dist \
- && ln -s apps/bootstrapper/node_modules /candidate/node_modules \
- && system-bootstrapper ci image-compatibility /candidate
+RUN system-bootstrapper ci image-compatibility /candidate
 RUN system-bootstrapper host-bootstrap refresh-ca --checkout /candidate
 RUN system-bootstrapper host-bootstrap ca-check --checkout /candidate
 RUN system-bootstrapper source-prepare /candidate --verify

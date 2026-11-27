@@ -2,6 +2,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {Upgrade,release,runnerAssignment,runnerSelection,imageAssignment,runnerHelper,runnerCheckpoint,atomic,run}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/compatibility');
 const example=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8');
+const runtime=path.resolve(__dirname,'../../apps/bootstrapper');
 const imageIds=Object.fromEntries([release.fromImage,release.toImage,release.runner.fromImage,release.runner.toImage,release.runner.fromHelperImage,release.runner.helperImage].map((ref,i)=>[ref,'sha256:'+String(i+1).repeat(64)]));
 function fixture(t,retainedTag=false){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'security-runners-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -15,10 +16,10 @@ function fixture(t,retainedTag=false){
   const events=[];let runnerImage=imageIds[release.runner.fromImage],gitlabImage=imageIds[release.fromImage],runnerRunning=true,gitlabRunning=true,wrongRunner=false,wrongIdentity=false;
   let taggedImage={Id:imageIds[release.runner.fromImage],RepoDigests:[oldDigest]};
   const engine=new Upgrade({sourceRevision:'a'.repeat(40),stateDir:'/state',persistentDir:'/platform',checkpointDir:'/state/gitlab-upgrades/test',evidence:'/state/evidence.json',readyTimeoutSeconds:60},{serviceData,certbot,runnerData,seed:path.join(root,'absent-backup-target'),run(binary,args,opts={}){
-    if(binary===process.execPath && args[0]===path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js')){
-      if(args[1]==='lifecycle'&&['runner-start','runner-stop'].includes(args[2])){assert.equal(opts.cwd,path.resolve(__dirname,'../../apps/bootstrapper/config/gitlab-runner'));assert.deepEqual(args.slice(3),[path.resolve(__dirname,'../..')]);events.push(args[2]);runnerRunning=args[2]==='runner-start';if(runnerRunning){runnerImage=wrongRunner?'sha256:'+'9'.repeat(64):imageIds[engine.runnerReference()];if(wrongIdentity)atomic(path.join(runnerConfig,'.runner_system_id'),'unexpected-new-manager');}}
-      else if(args[1]==='lifecycle'&&args[2]==='gitlab-start'){assert.equal(opts.cwd,path.resolve(__dirname,'../../apps/bootstrapper/config/gitlab'));assert.deepEqual(args.slice(3),[path.resolve(__dirname,'../..')]);gitlabRunning=true;gitlabImage=engine.configuration().includes(release.toImage)?imageIds[release.toImage]:imageIds[release.fromImage];events.push('gitlab-start');}
-      else assert.deepEqual(args.slice(1),['projects-routing','routing','start',path.resolve(__dirname,'../..'),'/templates']);
+    if(binary===process.execPath && args[0]===path.join(runtime,'dist/cli/main.js')){
+      if(args[1]==='lifecycle'&&['runner-start','runner-stop'].includes(args[2])){assert.equal(opts.cwd,path.join(runtime,'config/gitlab-runner'));assert.deepEqual(args.slice(3),[runtime]);events.push(args[2]);runnerRunning=args[2]==='runner-start';if(runnerRunning){runnerImage=wrongRunner?'sha256:'+'9'.repeat(64):imageIds[engine.runnerReference()];if(wrongIdentity)atomic(path.join(runnerConfig,'.runner_system_id'),'unexpected-new-manager');}}
+      else if(args[1]==='lifecycle'&&args[2]==='gitlab-start'){assert.equal(opts.cwd,path.join(runtime,'config/gitlab'));assert.deepEqual(args.slice(3),[runtime]);gitlabRunning=true;gitlabImage=engine.configuration().includes(release.toImage)?imageIds[release.toImage]:imageIds[release.fromImage];events.push('gitlab-start');}
+      else assert.deepEqual(args.slice(1),['projects-routing','routing','start',runtime,'/templates']);
       return '';
     }
     if(binary==='docker'){

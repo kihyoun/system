@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Injectable } from '@nestjs/common';
+import { bootstrapperRuntimeRoot } from '../../common/runtime/installationPaths';
 /** Installs the public image command and aliases consumed by retained managed recipes. */
 @Injectable()
 export class ImageCompatibilityService {
@@ -9,22 +10,22 @@ export class ImageCompatibilityService {
       throw Error('container-image-root-required');
     }
 
+    const runtime = root === '/candidate' ? bootstrapperRuntimeRoot(root) : root;
     const aliases: [string, string][] = [
       [
         'project-bootstrap/wizard-environments/helper.js',
-        'dist/compatibility/environmentHelper.js',
+        path.join(runtime, 'dist/compatibility/environmentHelper.js'),
       ],
       ...['typed-v6', 'quickstart-v5', 'modern/smoke'].map(
         (name) =>
           [
             'project-bootstrap/wizard-build/' + name,
-            'templates/project-bootstrap/wizard-build/' + name,
+            path.join(root, 'templates/project-bootstrap/wizard-build', name),
           ] as [string, string],
       ),
     ];
-    for (const [relative, target] of aliases) {
-      const filename = path.join(root, relative),
-        destination = path.join(root, target);
+    for (const [relative, destination] of aliases) {
+      const filename = path.join(root, relative);
 
       if (!fs.existsSync(destination)) {
         throw Error('retained-recipe-compatibility-target-required');

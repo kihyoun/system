@@ -881,7 +881,7 @@ test('future publication fixture is deterministic and verified by the production
   const service=new PublicUpgradePublicationService({verify(){throw Error('unexpected checkpoint');}});
   const first=service.prepare(root,input), second=service.prepare(root,input);
   assert(first.proof.equals(second.proof));assert.deepEqual(first.metadata,second.metadata);
-  const generate = "const {PublicUpgradePublicationService}=require('./dist/modules/testing/publicUpgradePublication.service');const input=require('./tests/shared/public-upgrade-fixture').publicationFixture();process.stdout.write(new PublicUpgradePublicationService({verify(){throw Error('unexpected checkpoint');}}).prepare(process.cwd(),input).proof)";
+  const generate = "const {PublicUpgradePublicationService}=require('./apps/bootstrapper/dist/modules/testing/publicUpgradePublication.service');const input=require('./tests/shared/public-upgrade-fixture').publicationFixture();process.stdout.write(new PublicUpgradePublicationService({verify(){throw Error('unexpected checkpoint');}}).prepare(process.cwd(),input).proof)";
   assert(first.proof.equals(execFileSync(process.execPath,['-e',generate],{cwd:root})), 'fresh CLI process must reproduce publication bytes');
   const authority=new HostReleaseAuthorityService({});
   const accepted=authority.publicInputs(first.metadata,first.proof,security);

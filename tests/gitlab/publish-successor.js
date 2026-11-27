@@ -8,7 +8,7 @@ const runtime=require('../../apps/bootstrapper/dist/modules/release');
 const authority=runtime.createPublicationRuntime(runtime.readPublicationProfile(path.resolve(__dirname,'../..')));
 const {context,validateEvidence,candidates}=authority.evidence;
 const publish=(env,root,execute=authority.execute)=>runtime.publishSuccessor(authority.evidence,execute,env,root);
-const release = require('../../config/gitlab/security-release.json');
+const release = require('../../infrastructure/gitlab/security-release.json');
 const guided = require('../shared/guided-preview-fixture');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'successor-publication-test-'));
 const sha = 'a'.repeat(40), tree = 'b'.repeat(40), wizard = 'c'.repeat(40);
