@@ -100,7 +100,7 @@ test('native launch preserves exact missing-media, busy, nonempty and corrupt-Se
       fs.symlinkSync('snapshots/completed',path.join(seed,'current'));fs.writeFileSync(proof,'corrupt');
       assert.throws(()=>manifest.verify(snapshot),error=>error.message===code);
     }
-    const calls=path.join(root,'calls'),runtime=path.resolve(__dirname,'../../dist');
+    const calls=path.join(root,'calls'),runtime=path.resolve(__dirname,'../../apps/bootstrapper/dist');
     const mounts='1 0 0:1 / / rw - overlay overlay rw\n'+(code==='seed-target-unavailable'?'':'2 1 8:2 / /external-seed rw - ext4 /dev/vdb rw\n');
     fs.writeFileSync(path.join(bin,'docker'),'#!'+process.execPath+'\n('+storageDocker.toString()+')('+JSON.stringify({root,host,calls,runtime,mounts})+');\n',{mode:0o755});
     const environment={...process.env,PATH:bin+path.delimiter+process.env.PATH,SYSTEM_CONFIG_DIR:path.join(live,'configuration'),

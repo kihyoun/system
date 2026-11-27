@@ -46,7 +46,7 @@ test('named browser CLI requires prepared source artifacts',t=>{
 });
 test('active source CI installs a regular local CLI package and uses its named command',()=>{
  const root=path.resolve(__dirname,'../..');
- for(const name of ['.gitlab-ci.yml','wizard/.gitlab/primary.yml']){
+ for(const name of ['.gitlab-ci.yml','apps/wizard/.gitlab/primary.yml']){
   const ci=fs.readFileSync(path.join(root,name),'utf8');assert(ci.includes('system-bootstrapper'));
   assert(ci.includes('npm install --offline --ignore-scripts'));assert.doesNotMatch(ci,/node (?:dist\/cli\/main\.js|\.gitlab\/runtime\/project-ci\.cjs)/);
  }
