@@ -18,6 +18,7 @@ export class RuntimeService {
     defaultWizardProject: { state: 'not-started', message: '' },
   };
   private started = false;
+  private maintenance?: { confirmExit?: () => boolean };
 
   environmentHelperBusy() {
     return fs.existsSync(wizardConfigPath() + '.environments.lock');
@@ -41,6 +42,7 @@ export class RuntimeService {
 
   operationBusy() {
     return (
+      this.maintenanceBusy() ||
       this.storageOperationBusy() ||
       this.status.harvestInProgress ||
       this.status.runnerSetupInProgress ||
@@ -48,6 +50,30 @@ export class RuntimeService {
       projectBusy() ||
       this.environmentHelperBusy()
     );
+  }
+
+  maintenanceBusy(): boolean {
+    if (this.maintenance?.confirmExit?.()) {
+      this.maintenance = undefined;
+    }
+
+    return this.maintenance !== undefined;
+  }
+
+  beginMaintenance(): ((confirmExit?: () => boolean) => void) | undefined {
+    if (this.operationBusy() || this.upgradeBusy()) {
+      return undefined;
+    }
+
+    const owner: { confirmExit?: () => boolean } = {};
+    this.maintenance = owner;
+    return (confirmExit) => {
+      if (confirmExit) {
+        owner.confirmExit = confirmExit;
+      } else {
+        this.maintenance = undefined;
+      }
+    };
   }
 
   snapshot() {
@@ -80,12 +106,25 @@ export class RuntimeService {
       });
   }
 
-  restartAfterResponse(response: Response) {
-    response.once('finish', () =>
+  restartAfterResponse(response: Response, options?: { onDisconnect: boolean }) {
+    const restart = () => {
+      response.off('finish', restart);
+      response.off('close', restart);
       setImmediate(() => {
         console.log('Restarting System...');
         process.exit(0);
-      }),
-    );
+      });
+    };
+
+    if (options?.onDisconnect && response.destroyed) {
+      restart();
+      return;
+    }
+
+    response.once('finish', restart);
+
+    if (options?.onDisconnect) {
+      response.once('close', restart);
+    }
   }
 }

@@ -66,6 +66,36 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(runtime.operationBusy(), true);
   assert.equal(second.get(RuntimeService).operationBusy(), false, 'operation state must not leak into another application');
   runtime.status.harvestInProgress = false;
+
+  const {OperationsService} = require(path.join(source, 'operations/operations.service'));
+  const {ManagedChildProcess, ManagedChildFailure} = require(path.join(source, '../common/runtime/managedChild'));
+  const runner = first.get(ManagedChildProcess);
+  const run = runner.run;
+  let terminal = false;
+  runner.run = async (_binary, _args, options) => {
+    assert.equal(options.signal, undefined, 'the HTTP client does not own the operation');
+    assert.equal(options.timeout, null);
+    const unconfirmed = new ManagedChildFailure(
+      process.execPath, null, null, true, undefined, 'cleanup-failure', ['group-drain-unconfirmed'],
+    );
+    unconfirmed.terminationConfirmed = () => terminal;
+    throw unconfirmed;
+  };
+  try {
+    await assert.rejects(first.get(OperationsService).patch(), error => error.getStatus() === 500);
+    assert(runtime.maintenanceBusy(), 'incomplete process cleanup retains the admission guard');
+    await assert.rejects(first.get(OperationsService).seed(), error => error.getStatus() === 409);
+    assert(!second.get(RuntimeService).maintenanceBusy(), 'the managed HTTP admission guard is application-scoped');
+    fs.mkdirSync(path.join(root, '.storage-operation-lock'));
+    terminal = true;
+    assert(!runtime.maintenanceBusy(), 'a confirmed terminal process releases only its local guard');
+    assert(runtime.operationBusy(), 'the separate native lease still guards the operation');
+    fs.rmdirSync(path.join(root, '.storage-operation-lock'));
+    assert(!runtime.operationBusy());
+  } finally {
+    runner.run = run;
+  }
+
   runtime.startDefaultWizard(); runtime.startDefaultWizard();
   assert.equal(registrations, 1, 'startup registration must be idempotent');
   assert.equal(runtime.snapshot().defaultWizardSetupInProgress, true);

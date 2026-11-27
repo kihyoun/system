@@ -1,6 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { execFileSync } from 'node:child_process';
-import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
+import {
+  ManagedChildFailure,
+  ManagedChildProcess,
+  type LifecycleProcess,
+} from '../../common/runtime/managedChild';
 import { sourceCheckoutRoot, cliArguments } from '../../common/runtime/installationPaths';
 import { RuntimeService } from '../runtime/runtime.service';
 import {
@@ -102,38 +106,54 @@ export class OperationsService {
   }
 
   patch() {
-    try {
-      console.log('Stopping intermediate services...');
-      const out = execFileSync(
-        process.execPath,
-        cliArguments('lifecycle', ['refresh-source', sourceCheckoutRoot()]),
-        { cwd: sourceCheckoutRoot() },
-      );
-      this.runtime.status.needRestart = true;
-      return {
-        message: 'Repository updated.',
-        status: this.runtime.status,
-        output: out.toString(),
-      };
-    } catch {
-      throw operationFailed();
-    }
+    return this.maintenance(
+      'lifecycle',
+      ['refresh-source', sourceCheckoutRoot()],
+      'Repository updated.',
+    );
   }
 
   seed() {
+    // The helper validates fresh storage and cold GitLab under its own lease.
+    return this.maintenance(
+      'storage',
+      ['launch', 'restore'],
+      'Seed has been applied. Restarting system.',
+    );
+  }
+
+  private async maintenance(command: 'lifecycle' | 'storage', args: string[], message: string) {
+    const finish = this.runtime.beginMaintenance();
+
+    if (!finish) {
+      throw new SyncHttpError(409, {
+        message: 'Wait for the current platform operation to finish.',
+      });
+    }
+
+    let confirmExit: (() => boolean) | undefined,
+      restartPending = false;
     try {
-      // The helper validates fresh storage and cold GitLab under its own lease.
-      const out = execFileSync(process.execPath, cliArguments('storage', ['launch', 'restore']), {
+      // The native operation owns its lease and deadlines, independently of HTTP.
+      await this.child.run(process.execPath, cliArguments(command, args), {
         cwd: sourceCheckoutRoot(),
+        env: process.env,
+        timeout: null,
       });
       this.runtime.status.needRestart = true;
-      return {
-        message: 'Seed has been applied. Restarting system.',
-        status: this.runtime.status,
-        output: out.toString(),
-      };
-    } catch {
+      // Only Seed restarts Sync automatically. Keep its admission guard through response delivery.
+      restartPending = command === 'storage';
+      return { message, status: this.runtime.status, output: '' };
+    } catch (error) {
+      if (error instanceof ManagedChildFailure && !error.terminationConfirmed()) {
+        confirmExit = () => error.terminationConfirmed();
+      }
+
       throw operationFailed();
+    } finally {
+      if (!restartPending) {
+        finish(confirmExit);
+      }
     }
   }
 

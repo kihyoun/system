@@ -74,6 +74,7 @@ export function installMiddleware(app: NestExpressApplication, runtime: RuntimeS
   app.use(morgan('combined'));
   app.use((req: Request, res: Response, next: NextFunction) => {
     const upgrading = runtime.upgradeBusy();
+    const maintenance = runtime.maintenanceBusy();
     // Local receipt polling stays available under guided setup's storage lease.
     const localProjectRead =
       req.method === 'GET' &&
@@ -89,8 +90,8 @@ export function installMiddleware(app: NestExpressApplication, runtime: RuntimeS
       runtime.ownsEnvironmentOperation();
 
     if (
-      (upgrading || runtime.storageOperationBusy()) &&
-      !ownEnvironmentRequest &&
+      (upgrading || maintenance || runtime.storageOperationBusy()) &&
+      (!ownEnvironmentRequest || maintenance) &&
       (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) ||
         (req.path.startsWith('/projects') && !localProjectRead)) &&
       !['/login', '/token', '/logout'].includes(req.path)
