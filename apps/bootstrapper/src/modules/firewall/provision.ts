@@ -154,16 +154,20 @@ export class FirewallProvisioning {
       const previous = service.store.read();
       const nativeBefore = service.kernel.inspect();
       const initialLayer = service.layers.checkpoint();
+      // systemd 259 returns ENOENT when a name-filtered list has no installed unit files.
       const installedUnits = this.command([
         'list-unit-files',
         '--no-legend',
         '--no-pager',
-        ...managed,
+        '--full',
+        '--type=service,socket,timer',
       ])
         .split('\n')
         .map((line) => line.trim().split(/\s+/));
       const enabled = new Set(
-        installedUnits.filter((row) => row[1] === 'enabled').map((row) => row[0]),
+        installedUnits
+          .filter(([unit, status]) => managed.includes(unit) && status === 'enabled')
+          .map(([unit]) => unit),
       );
       const initialActive = this.command([
         'list-units',
@@ -332,8 +336,15 @@ export class FirewallProvisioning {
 
     if (
       changed &&
-      this.command(['show', base + '-fail2ban.service', '--property=ActiveState', '--value']) ===
-        'active'
+      this.command([
+        'list-units',
+        '--no-legend',
+        '--no-pager',
+        '--state=active',
+        base + '-fail2ban.service',
+      ])
+        .split(/\s+/)
+        .includes(base + '-fail2ban.service')
     ) {
       this.processAdapter.run('fail2ban-client', ['-s', service.layers.socket, 'reload'], {
         timeout: 20000,
