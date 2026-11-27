@@ -150,6 +150,32 @@ test('fast native exits retain group identity and release observers, descriptors
   }
 });
 
+test('opt-in output and termination settings reject invalid combinations before spawning', async (t) => {
+  const { cwd, start } = fixture(t);
+  const marker = path.join(cwd, 'started');
+  const program = 'require("node:fs").writeFileSync(process.argv[1], "started");';
+
+  for (const extra of [
+    { termination: { graceMs: -1 } },
+    { termination: { graceMs: 2_147_483_648 } },
+    { termination: { confirmationMs: 0 } },
+    { termination: { confirmationMs: 2001 } },
+  ]) {
+    const refused = await failure(start(program, [marker], extra), 'cleanup-failure');
+    assert.equal(refused.spawned, false);
+  }
+
+  for (const extra of [
+    { discardOutput: true, output() {} },
+    { discardOutput: true, inherit: true },
+    { stdoutToStderr: true },
+  ]) {
+    await assert.rejects(start(program, [marker], extra).result, /ambiguous-process-output/);
+  }
+
+  assert(!fs.existsSync(marker));
+});
+
 test('denied proc inspection stops the direct child and reports unconfirmed group cleanup', async (t) => {
   const { start } = fixture(t);
   const read = fs.readFileSync.bind(fs);

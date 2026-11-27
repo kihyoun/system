@@ -22,6 +22,12 @@ export interface ChildOptions {
   /** Exact source-owned lines mapped only on a settled, unambiguous failure. */
   controlledFailureCodes?: Readonly<Record<string, string>>;
   inherit?: boolean;
+  /** Forward both diagnostics streams to the caller's stderr when inheriting output. */
+  stdoutToStderr?: boolean;
+  /** Discard both native streams without retaining bytes or imposing an output limit. */
+  discardOutput?: boolean;
+  /** Local policy for settling the owned process after requesting termination. */
+  termination?: Readonly<{ graceMs?: number; confirmationMs?: number }>;
   /** Receives bounded stdout/stderr for an owned diagnostic artifact. */
   output?: (chunk: Buffer, stream: 'stdout' | 'stderr') => void;
   /** Attach a binary stdout consumer immediately and await its backpressured settlement. */
@@ -76,10 +82,12 @@ type ManagedChildStateEvent = { type: 'state' } & ManagedChildState;
 export type ManagedChildEvent =
   ManagedChildStateEvent | { type: 'activity'; stream: 'stdout' | 'stderr'; bytes: number };
 
+export type ManagedChildCancellationSignal = 'SIGTERM' | 'SIGINT' | 'SIGHUP';
+
 export interface ManagedChildOperation {
   readonly events$: Observable<ManagedChildEvent>;
   readonly result: Promise<string>;
-  cancel(): void;
+  cancel(signal?: ManagedChildCancellationSignal): void;
 }
 
 export class ManagedChildFailure extends ProcessFailure {
@@ -151,6 +159,7 @@ const defaultBufferBytes = 1024 * 1024;
 const terminationGraceMs = 5000;
 const confirmationGraceMs = 2000;
 const confirmationIntervalMs = 50;
+const maximumTimerMs = 2_147_483_647;
 
 interface Exit {
   status: number | null;
@@ -165,13 +174,13 @@ function completion(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve };
 }
 
-async function waitForClose(closed: Promise<void>): Promise<boolean> {
+async function waitForClose(closed: Promise<void>, confirmationMs: number): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
       closed.then(() => true),
       new Promise<boolean>((done) => {
-        timer = setTimeout(() => done(false), confirmationGraceMs);
+        timer = setTimeout(() => done(false), confirmationMs);
       }),
     ]);
   } finally {
@@ -193,6 +202,9 @@ class ChildExecution {
   private exit?: Exit;
   private cause?: ManagedChildFailureCause;
   private stopRequested = false;
+  private terminationSignal: ManagedChildCancellationSignal = 'SIGTERM';
+  private readonly graceMs: number;
+  private readonly confirmationMs: number;
   private closeObserved = false;
   private spawnObserved = false;
   private done = false;
@@ -206,11 +218,14 @@ class ChildExecution {
     private readonly binary: string,
     private readonly options: ChildOptions,
     private readonly operationName: string,
-  ) {}
+  ) {
+    this.graceMs = options.termination?.graceMs ?? terminationGraceMs;
+    this.confirmationMs = options.termination?.confirmationMs ?? confirmationGraceMs;
+  }
 
   start(args: readonly string[]): ManagedChildOperation {
-    return operation(merge(this.activity, this.states), this.execute(args), () =>
-      this.stop('cancelled'),
+    return operation(merge(this.activity, this.states), this.execute(args), (signal) =>
+      this.stop('cancelled', signal),
     );
   }
 
@@ -220,13 +235,14 @@ class ChildExecution {
     queueScheduler.schedule(() => this.states.next(Object.freeze({ type: 'state', ...state })));
   }
 
-  private stop(cause: StopCause): void {
+  private stop(cause: StopCause, signal: ManagedChildCancellationSignal = 'SIGTERM'): void {
     if (this.done || this.stopRequested) {
       return;
     }
 
     this.cause ??= cause;
     this.stopRequested = true;
+    this.terminationSignal = signal === 'SIGINT' || signal === 'SIGHUP' ? signal : 'SIGTERM';
     this.streamAbort?.abort();
     this.stopped.resolve();
     this.state({ state: 'stopping', cause });
@@ -271,6 +287,11 @@ class ChildExecution {
   }
 
   private spawn(args: readonly string[], inputFd: number | undefined): ChildProcess {
+    const output = this.options.discardOutput
+      ? 'ignore'
+      : this.options.inherit
+        ? 'inherit'
+        : 'pipe';
     try {
       return spawn(this.binary, [...args], {
         cwd: this.options.cwd,
@@ -279,8 +300,8 @@ class ChildExecution {
         shell: false,
         stdio: [
           inputFd ?? (this.options.inheritStdin ? 'inherit' : 'pipe'),
-          this.options.inherit ? 'inherit' : 'pipe',
-          this.options.inherit ? 'inherit' : 'pipe',
+          this.options.stdoutToStderr ? 2 : output,
+          output,
         ],
       });
     } finally {
@@ -302,7 +323,27 @@ class ChildExecution {
         throw this.failure();
       }
 
-      if (this.options.streamStdout && (this.options.inherit || this.options.output)) {
+      if (
+        !Number.isSafeInteger(this.graceMs) ||
+        this.graceMs < 0 ||
+        this.graceMs > maximumTimerMs ||
+        !Number.isSafeInteger(this.confirmationMs) ||
+        this.confirmationMs < confirmationIntervalMs ||
+        this.confirmationMs > confirmationGraceMs
+      ) {
+        this.cause = 'cleanup-failure';
+        throw this.failure();
+      }
+
+      if (
+        (this.options.streamStdout && (this.options.inherit || this.options.output)) ||
+        (this.options.discardOutput &&
+          (this.options.inherit ||
+            this.options.output ||
+            this.options.streamStdout ||
+            this.options.controlledFailureCodes)) ||
+        (this.options.stdoutToStderr && !this.options.inherit)
+      ) {
         this.cause = 'output-handler';
         throw Error('ambiguous-process-output');
       }
@@ -482,7 +523,7 @@ class ChildExecution {
       this.stopped.promise.then(() => false),
     ]);
 
-    if (!completed && !(await waitForClose(this.streamSettled))) {
+    if (!completed && !(await waitForClose(this.streamSettled, this.confirmationMs))) {
       this.cleanupFailures.add('output-drain-unconfirmed');
     }
   }
@@ -543,8 +584,8 @@ class ChildExecution {
   }
 
   private async confirmTermination(): Promise<void> {
-    const escalateAt = performance.now() + terminationGraceMs;
-    const confirmBy = escalateAt + confirmationGraceMs;
+    const escalateAt = performance.now() + this.graceMs;
+    const confirmBy = escalateAt + this.confirmationMs;
     const attempted = new Set<string>();
 
     do {
@@ -567,7 +608,7 @@ class ChildExecution {
       }
 
       if (groupActive || (groupActive === undefined && !this.exit)) {
-        const signal = performance.now() >= escalateAt ? 'SIGKILL' : 'SIGTERM';
+        const signal = performance.now() >= escalateAt ? 'SIGKILL' : this.terminationSignal;
         const attempt = (groupActive ? 'group' : 'leader') + ':' + signal;
 
         if (!attempted.has(attempt)) {
@@ -585,7 +626,7 @@ class ChildExecution {
   }
 
   private async drain(child: ChildProcess): Promise<void> {
-    if (this.closeObserved || (await waitForClose(this.closed.promise))) {
+    if (this.closeObserved || (await waitForClose(this.closed.promise, this.confirmationMs))) {
       return;
     }
 
@@ -605,7 +646,10 @@ class ChildExecution {
         }
       }),
     );
-    await waitForClose(destroyed.then(() => undefined));
+    await waitForClose(
+      destroyed.then(() => undefined),
+      this.confirmationMs,
+    );
     child.unref();
   }
 
@@ -662,14 +706,14 @@ class ChildExecution {
 function operation(
   events$: Observable<ManagedChildEvent>,
   result: Promise<string>,
-  requestCancel: (() => void) | undefined,
+  requestCancel: ((signal?: ManagedChildCancellationSignal) => void) | undefined,
 ): ManagedChildOperation {
   const settled = () => {
     requestCancel = undefined;
   };
   // Event-only observers may follow the result after it settles.
   void result.then(settled, settled);
-  return { events$, result, cancel: () => requestCancel?.() };
+  return { events$, result, cancel: (signal) => requestCancel?.(signal) };
 }
 
 function ignoreStdinError(): void {
