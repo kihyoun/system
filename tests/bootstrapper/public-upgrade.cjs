@@ -130,7 +130,7 @@ function publicFixture(t) {
     accepted,
     sample,
     plan: () => service.execute(input),
-    apply: (confirmation) => service.execute({ ...input, operation: 'apply', confirmation }),
+    apply: (confirmation, progress) => service.execute({ ...input, operation: 'apply', confirmation, progress }),
     publicJournal: () => JSON.parse(fs.readFileSync(path.join(input.directory, 'operation.json'))),
   });
   return f;
@@ -142,7 +142,10 @@ test('public native plan and apply retain independent archives before backup and
   assert.equal(plan.gitlabPrerequisite.verified, true);
   assert.equal(plan.transitions[0].serviceImagesPreserved, false);
   assert(!fs.existsSync(path.join(f.directory, 'recovery/controller-updates/target')));
-  const result = await f.apply(plan.confirmPlanSha256);
+  const phases = [];
+  const result = await f.apply(plan.confirmPlanSha256, (phase) => phases.push(phase));
+  assert.deepEqual(phases, ['reading-installation', 'checking-reviewed-plan', 'retaining-previous-images',
+    'backup-starting', 'backup-services-resuming', 'paired-update-starting', 'completed']);
   assert.equal(result.phase, 'completed');
   assert(f.calls[0].startsWith('archive:'));
   assert(f.calls[1].startsWith('archive:'));

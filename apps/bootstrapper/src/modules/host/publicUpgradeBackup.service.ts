@@ -72,6 +72,7 @@ export class PublicUpgradeBackupService {
     plan: Row,
     timeout: number,
     signal?: AbortSignal,
+    progress?: (phase: string) => void,
   ): Promise<void> {
     ensure(
       Number.isInteger(timeout) && timeout >= 60 && timeout <= 7200,
@@ -89,7 +90,17 @@ export class PublicUpgradeBackupService {
       Buffer.from(JSON.stringify({ id: operation }) + '\n'),
     );
     const until = performance.now() + timeout * 1000;
+    let phase: string | undefined;
     while (status.state === 'working' && performance.now() < until) {
+      if (
+        typeof status.phase === 'string' &&
+        /^[a-z][a-z0-9-]+$/.test(status.phase) &&
+        status.phase !== phase
+      ) {
+        phase = status.phase;
+        progress?.('backup-' + phase);
+      }
+
       await new Promise((resolve) => setTimeout(resolve, 1000));
       assertOperationActive(signal);
       status = await this.request(config, '/backup/' + operation);

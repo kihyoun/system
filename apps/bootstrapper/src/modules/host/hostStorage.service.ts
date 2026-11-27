@@ -12,6 +12,16 @@ export interface HostStorageCommand {
   persistenceEnv: string;
   configurationBackup?: string;
   checkOnly?: boolean;
+  diagnosticsOnStderr?: boolean;
+  progress?(
+    phase:
+      | 'preflight'
+      | 'opening-storage-helper'
+      | 'checking-seed-and-destination'
+      | 'harvesting-seed'
+      | 'restoring-seed-and-configuration'
+      | 'confirming-helper-exit',
+  ): void;
 }
 /** Host launch boundary: the accepted image owns leases and storage mutations. */
 export class HostStorageService {
@@ -59,6 +69,7 @@ export class HostStorageService {
   }
 
   async execute(command: HostStorageCommand): Promise<void> {
+    command.progress?.('preflight');
     requireValue(this.host.rootUser(), 'host-storage-requires-root');
     requireValue(
       command.operation === 'harvest' || command.operation === 'restore',
@@ -109,6 +120,7 @@ export class HostStorageService {
       );
     }
 
+    command.progress?.('opening-storage-helper');
     const name = 'system-storage-launcher-' + randomBytes(12).toString('hex');
     const container = this.host
       .run('docker', [
@@ -146,11 +158,20 @@ export class HostStorageService {
     }
     // On interruption/disconnection retain the exact owned container and inner durable lease.
     // Never claim cancellation completed or remove a possibly running storage operation.
+    command.progress?.(
+      command.checkOnly
+        ? 'checking-seed-and-destination'
+        : command.operation === 'harvest'
+          ? 'harvesting-seed'
+          : 'restoring-seed-and-configuration',
+    );
     await this.attached.run(
       'docker',
       ['--host=unix:///var/run/docker.sock', 'start', '--attach', '--interactive', container],
       env,
+      command.diagnosticsOnStderr,
     );
+    command.progress?.('confirming-helper-exit');
     const observed = JSON.parse(
       this.host.run('docker', [
         '--host=unix:///var/run/docker.sock',

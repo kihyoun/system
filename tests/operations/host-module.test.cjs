@@ -59,15 +59,17 @@ for (const [version,imageVersion] of [['1.2.0','1.2.0'],['2.0.0','2.0.0'],['2.0.
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'host-storage-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  fs.writeFileSync(path.join(root,'VERSION'),version+'\n');
  const selector=path.join(root,'persistence.env');fs.writeFileSync(selector,'',{mode:0o600});
- const calls=[],id='sha256:'+'a'.repeat(64),container='b'.repeat(64),imageCommand=imageVersion==='2.0.0'?['system-bootstrapper','lifecycle','start','/system']:['/bin/bash','./start.sh'];let name,uncertain=false,observedCommand=JSON.stringify(imageCommand),inspectionFails=false;
+ const calls=[],phases=[],id='sha256:'+'a'.repeat(64),container='b'.repeat(64),imageCommand=imageVersion==='2.0.0'?['system-bootstrapper','lifecycle','start','/system']:['/bin/bash','./start.sh'];let name,uncertain=false,observedCommand=JSON.stringify(imageCommand),inspectionFails=false;
  const host={rootUser:()=>true,environment:{DOCKER_CONTEXT:'remote'},storage:()=>({selected:{},root}),run(binary,args,env,timeout){calls.push([binary,args]);if(args.includes('create')){name=args[args.indexOf('--name')+1];return container;}if(args[1]==='image'&&args[2]==='inspect'){if(args[4]==='{{.Id}}')return id;if(args[4]==='{{json .Config.Cmd}}'){assert.equal(args.at(-1),id);assert.equal(timeout,10000);if(inspectionFails)throw Error('private-inspection-detail');return observedCommand+'\n';}}if(args[1]==='container'&&args[2]==='inspect')return JSON.stringify([{Id:container,Image:id,Config:{Labels:{'system.storage.launcher':name}},State:{Status:'exited',Running:false,ExitCode:0}}]);if(args[1]==='rm')return '';throw Error('unsupported-test-host-command');}};
- const attached={async run(binary,args,env){calls.push([binary,args]);assert(!env.DOCKER_CONTEXT);assert(args.includes('--attach'));assert(args.includes('--interactive'));if(uncertain)throw Error('host-storage-launch-outcome-uncertain');}};
+ const attached={async run(binary,args,env,diagnosticsOnStderr){calls.push([binary,args]);assert.equal(diagnosticsOnStderr,true);assert(!env.DOCKER_CONTEXT);assert(args.includes('--attach'));assert(args.includes('--interactive'));if(uncertain)throw Error('host-storage-launch-outcome-uncertain');}};
  const persistence={async prepare(){calls.push(['persistence.prepare',[]]);}};
- const service=new HostStorageService(host,attached,persistence),command={operation:'harvest',image:'accepted:image',checkout:root,persistenceEnv:selector,checkOnly:true};
+ const service=new HostStorageService(host,attached,persistence),command={operation:'harvest',image:'accepted:image',checkout:root,persistenceEnv:selector,checkOnly:true,diagnosticsOnStderr:true,progress:phase=>phases.push(phase)};
  await service.execute(command);
+ assert.deepEqual(phases,['preflight','opening-storage-helper','checking-seed-and-destination','confirming-helper-exit']);
  const args=calls.find(([,args])=>args.includes('create'))[1];assert.deepEqual(args.slice(args.indexOf(id)+1),imageVersion==='2.0.0'?['/system/dist/cli/main.js','storage','host','harvest','--check-only']:['/system/system/seed-operation.js','host','harvest','--check-only']);assert(args.includes('type=bind,src=/,dst=/host,readonly'));assert(args.includes(`SYSTEM_SEED_CONTROLLER_IMAGE=${id}`));assert(args.includes('--check-only'));assert(!calls.some(([binary])=>binary==='bash'));assert(calls.at(-1)[1].includes('rm'));
  const inspection=calls.find(([,args])=>args.includes('{{json .Config.Cmd}}'))[1];assert.deepEqual(inspection,['--host=unix:///var/run/docker.sock','image','inspect','--format','{{json .Config.Cmd}}',id]);assert(!calls.some(([,args])=>args.includes('run')));assert(!calls.some(([binary])=>binary==='persistence.prepare'));
- calls.length=0;uncertain=true;await assert.rejects(service.execute(command),/outcome-uncertain/);assert(!calls.some(([,args])=>args.includes('rm')));
+ calls.length=0;phases.length=0;uncertain=true;await assert.rejects(service.execute(command),/outcome-uncertain/);assert(!calls.some(([,args])=>args.includes('rm')));
+ assert.deepEqual(phases,['preflight','opening-storage-helper','checking-seed-and-destination']);
  await assert.rejects(service.execute({...command,operation:'bad'}),/invalid-host-storage-operation/);
  if(version==='2.0.0'&&imageVersion==='1.2.0'){
   uncertain=false;
@@ -478,4 +480,30 @@ test('native promotion abort adopts before cleanup, resumes only the exact old g
    if(scenario==='compose-uncertain')assert.equal(main,input.before);
   }
  }
+});
+
+test('restore JSON progress and native diagnostics have separate channels', () => {
+ const {spawnSync}=require('node:child_process');
+ const {parseHostArguments}=require('../../apps/bootstrapper/dist/cli/main');
+ const progressModule=require.resolve('../../apps/bootstrapper/dist/cli/progress');
+ const attachedModule=require.resolve('../../apps/bootstrapper/dist/modules/host/attachedProcess');
+ assert.equal(parseHostArguments(['restore','--checkout','/repo','--image','fixture','--json']).json,true);
+ const run=spawnSync(process.execPath,['-e',`
+   const { operationProgress } = require(${JSON.stringify(progressModule)});
+   const { NativeHostAttachedProcess } = require(${JSON.stringify(attachedModule)});
+   const progress = operationProgress('restore', true);
+   (async () => {
+     progress.report('restoring-seed-and-configuration');
+     await new NativeHostAttachedProcess().run(process.execPath,
+       ['-e', 'console.log("native restore fixture")'], process.env, true);
+     progress.report('restored', 'completed');
+   })().finally(() => progress.close()).catch(() => { process.exitCode = 1; });
+ `],{encoding:'utf8'});
+ assert.equal(run.status,0,run.stderr);
+ assert.equal(run.stderr,'native restore fixture\n');
+ const records=run.stdout.trim().split('\n').map(line=>JSON.parse(line));
+ assert.deepEqual(records.map(({operation,state,phase})=>[operation,state,phase]),[
+   ['restore','working','restoring-seed-and-configuration'],['restore','completed','restored'],
+ ]);
+ assert(records.every(row=>Number.isInteger(row.elapsedMs)&&row.elapsedMs>=0));
 });

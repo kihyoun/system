@@ -1,6 +1,11 @@
 import { spawn } from 'node:child_process';
 export interface HostAttachedProcess {
-  run(binary: string, args: readonly string[], environment: NodeJS.ProcessEnv): Promise<void>;
+  run(
+    binary: string,
+    args: readonly string[],
+    environment: NodeJS.ProcessEnv,
+    diagnosticsOnStderr?: boolean,
+  ): Promise<void>;
 }
 /** Interactive Docker attachment: storage's durable lease owns the operation budget. */
 export class NativeHostAttachedProcess implements HostAttachedProcess {
@@ -14,9 +19,14 @@ export class NativeHostAttachedProcess implements HostAttachedProcess {
     binary: string,
     args: readonly string[],
     environment: NodeJS.ProcessEnv,
+    diagnosticsOnStderr = false,
   ): Promise<void> {
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(binary, [...args], { env: environment, stdio: 'inherit', shell: false });
+      const child = spawn(binary, [...args], {
+        env: environment,
+        stdio: diagnosticsOnStderr ? ['inherit', 2, 2] : 'inherit',
+        shell: false,
+      });
       let interrupted = false;
       let cancellation: NodeJS.Timeout | undefined;
       const forward = (signal: NodeJS.Signals) => {

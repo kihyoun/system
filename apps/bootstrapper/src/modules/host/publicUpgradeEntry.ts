@@ -1,3 +1,4 @@
+import { operationProgress } from '../../cli/progress';
 import { operationSignals } from './operationCancellation';
 import 'reflect-metadata';
 import { parseArgs } from 'node:util';
@@ -6,13 +7,14 @@ import { lifecyclePolicy } from '../release/lifecyclePolicy';
 import { HostModule } from './host.module';
 import { PublicUpgradeService, type PublicUpgradeInput } from './publicUpgrade.service';
 import { requireValue as ensure } from './install';
-export function parsePublicUpgradeInput(args: string[]): PublicUpgradeInput {
+export function parsePublicUpgradeInput(args: string[]): PublicUpgradeInput & { json?: boolean } {
   const { values } = parseArgs({
     args,
     strict: true,
     allowPositionals: false,
     options: {
       operation: { type: 'string', default: 'plan' },
+      json: { type: 'boolean' },
       checkout: { type: 'string' },
       'persistence-env': { type: 'string' },
       'plan-dir': { type: 'string' },
@@ -34,6 +36,7 @@ export function parsePublicUpgradeInput(args: string[]): PublicUpgradeInput {
     ensure(values[name], 'missing-' + name);
   }
   return {
+    ...(values.json ? { json: true } : {}),
     operation: values.operation as PublicUpgradeInput['operation'],
     checkout: values.checkout!,
     persistenceEnv: values['persistence-env']!,
@@ -55,12 +58,29 @@ export async function publicUpgradeMain(args = process.argv.slice(2)): Promise<v
     { logger: false },
   );
   const cancellation = operationSignals();
+  const progress = operationProgress('upgrade ' + input.operation, input.json === true);
   try {
-    const result = await app
-      .get(PublicUpgradeService)
-      .execute({ ...input, signal: cancellation.signal });
-    process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+    const result = await app.get(PublicUpgradeService).execute({
+      ...input,
+      signal: cancellation.signal,
+      progress: (phase) => {
+        if (phase !== 'completed') {
+          progress.report(phase, phase === 'needs-inspection' ? 'interrupted' : 'working');
+        }
+      },
+    });
+
+    if (input.json) {
+      progress.report('completed', 'completed', result);
+    } else {
+      progress.report('completed', 'completed');
+      process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+    }
+  } catch (error) {
+    progress.fail();
+    throw error;
   } finally {
+    progress.close();
     cancellation.close();
     await app.close();
   }

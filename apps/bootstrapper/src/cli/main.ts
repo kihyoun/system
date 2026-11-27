@@ -29,7 +29,8 @@ export function parseHostArguments(
     image = '',
     persistenceEnv = '/etc/system-bootstrapper/persistence.env';
   let configurationBackup: string | undefined,
-    checkOnly = false;
+    checkOnly = false,
+    json = false;
   const forward: string[] = [];
   const install = args[0] === 'install';
   const accepted = install
@@ -47,6 +48,11 @@ export function parseHostArguments(
 
     if (!install && flag === '--check-only') {
       checkOnly = true;
+      continue;
+    }
+
+    if (args[0] === 'restore' && flag === '--json') {
+      json = true;
       continue;
     }
 
@@ -95,7 +101,15 @@ export function parseHostArguments(
     throw new Error('absolute-private-input-required');
   }
 
-  return { checkout, image, persistenceEnv, configurationBackup, checkOnly, forward };
+  return {
+    checkout,
+    image,
+    persistenceEnv,
+    configurationBackup,
+    checkOnly,
+    forward,
+    ...(json ? { json } : {}),
+  };
 }
 
 export async function resolveHostArguments(
@@ -190,7 +204,7 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
         '  backup status [ID]  Show the progress or outcome of a coordinated backup [--json]\n' +
         '  backup export ID    Export the verified ZIP and pair descriptor with --output /absolute/file.zip [--json]\n' +
         '  harvest             Save persistent data to the configured Seed destination\n' +
-        '  restore             Restore the configured completed Seed into fresh storage\n' +
+        '  restore             Restore a completed Seed into fresh storage [--json]\n' +
         '  cleanup             Inventory or remove verified disposable CI resources\n' +
         '  runtime-version     Read the running Controller version from its image\n' +
         '  --version           Print the installed CLI version\n' +
@@ -201,7 +215,7 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
         '  promote             Promote or inspect an accepted controller successor\n' +
         '  gitlab-upgrade      Prepare, migrate or recover the declared GitLab prerequisite\n' +
         '  controller-update   Update or recover an accepted controller/Wizard pair\n' +
-        '  upgrade             Plan, apply or recover an official public release upgrade\n\n' +
+        '  upgrade             Plan, apply or recover an official public release upgrade [--json]\n\n' +
         '  recovery-export     Retain the accepted running controller image and source\n' +
         '  recovery            Verify or load retained accepted recovery archives\n' +
         '  gitlab-credentials  Initialize or recover the private automation credential\n\n' +
@@ -333,14 +347,32 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
           .get(hostInstallService)
           .install(installArguments(options.forward), options.checkout);
       } else {
-        await application.get(hostStorageService).execute({
-          operation: args[0] as 'harvest' | 'restore',
-          checkout: options.checkout,
-          image: options.image,
-          persistenceEnv: options.persistenceEnv,
-          configurationBackup: options.configurationBackup,
-          checkOnly: options.checkOnly,
-        });
+        const { operationProgress } = await import('./progress.js');
+        const progress =
+          args[0] === 'restore' ? operationProgress('restore', options.json === true) : undefined;
+        try {
+          await application.get(hostStorageService).execute({
+            operation: args[0] as 'harvest' | 'restore',
+            checkout: options.checkout,
+            image: options.image,
+            persistenceEnv: options.persistenceEnv,
+            configurationBackup: options.configurationBackup,
+            checkOnly: options.checkOnly,
+            diagnosticsOnStderr: options.json,
+            progress: progress?.report,
+          });
+          progress?.report(options.checkOnly ? 'validated' : 'restored', 'completed');
+        } catch (error) {
+          if (error instanceof Error && error.message === 'host-storage-launch-outcome-uncertain') {
+            progress?.report('needs-inspection', 'interrupted');
+          } else {
+            progress?.fail();
+          }
+
+          throw error;
+        } finally {
+          progress?.close();
+        }
       }
     } finally {
       await application.close();

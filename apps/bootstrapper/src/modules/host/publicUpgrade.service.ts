@@ -30,6 +30,7 @@ import type { RuntimeConfig } from './runtimeInspection';
 type Row = Record<string, unknown>;
 export interface PublicUpgradeInput {
   signal?: AbortSignal;
+  progress?(phase: string): void;
   operation: 'plan' | 'apply' | 'status' | 'recover';
   checkout: string;
   persistenceEnv: string;
@@ -94,6 +95,7 @@ export class PublicUpgradeService {
     for (const filename of [input.checkout, input.persistenceEnv, input.directory]) {
       ensure(path.isAbsolute(filename), 'absolute-public-upgrade-input-required');
     }
+    input.progress?.('reading-installation');
     const settings = () =>
         this.runtime.settings(input.persistenceEnv, input.checkout, this.host.environment),
       config =
@@ -102,6 +104,7 @@ export class PublicUpgradeService {
           : await settings();
 
     if (input.operation === 'status' || input.operation === 'recover') {
+      input.progress?.('reading-checkpoint');
       return this.status(input, config);
     }
 
@@ -175,6 +178,7 @@ export class PublicUpgradeService {
     };
 
     if (input.operation === 'plan') {
+      input.progress?.('planning-release-upgrade');
       const unlock = publicUpgradePlanStepSync('lock', () =>
         fileLock(path.join(path.dirname(config._main), '.public-upgrade-plan.lock')),
       );
@@ -293,11 +297,19 @@ export class PublicUpgradeService {
                 input.signal,
               ),
             matchingBackup: (plan) =>
-              this.backup.matching(config, directory, plan, input.backupTimeout, input.signal),
+              this.backup.matching(
+                config,
+                directory,
+                plan,
+                input.backupTimeout,
+                input.signal,
+                input.progress,
+              ),
             waitReady: context.waitReady,
           },
           input.signal,
         ),
+        input.progress,
       );
     } catch (error) {
       this.lifecycle.interrupt(directory);
@@ -337,6 +349,7 @@ export class PublicUpgradeService {
       try {
         state = fs.existsSync(operationFile) ? readJson(operationFile) : { phase: 'planned' };
         const retained = readJson(path.join(directory, 'previous-images.json'));
+        input.progress?.('rolling-back-controller');
         await this.paired.rollback({
           signal: input.signal,
           checkout: input.checkout,

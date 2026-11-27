@@ -35,7 +35,9 @@ export class PublicUpgradeApplyService {
     directory: string,
     confirmation: unknown,
     port: PublicUpgradeApplyPort = this.port,
+    progress?: (phase: string) => void,
   ): Promise<Row> {
+    progress?.('checking-reviewed-plan');
     const plan = this.lifecycle.approvedPlan(directory, confirmation),
       accepted = await port.publicInputs(String(plan.repository), String(plan.targetVersion));
     ensure(
@@ -76,8 +78,10 @@ export class PublicUpgradeApplyService {
     await port.backupTarget(String(plan.configurationBackup));
     await port.invoke(true, String(plan.checkpoint));
     let state = this.lifecycle.transition(directory, 'retaining-previous-images');
+    progress?.('retaining-previous-images');
     const journal = async (phase: string, details: unknown = {}) => {
       state = this.lifecycle.transition(directory, phase, details, state.phase);
+      progress?.(phase);
     };
     const save = (name: string, value: unknown) =>
       writePrivate(path.join(directory, name), Buffer.from(JSON.stringify(value, null, 2) + '\n'));
