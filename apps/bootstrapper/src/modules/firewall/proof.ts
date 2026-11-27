@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { firewallRequire } from './address';
 import { firewallObject } from './policy';
+import { parseProof } from '../release/evidence';
+import type { CandidateProof, Execute, PublicationContext, SourceIdentity } from '../release/types';
 
 export const firewallStage = 'firewall-native-private-ingress';
 const checks = [
@@ -29,60 +31,68 @@ export function firewallReceipt(value: unknown) {
   return { format: row.format, ...Object.fromEntries(checks.map((key) => [key, true])) };
 }
 
-/** Historical source is unchanged. The current feature requires a real proof from its own CI job. */
+/** Require the kernel proof of the accepted original host, using its committed source feature. */
 export function requireFirewallCandidate(
   root: string,
-  projectId: number,
-  candidateJobId: number,
-  revision: string,
-) {
-  if (
-    !fs.lstatSync(path.join(root, 'apps/bootstrapper/src/modules/firewall/rules.ts'), {
-      throwIfNoEntry: false,
-    })
-  ) {
+  source: SourceIdentity,
+  ci: PublicationContext,
+  selected: CandidateProof,
+  execute: Execute,
+): void {
+  const marker =
+    (source.sourceLayout === 'system-monorepo-v2' ? 'apps/bootstrapper/' : '') +
+    'src/modules/firewall/rules.ts';
+  const feature = execute('git', [
+    '--no-replace-objects',
+    '-C',
+    root,
+    'ls-tree',
+    '--full-tree',
+    source.sourceRevision,
+    '--',
+    marker,
+  ]).trim();
+
+  if (!feature) {
     return;
   }
 
-  const directory = path.join(root, 'test-results/e2e');
-  const receipts = fs
-    .readdirSync(directory)
-    .filter((name) => /^[a-f0-9]{24}$/.test(name))
-    .flatMap((name) => {
-      const file = path.join(directory, name, 'results.json');
-      const stat = fs.lstatSync(file);
-      firewallRequire(
-        stat.isFile() &&
-          !stat.isSymbolicLink() &&
-          stat.size <= 8 * 1024 ** 2 &&
-          fs.realpathSync(file) === file,
-        'firewall-candidate-receipt-path-invalid',
-      );
-      const proof = firewallObject(JSON.parse(fs.readFileSync(file, 'utf8')));
+  const entry = /^100644 blob [a-f0-9]{40}\t(.+)$/.exec(feature);
+  firewallRequire(entry?.[1] === marker, 'firewall-candidate-source-marker-invalid');
 
-      if (
-        proof.runId !== name ||
-        proof.sourceRevision !== revision ||
-        proof.fullAcceptance !== true ||
-        !Array.isArray(proof.results) ||
-        !proof.ciIdentity ||
-        !proof.evidence
-      ) {
-        return [];
-      }
-
-      const ci = firewallObject(proof.ciIdentity),
-        evidence = firewallObject(proof.evidence);
-      const stages = proof.results.filter((row) => {
-        const stage = firewallObject(row);
-        return stage.name === firewallStage && stage.status === 'passed';
-      });
-      return ci.projectId === projectId &&
-        ci.candidateJobId === candidateJobId &&
-        stages.length === 1 &&
-        firewallReceipt(evidence.firewallNative)
-        ? [proof.runId]
-        : [];
-    });
-  firewallRequire(receipts.length === 1, 'firewall-candidate-required-proof-unavailable');
+  const linked = selected.guidedPreviewReceipt;
+  const expected = linked?.runId ?? selected.runId;
+  firewallRequire(/^[a-f0-9]{24}$/.test(expected), 'firewall-candidate-required-proof-unavailable');
+  const file = path.join(root, 'test-results/e2e', expected, 'results.json');
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  firewallRequire(
+    stat?.isFile() &&
+      !stat.isSymbolicLink() &&
+      stat.size <= 8 * 1024 ** 2 &&
+      fs.realpathSync(file) === file,
+    'firewall-candidate-required-proof-unavailable',
+  );
+  const original = parseProof(JSON.parse(fs.readFileSync(file, 'utf8')));
+  const identityMatches = (proof: CandidateProof) =>
+    proof.sourceRevision === source.sourceRevision &&
+    proof.sourceTree === source.sourceTree &&
+    proof.sourceLayout === source.sourceLayout &&
+    proof.wizardSourceTree === source.wizardSourceTree &&
+    proof.ciIdentity?.projectId === ci.projectId &&
+    proof.ciIdentity?.pipelineId === ci.pipelineId &&
+    proof.ciIdentity?.candidateJobId === ci.candidateJobId;
+  firewallRequire(
+    identityMatches(selected) &&
+      identityMatches(original) &&
+      (!linked ||
+        (identityMatches(linked) &&
+          linked.evidence.recovery?.runId === selected.runId &&
+          original.evidence.recovery?.runId === selected.runId)) &&
+      original.runId === expected &&
+      original.fullAcceptance === true &&
+      original.results.every((stage) => stage.status === 'passed') &&
+      original.results.filter((stage) => stage.name === firewallStage).length === 1 &&
+      firewallReceipt(original.evidence.firewallNative),
+    'firewall-candidate-required-proof-unavailable',
+  );
 }

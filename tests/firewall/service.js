@@ -112,29 +112,60 @@ test('real CLI verification validates candidate policy without selecting any liv
   assert.match(value.sha256,/^[a-f0-9]{64}$/);
 });
 
-test('release gate requires a sanitized proof from the matching source and job', (t) => {
+test('release gate binds the proof to the exact committed source and accepted original run', (t) => {
   const { requireFirewallCandidate, firewallStage } = require(source + 'proof');
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'firewall-proof-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
-  const runId='a'.repeat(24), rev='b'.repeat(40), base=path.join(root,'test-results/e2e',runId);
-  requireFirewallCandidate(root,2,3,rev);
-  fs.mkdirSync(path.join(root,'apps/bootstrapper/src/modules/firewall'),{recursive:true});
-  fs.writeFileSync(path.join(root,'apps/bootstrapper/src/modules/firewall/rules.ts'),'tracked feature');
-  fs.mkdirSync(base,{recursive:true});
-  const proof={
-    runId, sourceRevision:rev, fullAcceptance:true, ciIdentity:{projectId:2,candidateJobId:3},
+  const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8'}).trim();
+  const execute=(binary,args)=>{assert.equal(binary,'git');return execFileSync(binary,args,{encoding:'utf8'});};
+  git('init','--quiet');
+  git('config','user.name','Fixture');
+  git('config','user.email','fixture@example.test');
+  fs.writeFileSync(path.join(root,'README.md'),'historical source\n');
+  git('add','README.md');git('commit','--quiet','-m','Historical source');
+  const prefeature=git('rev-parse','HEAD');
+  const marker=path.join(root,'apps/bootstrapper/src/modules/firewall/rules.ts');
+  fs.mkdirSync(path.dirname(marker),{recursive:true});fs.writeFileSync(marker,'tracked feature');
+  const sourceIdentity={sourceRevision:prefeature,sourceTree:'b'.repeat(40),
+    sourceLayout:'system-monorepo-v2',wizardSourceTree:'c'.repeat(40)};
+  const ci={projectId:2,pipelineId:5,candidateJobId:3,sourceRevision:prefeature};
+  requireFirewallCandidate(root,sourceIdentity,ci,{},execute); // An uncommitted file cannot require a historical gate.
+  git('add',marker);git('commit','--quiet','-m','Committed feature');
+  sourceIdentity.sourceRevision=git('rev-parse','HEAD');
+  ci.sourceRevision=sourceIdentity.sourceRevision;
+  fs.unlinkSync(marker); // A missing worktree file cannot waive a committed gate.
+
+  const origin='a'.repeat(24),restored='b'.repeat(24),other='c'.repeat(24);
+  const fixture={
+    ...sourceIdentity,runId:origin,fullAcceptance:true,
+    ciIdentity:{projectId:2,pipelineId:5,candidateJobId:3},images:{candidate:'sha256:'+'e'.repeat(64)},
     results:[{name:firewallStage,status:'passed'}],
-    evidence:{firewallNative:{format:'system-firewall-native-v1',dualStack:true,preDnat:true,
-      repliesAndDhcp:true,selfExemption:true,originalBanExpiry:true,whitelistIsolation:true,
-      localOriginBlocked:true,migrationRollback:true}},
+    evidence:{gitlabUpgrade:{},recovery:{runId:restored},firewallNative:{format:'system-firewall-native-v1',
+      dualStack:true,preDnat:true,repliesAndDhcp:true,selfExemption:true,originalBanExpiry:true,
+      whitelistIsolation:true,localOriginBlocked:true,migrationRollback:true}},
   };
-  const filename=path.join(base,'results.json');
-  fs.writeFileSync(filename,JSON.stringify(proof));
-  assert.doesNotThrow(()=>requireFirewallCandidate(root,2,3,rev));
-  assert.throws(()=>requireFirewallCandidate(root,2,4,rev),/required-proof-unavailable/);
-  proof.evidence.firewallNative.preDnat=false;
-  fs.writeFileSync(filename,JSON.stringify(proof));
-  assert.throws(()=>requireFirewallCandidate(root,2,3,rev),/required-proof-unavailable/);
+  const save=(directory,record)=>{
+    const base=path.join(root,'test-results/e2e',directory);
+    fs.mkdirSync(base,{recursive:true});
+    fs.writeFileSync(path.join(base,'results.json'),JSON.stringify(record));
+  };
+  const choice={...fixture,runId:restored,guidedPreviewReceipt:fixture};
+  const check=(proof=choice)=>requireFirewallCandidate(root,sourceIdentity,ci,proof,execute);
+  save(other,{...fixture,runId:other});
+  assert.throws(()=>check(),/required-proof-unavailable/,'unrelated same-job proof is insufficient');
+  save(origin,{...fixture,runId:other});
+  assert.throws(()=>check(),/required-proof-unavailable/);
+  save(origin,{...fixture,ciIdentity:{...fixture.ciIdentity,pipelineId:6}});
+  assert.throws(()=>check(),/required-proof-unavailable/);
+  save(origin,{...fixture,ciIdentity:{...fixture.ciIdentity,candidateJobId:4}});
+  assert.throws(()=>check(),/required-proof-unavailable/);
+  save(origin,{...fixture,results:[...fixture.results,{name:'unrelated',status:'failed'}]});
+  assert.throws(()=>check(),/required-proof-unavailable/);
+  save(origin,{...fixture,results:[...fixture.results,...fixture.results]});
+  assert.throws(()=>check(),/required-proof-unavailable/);
+  save(origin,fixture);
+  assert.doesNotThrow(()=>check());
+  assert.doesNotThrow(()=>check(fixture));
 });
 
 test('sudo without trustworthy SSH session details refuses a lockout-prone change',()=>{

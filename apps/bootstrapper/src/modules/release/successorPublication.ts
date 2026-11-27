@@ -23,7 +23,6 @@ export function publishSuccessor(
 ): SuccessorRelease {
   const { context, candidates, validateEvidence } = evidence;
   const ci = context(env);
-  requireFirewallCandidate(root, ci.projectId, ci.candidateJobId, ci.sourceRevision);
   const receipts = candidates(path.join(root, 'test-results/e2e'), ci);
 
   if (receipts.length !== 1) {
@@ -62,6 +61,7 @@ export function publishSuccessor(
     requireGuidedPublicUpgradeReceipt(version, proof);
   }
 
+  requireFirewallCandidate(root, source, ci, proof, execute);
   const image = inspect(local);
 
   if (
