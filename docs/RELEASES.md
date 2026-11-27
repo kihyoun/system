@@ -89,6 +89,11 @@ equal to `2.1.0` uses `systembootstrapper/system:v2.1.0` and
 upgrade and recovery use the manifest digests in the accepted release metadata.
 Existing public releases retain their original tags.
 
+Run `system-bootstrapper runtime-version` on the installed host to see the
+semantic version from the active Controller image. An unavailable version is
+reported as `null`. The Wizard footer also shows its own build revision and
+UTC build time. The CLI package identifies itself with `system-bootstrapper --version`.
+
 The two repositories are checked for conflicting tags before the first push.
 A retry finishes missing tags after verifying any tags already present. A new
 candidate with a different digest needs a new reviewed version. GitLab serializes

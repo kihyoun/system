@@ -15,7 +15,8 @@ import { RootPasswordService } from './rootPassword.service';
 import { publicationMounts, WizardPublicSettingsService } from './publicSettings.service';
 import { initializeMountedState } from '../storage/persistence';
 import { lifecycleChild, lifecycleConfiguration, settings, type LifecycleContext } from './types';
-import { listenForControllerMetadata } from '../../api/runtime/controllerMetadata';
+export const lifecycleMetadataListener = Symbol('LIFECYCLE_METADATA_LISTENER');
+export type MetadataListener = (directory: string) => Promise<() => Promise<void>>;
 export const lifecyclePathsToken = Symbol('LIFECYCLE_PATHS');
 export interface LifecyclePaths {
   gitlabConfig: string;
@@ -40,6 +41,7 @@ export class LifecycleService {
     private readonly rootPassword: RootPasswordService,
     private readonly publicSettings: WizardPublicSettingsService,
     @Inject(lifecyclePathsToken) private readonly paths: LifecyclePaths = lifecyclePaths,
+    @Inject(lifecycleMetadataListener) private readonly listenForMetadata: MetadataListener,
   ) {}
 
   private command(
@@ -482,7 +484,7 @@ export class LifecycleService {
         this.publicSettings.publishMounted(context.state, '/wizard-public');
         try {
           const { directory } = publicationMounts(context.state, '/wizard-public');
-          stopMetadata = await listenForControllerMetadata(directory);
+          stopMetadata = await this.listenForMetadata(directory);
         } catch {
           console.warn('The public Controller version is unavailable.');
         }

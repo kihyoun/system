@@ -4,7 +4,13 @@ import { Module } from '@nestjs/common';
 import { ManagedChildProcess } from '../../common/runtime/managedChild';
 import { LiteralConfiguration } from '../projects-routing/ports';
 import { ProjectsRoutingModule } from '../projects-routing/projectsRouting.module';
-import { LifecycleService, lifecyclePathsToken, lifecyclePaths } from './lifecycle.service';
+import {
+  LifecycleService,
+  lifecycleMetadataListener,
+  lifecyclePathsToken,
+  lifecyclePaths,
+} from './lifecycle.service';
+import { listenForControllerMetadata } from '../../api/runtime/controllerMetadata';
 import { RunnerLifecycleService } from './runner.service';
 import { RootPasswordService } from './rootPassword.service';
 import { RunnerComposeService } from './runnerCompose.service';
@@ -19,6 +25,7 @@ import { lifecycleChild, lifecycleConfiguration } from './types';
   ],
   providers: [
     { provide: lifecyclePathsToken, useValue: lifecyclePaths },
+    { provide: lifecycleMetadataListener, useValue: listenForControllerMetadata },
     { provide: lifecycleChild, useClass: ManagedChildProcess },
     {
       provide: lifecycleConfiguration,

@@ -24,7 +24,7 @@ function fixture(t){
  const recovery={async recover(options){calls.push({recovery:options});return {state:'available'};}};
  const rootPassword=new RootPasswordService(),publicSettings={publishMounted(state,directory){assert.equal(state,context.state);assert.equal(directory,'/wizard-public');assert(fs.existsSync(path.join(state,'.storage-operation-lock/startup-owner.json')));assert(fs.lstatSync(path.join(root,'config/system/.docker.env')).isSymbolicLink());calls.push({settings:'published'});}};
  const paths=Object.fromEntries(['gitlabConfig','gitlabData','syncTemplates'].map(name=>[name,path.join(root,name)]));
- return {root,calls,children,configuration,routing,runners,recovery,context,service:new LifecycleService(children,configuration,routing,runners,recovery,rootPassword,publicSettings,paths)};
+ return {root,calls,children,configuration,routing,runners,recovery,context,service:new LifecycleService(children,configuration,routing,runners,recovery,rootPassword,publicSettings,paths,async()=>async()=>{})};
 }
 test('runner failure leaves Wizard startup available, while registry recovery failure prevents downstream writers',async t=>{
  const f=fixture(t);f.runners.runPools=async()=>{f.calls.push({runner:'failed'});throw Error('registration failed');};
