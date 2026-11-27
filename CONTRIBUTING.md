@@ -16,11 +16,11 @@ contribution access when you cannot open an issue in the private project.
 Use the private reporting routes in the security and conduct policies for
 sensitive reports. Email is an initial contact route, not a parallel tracker.
 
-Read the README and AGENTS.md in the affected repository. Clone System with its
-pinned Wizard submodule (`git submodule update --init --recursive`), or use the
-standalone Wizard checkout for Wizard-only development. Follow the documented
-host prerequisites; do not copy a maintainer's private configuration. Keep secrets
-and deployment inputs outside the checkout.
+Read the README and AGENTS.md in the System checkout. The Bootstrapper and
+Wizard sources are in `apps/bootstrapper/` and `apps/wizard/`. Install
+dependencies in the application you are changing. When reproducing a historical
+release, follow its recorded Wizard tree or gitlink. Keep credentials and
+deployment inputs outside the checkout.
 
 ## Develop and verify
 
@@ -47,8 +47,8 @@ format sources and `npm run lint` to check the enforced conventions. The existin
 fast CI lane runs the read-only formatting and lint checks. Retain external API
 field names, conventional API `null` values and reserved historical bytes.
 
-For a bundled change, keep the tested Wizard source revision and System gitlink
-consistent. A Wizard merge alone does not update the System pin or Production.
+Commit bundled Wizard changes with the System source that consumes them.
+The build records the System revision and the exact tree at `apps/wizard/`.
 Dependency Dashboard approval permits Renovate to propose a grouped update; it
 does not approve its merge, license changes or a deployment.
 

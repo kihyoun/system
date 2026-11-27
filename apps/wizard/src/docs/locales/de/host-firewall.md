@@ -47,7 +47,21 @@ Ein einzelnes unzulässiges Paket kann ein falsches Ziel oder eine gefälschte Q
 
 ## Bestehende Installationen und Wiederherstellung
 
-Nach Vorbereitung des geprüften Checkouts und der nativen Abhängigkeiten installiert `system-bootstrapper firewall install` die aktuellen Units auf einem bestehenden Host. Ändert eine Nachfolgegeneration die verwalteten Units, aktualisiert der Installer die Durchsetzung mit der gewählten CLI und startet einen aktiven Steuerdienst mit dieser Laufzeit neu. Beim Systemstart kann der private Socket früh öffnen. Der Steuerdienst bearbeitet Anfragen, sobald die Richtlinie aktiv ist. Eine vorhandene Firewall mit unklarer Zuständigkeit bleibt erhalten. Für die bekannte Altrichtlinie gibt es einen eigenen Prüf- und Migrationsbefehl. Verwenden Sie die Hostkonsole, wenn kein zweiter Verwaltungszugang verfügbar ist.
+Nach Vorbereitung des geprüften Checkouts und der nativen Abhängigkeiten installiert `system-bootstrapper firewall install` die aktuellen Units auf einem bestehenden Host. Ändert eine Nachfolgegeneration die verwalteten Units, aktualisiert der Installer die Durchsetzung mit der gewählten CLI und startet einen aktiven Steuerdienst mit dieser Laufzeit neu. Beim Systemstart kann der private Socket früh öffnen. Der Steuerdienst bearbeitet Anfragen, sobald die Richtlinie aktiv ist.
+
+Die Plattform-Images lassen sich unabhängig von Node und CLI auf dem Host aktualisieren. Führen Sie vor dem Entfernen der alten Host-Laufzeit die Firewall-Einrichtung mit Node, CLI und Checkout des geprüften Nachfolgers aus. Verwenden Sie während des Wechsels dieselbe Speicherumgebung und denselben Konfigurationszustand.
+
+```bash
+sudo /opt/reviewed-runtime/node \
+  /opt/reviewed-runtime/cli/node_modules/@systembootstrapper/cli/dist/cli/main.js \
+  firewall install --checkout /absolute/reviewed-checkout \
+  --persistence-env /etc/system-bootstrapper/persistence.env
+sudo systemctl show system-bootstrapper-firewall.service -p ExecStart -p ExecStop
+sudo systemctl status system-bootstrapper-firewall-control.socket \
+  system-bootstrapper-firewall-fail2ban.service
+```
+
+Die Pfade dienen als Beispiele. Verwenden Sie die Root gehörende Laufzeit und den gewählten Quellcode Ihrer Installation. Prüfen Sie nach der Einrichtung den Pfad zur Nachfolger-CLI und rufen Sie den Firewall-Status im angemeldeten Wizard ab, bevor Sie den Vorgänger außer Betrieb nehmen. Nutzen Sie die Konsole oder behalten Sie die Angaben zur geschützten SSH-Sitzung bei. Eine vorhandene Firewall mit unklarer Zuständigkeit bleibt erhalten. Für die bekannte Altrichtlinie gibt es einen eigenen Prüf- und Migrationsbefehl. Verwenden Sie die Hostkonsole, wenn kein zweiter Verwaltungszugang verfügbar ist.
 
 ```bash
 sudo system-bootstrapper firewall migration-plan > /absolute/private/firewall-plan.json
@@ -70,3 +84,41 @@ node tests/firewall/namespace.js
 ```
 
 Die Prüfung setzt separate Benutzer-, Netzwerk- und Mount-Namensräume voraus. Sie verwendet ausschließlich ihre eigenen privaten Verbindungen und Adressen.
+
+### Neustart und Wechsel der Laufzeit prüfen
+
+Die Kandidaten-CI führt diese Prüfung nach der privaten nftables-Prüfung und vor dem Plattformstart aus. Sie prüft, aus welchem Quellstand und Job das Testimage stammt. Beide Laufzeitverzeichnisse im Gast werden aus dem kompilierten Kandidaten aufgebaut. Die Releaseprüfung verlangt den erfolgreichen Schritt und den versionierten Neustartbeleg des ursprünglichen Kandidaten. Beim Imagebau werden das signierte Ubuntu-Abbild und die genau passenden Kernelpakete vorbereitet. Der Gast startet per TCG in einem Container ohne Netzwerk von seinem privaten Testdatenträger.
+
+`tests/firewall/systemd-guest.js` prüft den Host-Lebenszyklus in einem separaten x86-64-QEMU-Gast ohne Netzwerk. Der Linux-Prüfrechner benötigt QEMU mit BIOS, `e2fsprogs` mit libarchive-Unterstützung, GNU tar mit XZ, Node und zwei CPU-Slots. Jeweils eine VM verwendet 896 MiB RAM und eine private, dünn belegte 2-GiB-Datei als Datenträger. Beide Startvorgänge haben ein Zeitlimit von je vier Minuten. Belegen Sie dieselbe Runner-Lease wie für die anderen Gastprüfungen. Der Gast erhält weder virtuelle Netzwerkkarte noch freigegebene Host-Dateisysteme oder Docker-Socket. Einen eigenen veth-Link verwendet er ausschließlich mit Dokumentationsadressen für erlaubte TCP-Verbindungen.
+
+Wählen Sie das Minimal-Cloud-Abbild für Ubuntu 26.04 mit dem Namen `amd64-root.tar.xz` und prüfen Sie die signierte SHA256-Liste. [Ubuntu-Cloud-Abbilder](https://cloud-images.ubuntu.com/minimal/releases/resolute/)
+
+Stellen Sie QEMU und Firmware aus der Distribution des Prüfrechners bereit. Verwenden Sie einen generischen Ubuntu-Kernel mit fest eingebautem virtio PCI, virtio block und ext4 sowie das exakt passende Modulverzeichnis. Legen Sie `ufw`, `fail2ban`, `nftables` und die vom Gast benötigten Abhängigkeiten als lokale `.deb`-Dateien bereit. Verwenden Sie den Paketstatus aus dem gewählten Gastabbild und den vorbereiteten Paketindex für Ubuntu 26.04. Folgende Befehle laden die Pakete in das Testverzeichnis. Auf dem Prüfrechner wird nichts installiert.
+
+```bash
+mkdir -p /absolute/fixture/debs /absolute/fixture/status
+archive=/absolute/fixture/ubuntu-26.04-minimal-cloudimg-amd64-root.tar.xz
+tar -xf "$archive" -C /absolute/fixture/status var/lib/dpkg/status
+apt-get -o Debug::NoLocking=1 \
+  -o Dir::State::status=/absolute/fixture/status/var/lib/dpkg/status \
+  -o Dir::Cache::archives=/absolute/fixture/debs \
+  --download-only --assume-yes --no-install-recommends \
+  install ufw fail2ban nftables iproute2 kmod procps
+```
+
+Bauen Sie den aktuellen Checkout und einen geprüften, Firewall-fähigen Vorgänger jeweils mit `npm --prefix apps/bootstrapper ci` und `npm --prefix apps/bootstrapper run build`. Für die Prüfung eines reinen Pfadwechsels können beide getrennten Laufzeitverzeichnisse aus demselben Checkout stammen. Geben Sie die absoluten Pfade zu den ausgewählten Eingaben an und starten Sie die Prüfung aus dem aktuellen Checkout. QEMU verwendet standardmäßig TCG. Auf einem Prüfrechner mit KVM setzen Sie `SYSTEM_TEST_GUEST_ACCELERATOR=kvm`.
+
+```bash
+SYSTEM_TEST_ISOLATED=1 \
+SYSTEM_TEST_GUEST_UBUNTU_ROOT="$archive" \
+SYSTEM_TEST_GUEST_APT_ARCHIVES=/absolute/fixture/debs \
+SYSTEM_TEST_GUEST_KERNEL=/absolute/fixture/vmlinuz-KERNEL_VERSION \
+SYSTEM_TEST_GUEST_MODULES=/absolute/fixture/modules/KERNEL_VERSION \
+SYSTEM_TEST_GUEST_QEMU=/usr/bin/qemu-system-x86_64 \
+SYSTEM_TEST_GUEST_BIOS=/usr/share/seabios/bios-256k.bin \
+SYSTEM_TEST_GUEST_FIRMWARE=/usr/share/qemu \
+SYSTEM_TEST_GUEST_PREDECESSOR=/absolute/previous-checkout \
+node tests/firewall/systemd-guest.js
+```
+
+Ein erfolgreicher Beleg vom Typ `system-firewall-host-reboot-v1` bestätigt den SSH-Zugangsschutz der Neuinstallation, natives UFW und den eigenen Fail2Ban-Dienst, den Dienst- und Systemneustart, absolute Sperrfristen, erhaltene SSH-Freigaben sowie den Wechsel der Laufzeit und die Rücknahme einer unbrauchbaren Nachfolger-Unit. Die Verbindungen von Docker, GitLab und Runnern über die öffentliche Domain prüft der vollständige Plattformkandidat.

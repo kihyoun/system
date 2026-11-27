@@ -47,7 +47,21 @@ systemd 유닛은 NestJS, Wizard, Docker와 독립적으로 정책을 적용합�
 
 ## 기존 설치와 복구
 
-검토된 체크아웃과 네이티브 호스트 의존 항목을 준비한 후 기존 호스트에서 `system-bootstrapper firewall install`로 유닛을 설치할 수 있습니다. 후속 세대 설치로 관리 유닛이 바뀌면 설치기가 선택한 CLI로 정책 적용 상태를 갱신하고 실행 중인 제어 서비스를 새 런타임으로 재시작합니다. 부팅 초기에 비공개 소켓이 열릴 수 있으며, 제어 서비스는 규칙 적용이 완료된 뒤 요청을 처리합니다. 소유 주체가 불분명한 기존 방화벽은 유지합니다. 지원하는 기존 정책에는 별도 검토 및 마이그레이션 명령이 있습니다. 다른 관리 경로가 없으면 호스트 콘솔에서 실행하세요.
+검토된 체크아웃과 네이티브 호스트 의존 항목을 준비한 후 기존 호스트에서 `system-bootstrapper firewall install`로 유닛을 설치할 수 있습니다. 후속 세대 설치로 관리 유닛이 바뀌면 설치기가 선택한 CLI로 정책 적용 상태를 갱신하고 실행 중인 제어 서비스를 새 런타임으로 재시작합니다. 부팅 초기에 비공개 소켓이 열릴 수 있으며, 제어 서비스는 규칙 적용이 완료된 뒤 요청을 처리합니다.
+
+플랫폼 이미지를 갱신하더라도 호스트의 Node 및 CLI 설치는 독립적으로 관리합니다. 이전 호스트 런타임을 제거하기 전에 검토한 후속 세대의 Node, CLI, 체크아웃으로 방화벽 설치 명령을 실행하세요. 전환 중에는 선택한 영구 저장소 환경과 구성 상태를 그대로 사용합니다.
+
+```bash
+sudo /opt/reviewed-runtime/node \
+  /opt/reviewed-runtime/cli/node_modules/@systembootstrapper/cli/dist/cli/main.js \
+  firewall install --checkout /absolute/reviewed-checkout \
+  --persistence-env /etc/system-bootstrapper/persistence.env
+sudo systemctl show system-bootstrapper-firewall.service -p ExecStart -p ExecStop
+sudo systemctl status system-bootstrapper-firewall-control.socket \
+  system-bootstrapper-firewall-fail2ban.service
+```
+
+경로는 예시입니다. 해당 설치에 선택된 root 소유 런타임과 소스를 사용하세요. 설치를 마친 후 후속 CLI 경로를 확인하고 인증된 Wizard에서 방화벽 상태를 조회한 다음 이전 런타임을 정리하세요. 점검 중에는 콘솔을 사용하거나 보호된 SSH 세션 정보를 유지하세요. 소유 주체가 불분명한 기존 방화벽은 유지합니다. 지원하는 기존 정책에는 별도 검토 및 마이그레이션 명령이 있습니다. 다른 관리 경로가 없으면 호스트 콘솔에서 실행하세요.
 
 ```bash
 sudo system-bootstrapper firewall migration-plan > /absolute/private/firewall-plan.json
@@ -70,3 +84,41 @@ node tests/firewall/namespace.js
 ```
 
 이 검사는 사용자, 네트워크 및 마운트 네임스페이스가 각각 분리되어 있어야 방화벽을 구성합니다. 자체 비공개 링크와 주소만 사용합니다.
+
+### 재부팅과 후속 런타임 검증
+
+후보 CI는 전용 nftables 검사를 마친 뒤 플랫폼 서비스를 시작하기 전에 호스트 수명 주기를 검증합니다. 테스트 이미지가 해당 소스와 작업에서 생성되었는지 확인합니다. 게스트의 두 런타임 경로에는 모두 후보 소스의 컴파일 결과를 설치합니다. 릴리스 검사에는 원래 후보의 성공한 검사 단계와 버전이 명시된 재부팅 검증 기록이 필요합니다. 검증 이미지 빌드 시 서명된 Ubuntu 입력과 정확히 일치하는 커널 패키지를 준비합니다. 네트워크가 없는 컨테이너에서 전용 테스트 디스크를 사용해 TCG로 부팅합니다.
+
+`tests/firewall/systemd-guest.js`는 오프라인 x86-64 QEMU 게스트에서 별도로 호스트 수명 주기를 검사합니다. Linux 검증 호스트에 QEMU와 BIOS, libarchive를 지원하는 `e2fsprogs`, XZ를 지원하는 GNU tar, Node 및 CPU 슬롯 두 개를 준비하세요. 한 번에 하나의 VM을 실행하며 메모리 896 MiB와 게스트 전용 2 GiB 희소 디스크를 사용합니다. 두 번 부팅하며 각 부팅에는 4분의 제한 시간이 있습니다. 같은 호스트에서 다른 게스트 검사에 쓰는 Runner 임대를 확보하세요. 게스트에는 가상 NIC, 공유 호스트 파일시스템, Docker 소켓이 없습니다. 자체 veth 링크에서 문서용 주소만 사용해 허용된 TCP 상태 확인 연결을 검사합니다.
+
+Ubuntu 26.04 Minimal Cloud의 `amd64-root.tar.xz` 이미지를 선택하고 서명된 SHA256 목록을 검증하세요. [Ubuntu 클라우드 이미지 릴리스](https://cloud-images.ubuntu.com/minimal/releases/resolute/)
+
+검증 호스트 배포판에서 제공하는 QEMU 실행 파일과 펌웨어를 준비하세요. virtio PCI, virtio block, ext4가 내장된 Ubuntu 범용 커널과 정확히 일치하는 모듈 디렉터리가 필요합니다. 선택한 루트 아카이브용 Ubuntu `ufw`, `fail2ban`, `nftables` 및 의존 패키지를 오프라인 `.deb` 파일로 준비합니다. 게스트의 패키지 상태와 준비된 Ubuntu 26.04 패키지 색인으로 필요한 파일을 확인하세요. 다음 명령은 검증 호스트에 패키지를 설치하지 않고 테스트 작업 디렉터리에 다운로드합니다.
+
+```bash
+mkdir -p /absolute/fixture/debs /absolute/fixture/status
+archive=/absolute/fixture/ubuntu-26.04-minimal-cloudimg-amd64-root.tar.xz
+tar -xf "$archive" -C /absolute/fixture/status var/lib/dpkg/status
+apt-get -o Debug::NoLocking=1 \
+  -o Dir::State::status=/absolute/fixture/status/var/lib/dpkg/status \
+  -o Dir::Cache::archives=/absolute/fixture/debs \
+  --download-only --assume-yes --no-install-recommends \
+  install ufw fail2ban nftables iproute2 kmod procps
+```
+
+현재 체크아웃과 방화벽을 지원하는 검토된 이전 체크아웃 각각에서 `npm --prefix apps/bootstrapper ci`와 `npm --prefix apps/bootstrapper run build`를 실행하세요. 런타임 경로 변경만 검사할 때는 현재 체크아웃으로 서로 독립적인 두 런타임 경로를 준비해도 됩니다. 검증에 사용할 입력의 절대 경로를 설정하고 현재 체크아웃에서 실행합니다. 기본 가속 방식은 TCG입니다. KVM을 구성한 검증 호스트에서는 `SYSTEM_TEST_GUEST_ACCELERATOR=kvm`을 지정할 수 있습니다.
+
+```bash
+SYSTEM_TEST_ISOLATED=1 \
+SYSTEM_TEST_GUEST_UBUNTU_ROOT="$archive" \
+SYSTEM_TEST_GUEST_APT_ARCHIVES=/absolute/fixture/debs \
+SYSTEM_TEST_GUEST_KERNEL=/absolute/fixture/vmlinuz-KERNEL_VERSION \
+SYSTEM_TEST_GUEST_MODULES=/absolute/fixture/modules/KERNEL_VERSION \
+SYSTEM_TEST_GUEST_QEMU=/usr/bin/qemu-system-x86_64 \
+SYSTEM_TEST_GUEST_BIOS=/usr/share/seabios/bios-256k.bin \
+SYSTEM_TEST_GUEST_FIRMWARE=/usr/share/qemu \
+SYSTEM_TEST_GUEST_PREDECESSOR=/absolute/previous-checkout \
+node tests/firewall/systemd-guest.js
+```
+
+성공한 `system-firewall-host-reboot-v1` 기록은 신규 설치의 SSH 접근 보호, 실제 UFW와 전용 Fail2Ban, systemd 서비스 재시작과 게스트 재부팅, 원래의 차단 만료 시각, 허용 목록 보존, 런타임 경로 변경 성공 및 사용할 수 없는 후속 유닛의 롤백을 확인합니다. Docker와 GitLab, Runner 및 공개 도메인의 연결은 전체 후보 플랫폼에서 검사하세요.
