@@ -16,10 +16,13 @@ const persisted = live + '/verified-before-reboot.json';
 const persistence = live + '/persistence.env';
 const base = 'system-bootstrapper-firewall';
 const nativeSocket = '/run/system-bootstrapper-firewall/fail2ban.sock';
+const hostJail = 'system-ssh';
+const gitlabJail = 'system-gitlab-ssh';
 const peer = '192.0.2.20';
 const device = '192.0.2.1';
 const manual = '198.51.100.10';
 const failedLogin = '198.51.100.20';
+const deniedPort = 8070;
 const awaitLimit = 40_000;
 const milestone = name => console.log('firewall-guest ' + name + ' at ' +
   fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0] + 's');
@@ -125,21 +128,32 @@ function addLink() {
   ip('-n', 'firewall-peer', 'link', 'set', 'fixture0', 'up');
 }
 
-async function health(generation) {
+async function health(generation, checkDenied = false) {
   const listener = spawn(generation + '/node', [__filename, '--listener'], { stdio: ['ignore', 'pipe', 'inherit'] });
   try {
     const [ready] = await once(listener.stdout, 'data', { signal: AbortSignal.timeout(5000) });
     assert.equal(String(ready), 'health-listeners-ready\n');
     const client = `const net=require('node:net');for(const port of [80,2222]){const socket=net.connect(port,'${device}');socket.setTimeout(2500,()=>socket.destroy(Error('health timeout')));let healthy=false;socket.once('data',row=>{healthy=String(row)==='fixture-health';socket.end();});socket.once('close',()=>{if(!healthy)process.exitCode=1;});}`;
     run('ip', ['netns', 'exec', 'firewall-peer', generation + '/node', '-e', client]);
+    if (checkDenied) {
+      const before = (await contact('stats')).blockedPackets;
+      const probe = `const socket=require('node:net').connect(${deniedPort},'${device}');
+        let blocked=false;
+        socket.setTimeout(1250,()=>{blocked=true;socket.destroy();});
+        socket.on('connect',()=>socket.destroy());
+        socket.on('error',()=>{process.exitCode=1;});
+        socket.once('close',()=>{if(!blocked)process.exitCode=1;});`;
+      run('ip', ['netns', 'exec', 'firewall-peer', generation + '/node', '-e', probe]);
+      assert((await contact('stats')).blockedPackets > before, 'the managed nftables rule counted the dropped packet');
+    }
   } finally {
     listener.kill();
   }
 }
 
-function contact(operation) {
+function contact(operation, input) {
   const { firewallControl } = require(successor + '/apps/bootstrapper/dist/modules/firewall/control');
-  return firewallControl(state, operation);
+  return firewallControl(state, operation, input);
 }
 
 async function control(expected) {
@@ -151,17 +165,46 @@ async function control(expected) {
   assert.equal(fs.readlinkSync('/proc/' + pid + '/exe'), expected + '/node');
 }
 
-function hasNativeWhitelist() {
-  return f2b('get', 'system-ssh', 'ignoreip').split(/[\s,]+/)
+function hasNativeWhitelist(jail = hostJail) {
+  return f2b('get', jail, 'ignoreip').split(/[\s,]+/)
     .some(entry => entry === peer || entry === peer + '/32');
 }
 
 async function reconcileJails(label) {
   await until(() => {
-    if (!f2b('status').includes('system-gitlab-ssh')) return false;
+    if (!activeJails().includes(gitlabJail)) return false;
     systemctl('start', base + '-refresh.service');
     return hasNativeWhitelist();
   }, label);
+}
+
+function activeJails() {
+  const list = /^.*Jail list:[ \t]*(.*)$/m.exec(f2b('status'));
+  assert(list, 'Fail2Ban did not report its active jail list');
+  return list[1].split(/[,\s]+/).filter(Boolean).sort();
+}
+
+function jailBans(jail) {
+  return f2b('get', jail, 'banip').split(/\s+/).filter(Boolean);
+}
+
+async function auditEvent(kind, address, source) {
+  const rows = await contact('logs', { kind, address });
+  assert.equal(rows.length, 1, 'expected a single ' + kind + ' event');
+  const [event] = rows;
+  assert.equal(event.kind, kind);
+  assert.equal(event.address, address);
+  assert.equal(event.source, source);
+  assert.match(event.id, /^[a-f0-9]{24,64}$/);
+  assert.equal(new Date(event.at).toISOString(), event.at);
+  return event;
+}
+
+function historicalEvents() {
+  return Promise.all([
+    auditEvent('manual-ban', manual, 'operator'),
+    auditEvent('automatic-ban', failedLogin, 'fail2ban'),
+  ]);
 }
 
 async function checkLayers(proof) {
@@ -181,47 +224,102 @@ async function checkLayers(proof) {
   }
   assert(bans.some(row => row.address === manual));
   assert(bans.some(row => row.address === failedLogin));
+  assert.deepEqual(await historicalEvents(), proof.events);
+}
+
+async function verifyUnban(proof) {
+  const runtime = successor + '/apps/bootstrapper/dist/modules/firewall';
+  const { FirewallKernel } = require(runtime + '/kernel');
+  const { parseFail2Ban } = require(runtime + '/layers');
+  const kernel = new FirewallKernel();
+  const jailBan = parseFail2Ban(f2b('get', gitlabJail, 'banip', '--with-time'))
+    .find(ban => ban.address === failedLogin);
+  assert.equal(jailBan?.expiresAt, proof.bans[failedLogin], 'Fail2Ban retained the original deadline');
+  const kernelBan = kernel.inspect().bans.find(ban => ban.address === failedLogin);
+  assert(kernelBan, 'the same address must be banned in nftables');
+  // Native remaining lifetimes round to seconds and are sampled after kernel restoration.
+  assert(Math.abs(Date.parse(kernelBan.expiresAt) - Date.parse(jailBan.expiresAt)) <= 3000);
+  assert.deepEqual(JSON.parse(await operate(successor, ['unban', failedLogin])), {
+    address: failedLogin, active: false,
+  });
+  await reconcileJails('checkpoint after unban');
+  assert.deepEqual(activeJails(), [gitlabJail, hostJail]);
+  for (const jail of [gitlabJail, hostJail]) {
+    assert(!jailBans(jail).includes(failedLogin), jail + ' kept the removed ban');
+  }
+  const nativeBans = kernel.inspect().bans;
+  assert(!nativeBans.some(ban => ban.address === failedLogin));
+  assert(nativeBans.some(ban => ban.address === manual), 'unrelated manual ban was changed');
+  const visible = await contact('banned');
+  assert(!visible.some(ban => ban.address === failedLogin));
+  assert.equal(visible.find(ban => ban.address === manual)?.expiresAt, proof.bans[manual]);
+  const unban = await auditEvent('unban', failedLogin, 'operator');
+  assert(unban.at >= proof.events[1].at);
+  assert(!proof.events.some(event => event.id === unban.id));
+  assert.deepEqual(await historicalEvents(), proof.events);
 }
 
 async function firstBoot() {
   const packageDir = '/opt/firewall-fixture/packages';
   const packages = fs.readdirSync(packageDir).map(name => path.join(packageDir, name));
+  // The fixture service and first-boot VM deadline bound this offline package install.
   run('dpkg', ['--force-unsafe-io', '--install', ...packages], {
-    timeout: 100_000,
+    timeout: 0,
     env: { ...process.env, DEBIAN_FRONTEND: 'noninteractive' },
   });
   systemctl('disable', '--now', 'fail2ban.service');
   fs.mkdirSync(state, { recursive: true, mode: 0o700 });
   fs.writeFileSync(persistence, 'PERSISTENCE_MODE=local\nPERSISTENT_MOUNT=/\nPERSISTENT_DIR=' + live + '\n', { mode: 0o600 });
   addLink();
-  run('ufw', ['allow', '8070/tcp', 'comment', 'original-fixture-rule']);
+  run('ufw', ['allow', deniedPort + '/tcp', 'comment', 'original-fixture-rule']);
   assert.throws(() => cli(previous, ['install'], {
     env: { ...process.env, SSH_CONNECTION: `${peer} 53000 ${device} 22` },
   }), /firewall-would-lock-out-ssh/);
   assert(!run('nft', ['list', 'tables']).includes('system_bootstrapper_firewall'));
   assert.match(run('ufw', ['status']), /^Status: inactive/);
   const gitlabLog = live + '/gitlab/logs/sshd/current';
-  fs.mkdirSync(path.dirname(gitlabLog), { recursive: true });
-  fs.writeFileSync(gitlabLog, '');
+  const alternateLog = live + '/gitlab/logs/gitlab-sshd/current';
+  assert(!fs.existsSync(gitlabLog) && !fs.existsSync(alternateLog));
   fw(previous, 'allow', '--network', peer + '/32', '--description', 'Fixture console management');
   await operate(previous, ['install']);
-  await until(() => /system-gitlab-ssh/.test(f2b('status')), 'scoped SSH and GitLab Fail2Ban jails');
-  systemctl('start', base + '-refresh.service');
-  await health(previous);
+  await until(() => f2b('ping').includes('pong') && activeJails().includes(hostJail),
+    'scoped Fail2Ban and host SSH jail without GitLab logs');
+  assert(!fs.existsSync(gitlabLog) && !fs.existsSync(alternateLog));
+  assert.equal(property(base + '-fail2ban.service', 'ActiveState'), 'active');
+  assert.deepEqual(activeJails(), [hostJail]);
+  const waiting = await contact('status');
+  assert.equal(waiting.installed, true);
+  assert.equal(waiting.state, 'active');
+  assert.equal(waiting.support.ufw, 'active');
+  assert.equal(waiting.support.fail2ban, 'waiting-for-gitlab-logs');
+  await health(previous, true);
   await control(previous);
+  milestone('enforcing-while-waiting-for-gitlab-logs');
+
+  fs.mkdirSync(path.dirname(gitlabLog), { recursive: true });
+  fs.writeFileSync(gitlabLog, '', { flag: 'wx' });
+  systemctl('start', base + '-refresh.service');
+  await reconcileJails('scoped GitLab SSH jail activated after its log appeared');
+  assert.deepEqual(activeJails(), [gitlabJail, hostJail]);
+  assert(hasNativeWhitelist(gitlabJail));
+  assert.equal((await contact('status')).support.fail2ban, 'active');
   milestone('initial-runtime-ready');
   const startBan = JSON.parse(await operate(previous, ['ban', manual]));
   const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
   const line = `${stamp} test-gitlab sshd[2376]: Failed password for invalid user fixture from ${failedLogin} port 50123 ssh2\n`;
   fs.appendFileSync(gitlabLog, line.repeat(3));
-  await until(() => f2b('get', 'system-gitlab-ssh', 'banip').split(/\s+/).includes(failedLogin), 'GitLab SSH failure detection');
+  await until(() => jailBans(gitlabJail).includes(failedLogin), 'GitLab SSH failure detection');
   systemctl('start', base + '-refresh.service');
   const bans = Object.fromEntries((await contact('banned')).map(row => [row.address, row.expiresAt]));
   assert.equal(bans[manual], startBan.expiresAt);
   assert(bans[failedLogin]);
   const whitelist = (await contact('status')).policy.whitelist;
   assert.equal(whitelist[0].network, peer);
-  const proof = { bans, whitelist, bootId: fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() };
+  const events = await historicalEvents();
+  assert.equal(events[0].at, startBan.createdAt);
+  const proof = {
+    bans, whitelist, events, bootId: fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(),
+  };
   await checkLayers(proof);
   milestone('native-ban-readback');
   systemctl('restart', base + '-fail2ban.service');
@@ -274,6 +372,8 @@ async function secondBoot() {
   await checkLayers(proof);
   await health(successor);
   await control(successor);
+  await verifyUnban(proof);
+  milestone('reboot-history-and-native-unban-verified');
   console.log('\n' + JSON.stringify({ format: 'system-firewall-host-reboot-v1', freshSshGuard: true,
     nativeUfw: true, nativeFail2Ban: true, successorRuntime: true, rejectedRuntimeRolledBack: true,
     restarted: true, rebooted: true, originalBanExpiry: true, whitelistPreserved: true,
@@ -297,7 +397,7 @@ async function main() {
     return;
   }
   if (process.argv[2] === '--listener') {
-    const servers = [80, 2222].map(port => net.createServer(socket => socket.end('fixture-health')).listen(port, device));
+    const servers = [80, 2222, deniedPort].map(port => net.createServer(socket => socket.end('fixture-health')).listen(port, device));
     await Promise.all(servers.map(server => once(server, 'listening')));
     console.log('health-listeners-ready');
     return;
@@ -311,7 +411,8 @@ async function main() {
     }
   } catch (error) {
     console.error(error.stack ?? String(error));
-    console.error(run('journalctl', ['-u', base + '.service', '-u', base + '-control.service', '-u', base + '-fail2ban.service', '--no-pager', '-n', '50']));
+    console.error(run('journalctl', ['-u', base + '.service', '-u', base + '-control.service', '-u', base + '-fail2ban.service',
+      '-u', base + '-refresh.service', '--no-pager', '-n', '50']));
     systemctl('--no-block', 'poweroff');
   }
 }

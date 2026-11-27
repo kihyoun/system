@@ -3,6 +3,7 @@ import path from 'node:path';
 import { nativeProcess, type ProcessRunner } from '../../common/runtime/process';
 import { cliPath } from '../../common/runtime/installationPaths';
 import { firewallRequire } from './address';
+import { sshJails } from './layers';
 import { controlPath } from './control';
 import type { FirewallOrigin, FirewallService } from './firewall.service';
 import { firewallTable, renderFirewall } from './rules';
@@ -362,22 +363,42 @@ export class FirewallProvisioning {
       changed = true;
     }
 
-    if (
-      changed &&
-      this.command([
-        'list-units',
-        '--no-legend',
-        '--no-pager',
-        '--state=active',
-        base + '-fail2ban.service',
-      ])
-        .split(/\s+/)
-        .includes(base + '-fail2ban.service')
-    ) {
-      this.processAdapter.run('fail2ban-client', ['-s', service.layers.socket, 'reload'], {
-        timeout: 20000,
-        maxBuffer: 1024 * 1024,
-      });
+    const unit = base + '-fail2ban.service';
+    const active = this.command(['list-units', '--no-legend', '--no-pager', '--state=active', unit])
+      .split(/\s+/)
+      .includes(unit);
+
+    if (!active) {
+      return;
     }
+
+    const client = (args: string[]) =>
+      this.processAdapter
+        .run('fail2ban-client', ['-c', directory, '-s', service.layers.socket, ...args], {
+          timeout: 20000,
+          maxBuffer: 1024 * 1024,
+          env: { ...process.env, LANG: 'C', LC_ALL: 'C' },
+        })
+        .stdout.trim();
+
+    if (changed || !this.jailsMatch(client, selected)) {
+      client(['reload']);
+    }
+  }
+
+  private jailsMatch(client: (args: string[]) => string, gitlabLog?: string): boolean {
+    const status = /^.*Jail list:[ \t]*(.*)$/m.exec(client(['status']));
+    firewallRequire(status, 'firewall-fail2ban-jails-unconfirmed');
+    const actual = status[1].split(/[,\s]+/).filter(Boolean);
+    const expected = gitlabLog ? sshJails : sshJails.slice(0, 1);
+
+    if (actual.length !== expected.length || !expected.every((jail) => actual.includes(jail))) {
+      return false;
+    }
+
+    return (
+      !gitlabLog ||
+      client(['get', sshJails[1], 'logpath']) === 'Current monitored log file(s):\n`- ' + gitlabLog
+    );
   }
 }

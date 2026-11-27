@@ -266,6 +266,83 @@ test('a previously imported Fail2Ban ticket cannot extend an original kernel exp
   assert.deepEqual(f.run('banned').map((ban)=>ban.expiresAt),[next.expiresAt]);
 });
 
+test('Fail2Ban reload uses the scoped configuration and reconciles lost acknowledgements', t => {
+  const { FirewallProvisioning } = require(source + 'provision');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'firewall-jail-reload-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (name, ...args) => {
+    const stat = lstat(name, ...args);
+    if (stat?.isFile() && typeof name === 'string' && name.startsWith(root + '/')) stat.uid = 0;
+    return stat;
+  });
+
+  const checkout = path.resolve(__dirname, '../..');
+  const live = path.join(root, 'live');
+  const state = path.join(live, 'configuration');
+  const directory = path.join(root, 'etc/system-bootstrapper/firewall/fail2ban');
+  const include = path.join(directory, 'jail.d/system-gitlab-ssh.conf');
+  const socket = path.join(root, 'fail2ban.sock');
+  const service = { store: { state, directory: path.join(state, '.firewall') }, layers: { socket } };
+  const unit = 'system-bootstrapper-firewall-fail2ban.service';
+  const reloads = [];
+  const result = stdout => ({ stdout, stderr: '', status: 0 });
+  let running = false, monitored, failure;
+  const provision = new FirewallProvisioning({
+    run(binary, args) {
+      if (binary === 'systemctl') {
+        assert.deepEqual(args, ['list-units', '--no-legend', '--no-pager', '--state=active', unit]);
+        return result(running ? unit : '');
+      }
+      assert.equal(binary, 'fail2ban-client');
+      assert.deepEqual(args.slice(0, 4), ['-c', directory, '-s', socket]);
+      const command = args.slice(4);
+      if (command[0] === 'status') {
+        return result('Status\n`- Jail list: system-ssh' + (monitored ? ', system-gitlab-ssh' : ''));
+      }
+      if (command[0] === 'get') {
+        assert.deepEqual(command, ['get', 'system-gitlab-ssh', 'logpath']);
+        return result('Current monitored log file(s):\n`- ' + monitored);
+      }
+      assert.deepEqual(command, ['reload']);
+      reloads.push(args);
+      if (failure === 'before') throw Error('reload failed before applying');
+      monitored = /^logpath = (.+)$/m.exec(fs.readFileSync(include, 'utf8'))?.[1];
+      if (failure === 'after') throw Error('reload applied but reply was lost');
+      return result('OK');
+    },
+  }, root);
+  const prepare = () => provision.prepareJails(checkout, service);
+  const log = name => {
+    const filename = path.join(live, 'gitlab/logs', name, 'current');
+    fs.mkdirSync(path.dirname(filename), { recursive: true });
+    fs.writeFileSync(filename, '');
+    return filename;
+  };
+
+  prepare();
+  running = true;
+  prepare();
+  assert.equal(reloads.length, 0, 'the host-only startup needs no reload');
+  const fallback = log('sshd');
+  failure = 'before';
+  assert.throws(prepare, /before applying/);
+  assert(fs.readFileSync(include, 'utf8').includes(fallback));
+  failure = undefined;
+  prepare();
+  assert.equal(monitored, fallback);
+  assert.equal(reloads.length, 2, 'matching file bytes do not suppress a necessary reload');
+  prepare();
+  assert.equal(reloads.length, 2);
+  const preferred = log('gitlab-sshd');
+  failure = 'after';
+  assert.throws(prepare, /reply was lost/);
+  assert.equal(monitored, preferred);
+  failure = undefined;
+  prepare();
+  assert.equal(reloads.length, 3, 'the actual accepted configuration needs no duplicate reload');
+});
+
 test('candidate host reboot uses its source-bound verifier without native host access', async (t) => {
   const { runHost } = require('../e2e/firewall-native');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'firewall-candidate-host-'));
