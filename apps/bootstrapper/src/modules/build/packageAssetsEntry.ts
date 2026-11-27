@@ -1,9 +1,9 @@
 import 'reflect-metadata';
-import path from 'node:path';
+import { checkoutRoot } from '../../common/runtime/installationPaths';
 import { NestFactory } from '@nestjs/core';
 import { BuildModule } from './build.module';
 import { PackageAssetsService } from './packageAssets.service';
-export async function packageAssetsMain(root = path.resolve(__dirname, '../../..')): Promise<void> {
+export async function packageAssetsMain(root = checkoutRoot()): Promise<void> {
   const app = await NestFactory.createApplicationContext(BuildModule, { logger: false });
   try {
     app.get(PackageAssetsService).package(root);

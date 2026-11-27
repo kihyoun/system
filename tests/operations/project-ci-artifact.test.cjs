@@ -1,8 +1,8 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto');
 const {execFileSync}=require('node:child_process');
-const {readCliArtifact,validateCliCompanion}=require('../../dist/modules/project-ci/cliArtifact');
-const source=require('../../dist/modules/source-preparation/wizardSource.service');
+const {readCliArtifact,validateCliCompanion}=require('../../apps/bootstrapper/dist/modules/project-ci/cliArtifact');
+const source=require('../../apps/bootstrapper/dist/modules/source-preparation/wizardSource.service');
 const hash=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 function fixture(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'project-cli-artifact-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return root;}
 test('companion checks exact package bytes, source, version and regular npm entry before use',t=>{
@@ -21,7 +21,7 @@ test('snapshot v3 binds one separate regular CLI package while retaining committ
  const write=(name,bytes)=>{const p=path.join(root,name);fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,bytes);};
  git('init');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
  for(const [name,content]of Object.entries({'wizard/package.json':'{}','wizard/src/api/Helper.tsx':'public','wizard/.gitlab-ci.yml':'stages: [test]','wizard/.gitlab/producer-v3.json':JSON.stringify({version:3,cliArtifact:source.cliArtifactPath,buildProfile:'node24-vite8-cli-v7'})}))write(name,content);
- for(const relative of require('../../dist/modules/project-ci/cliRecipe').cliRecipeFiles)write('templates/project-bootstrap/wizard-build/cli-v7/'+relative,'committed input '+relative);
+ for(const relative of require('../../apps/bootstrapper/dist/modules/project-ci/cliRecipe').cliRecipeFiles)write('templates/project-bootstrap/wizard-build/cli-v7/'+relative,'committed input '+relative);
  git('add','wizard','templates');git('commit','-m','Committed source');const revision=git('rev-parse','HEAD'),tree=git('rev-parse','HEAD^{tree}');
  const pkg=path.join(root,'package-input'),output=path.join(root,'package-output');fs.mkdirSync(output);
  write('package-input/package.json',JSON.stringify({name:'@systembootstrapper/cli',version:'2.0.0',bin:{'system-bootstrapper':'dist/cli/main.js'},files:['dist','assets']}));
@@ -32,7 +32,7 @@ test('snapshot v3 binds one separate regular CLI package while retaining committ
  try{
   const snapshot=source.pack(root);assert.equal(snapshot.version,3);assert.equal(snapshot.cliArtifact.sha256,receipt.sha256);
   assert.equal(snapshot.files.filter(file=>file.path===source.cliArtifactPath).length,1);
-  for(const relative of require('../../dist/modules/project-ci/cliRecipe').cliRecipeFiles)assert.equal(Buffer.from(snapshot.files.find(file=>file.path==='.gitlab/build-v3/'+relative).content,'base64').toString(),'committed input '+relative);
+  for(const relative of require('../../apps/bootstrapper/dist/modules/project-ci/cliRecipe').cliRecipeFiles)assert.equal(Buffer.from(snapshot.files.find(file=>file.path==='.gitlab/build-v3/'+relative).content,'base64').toString(),'committed input '+relative);
   assert(!snapshot.files.some(file=>file.path.startsWith('.system-bootstrapper/build-v3/')),'Native producer inputs must not occupy managed recipe paths');
   assert(Buffer.from(snapshot.files.find(file=>file.path===source.cliArtifactPath).content,'base64').equals(fs.readFileSync(filename)));
   assert.deepEqual(source.verifyCommitted(root,snapshot),snapshot);
@@ -47,7 +47,7 @@ test('v3 scan omission covers only the exact frozen historical recipe and licens
  const root=fixture(t),base='templates/project-bootstrap/wizard-build/typed-v6/runtime/',producer='wizard/.gitlab/producer-v3.json';
  const names=[base+'project-ci.cjs',base+'LICENSES.txt',producer],entries=names.map(name=>({name,type:'blob',mode:'100644'}));
  for(const name of names){const target=path.join(root,name);fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,name===producer?'{}':fs.readFileSync(path.resolve(__dirname,'../..',name)));}
- const {verifiedGeneratedArtifacts}=require('../../dist/modules/ci/generatedArtifactPolicy');
+ const {verifiedGeneratedArtifacts}=require('../../apps/bootstrapper/dist/modules/ci/generatedArtifactPolicy');
  const result=verifiedGeneratedArtifacts(root,entries);assert.equal(result.length,1);assert.equal(result[0].path,base+'project-ci.cjs');assert.equal(result[0].generator,'immutable node24-vite8-typed-v6 recipe');
  fs.appendFileSync(path.join(root,base+'LICENSES.txt'),'changed');assert.throws(()=>verifiedGeneratedArtifacts(root,entries),/license differs/);
  fs.copyFileSync(path.resolve(__dirname,'../..',base+'LICENSES.txt'),path.join(root,base+'LICENSES.txt'));
@@ -55,8 +55,8 @@ test('v3 scan omission covers only the exact frozen historical recipe and licens
 });
 
 test('native preview evidence hashes large CLI bytes without widening the normal response budget',async()=>{
- const {PreviewEvidence}=require('../../dist/modules/gitlab-provision/previewEvidence');
- const {cliRepositoryPath,repositoryFileHash,cliFileRoute}=require('../../dist/modules/project-ci/cliFileEvidence');
+ const {PreviewEvidence}=require('../../apps/bootstrapper/dist/modules/gitlab-provision/previewEvidence');
+ const {cliRepositoryPath,repositoryFileHash,cliFileRoute}=require('../../apps/bootstrapper/dist/modules/project-ci/cliFileEvidence');
  const bytes=Buffer.alloc(5*1024*1024,0x81),row={content:bytes.toString('base64')};
  const route='projects/7/repository/files/'+encodeURIComponent(cliRepositoryPath)+'?ref='+'a'.repeat(40);
  assert(cliFileRoute(route));assert(!cliFileRoute(route.replace('a'.repeat(40),'main')));assert(cliFileRoute(route.replace('a'.repeat(40),'main'),false));
@@ -66,7 +66,7 @@ test('native preview evidence hashes large CLI bytes without widening the normal
  await assert.rejects(new PreviewEvidence({projectIds:[7]},async()=>row).read(route.replace(encodeURIComponent(cliRepositoryPath),encodeURIComponent('.gitlab/other.bin'))),/GitLab request failed/);
  await assert.rejects(new PreviewEvidence({projectIds:[7]},async()=>digest).read(route),/evidence-invalid/);
  assert.throws(()=>repositoryFileHash('.gitlab/other.bin',digest),/evidence-invalid/);
- const {GitlabNativeApiService}=require('../../dist/modules/gitlab-provision/nativeApi.service');let call;
+ const {GitlabNativeApiService}=require('../../apps/bootstrapper/dist/modules/gitlab-provision/nativeApi.service');let call;
  const api=new GitlabNativeApiService({async run(binary,args,options){call={binary,args,options};return JSON.stringify(row)+'\nBOOTSTRAPPER_HTTP_STATUS:200';}});
  const result=await api.request({checkout:'/fixture',containerId:'a'.repeat(64)},'fixture','GET',route);
  assert.deepEqual(result.value,row);assert.equal(call.args[call.args.indexOf('--max-filesize')+1],String(12*1024*1024));
@@ -74,7 +74,7 @@ test('native preview evidence hashes large CLI bytes without widening the normal
 });
 
 test('selected companion installs offline and exposes only the ordinary named CLI',{skip:!process.env.SYSTEM_CLI_ARTIFACT},t=>{
- const {selectedCliArtifact}=require('../../dist/modules/project-ci/cliArtifact');const artifact=selectedCliArtifact();const root=fixture(t),prefix=path.join(root,'installed');
+ const {selectedCliArtifact}=require('../../apps/bootstrapper/dist/modules/project-ci/cliArtifact');const artifact=selectedCliArtifact();const root=fixture(t),prefix=path.join(root,'installed');
  execFileSync('npm',['install','--offline','--ignore-scripts','--no-audit','--no-fund','--no-package-lock','--prefix',prefix,process.env.SYSTEM_CLI_ARTIFACT],{env:{PATH:process.env.PATH,HOME:root},timeout:60000,stdio:['ignore','pipe','pipe']});
  const command=path.join(prefix,'node_modules/.bin/system-bootstrapper');
  assert.equal(execFileSync(command,['--version'],{env:{PATH:process.env.PATH,HOME:root},timeout:15000,encoding:'utf8'}).trim(),artifact.version);

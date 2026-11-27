@@ -64,9 +64,11 @@ export function check(values: readonly string[], provenance: CaProvenance): numb
   return values.length;
 }
 
-export function verifyBundle(checkout: string): { certificates: number; bundleSha256: string } {
-  const directory = path.join(checkout, 'config/ca'),
-    provenance = readCaProvenance(directory);
+export function verifyBundle(
+  checkout: string,
+  directory = path.join(checkout, 'config/ca'),
+): { certificates: number; bundleSha256: string } {
+  const provenance = readCaProvenance(directory);
   const bytes = fs.readFileSync(path.join(directory, provenance.bundle));
 
   if (crypto.createHash('sha256').update(bytes).digest('hex') !== provenance.sha256) {
@@ -83,8 +85,9 @@ export function verifySystem(
   checkout: string,
   environment: NodeJS.ProcessEnv = process.env,
   execArguments = process.execArgv,
+  directory = path.join(checkout, 'config/ca'),
 ) {
-  const provenance = readCaProvenance(path.join(checkout, 'config/ca'));
+  const provenance = readCaProvenance(directory);
   const file = environment.SSL_CERT_FILE || '/etc/ssl/certs/ca-certificates.crt';
   const flags = [...(environment.NODE_OPTIONS || '').split(/\s+/), ...execArguments];
 

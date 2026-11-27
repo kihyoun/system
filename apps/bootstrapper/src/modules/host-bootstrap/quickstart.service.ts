@@ -1,6 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
+import { materializeInstalledPayload } from '../../common/publicPayload';
+import { checkoutRoot, sourceBootstrapperRoot } from '../../common/runtime/installationPaths';
+import {
+  isMonorepoSourceLayout,
+  sourceWizardPath,
+  sourceWizardPaths,
+} from '../../common/runtime/sourceLayout';
 import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
 import { HostInstallService, privateFile, reference } from '../host/install';
 import { readNpmReceipt } from '../release/npmIdentity';
@@ -14,7 +21,7 @@ export class QuickstartService {
     readonly child: LifecycleProcess = new ManagedChildProcess(),
     readonly ubuntu = new UbuntuHostService(),
     readonly installer = new HostInstallService(),
-    readonly packageRoot = path.resolve(__dirname, '../../..'),
+    readonly packageRoot = checkoutRoot(),
     readonly request: typeof fetch = fetch,
     readonly preflight = new QuickstartPreflightService(),
   ) {}
@@ -32,7 +39,7 @@ export class QuickstartService {
 
     if (
       selected.format !== 'system-accepted-release-v1' ||
-      source?.sourceLayout !== 'system-monorepo-v1' ||
+      !isMonorepoSourceLayout(source?.sourceLayout) ||
       !/^https:\/\/github\.com\/[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+\.git$/.test(
         source.repository || '',
       ) ||
@@ -78,10 +85,15 @@ export class QuickstartService {
     ]);
     const git = async (...args: string[]) => (await run('git', ['-C', checkout, ...args])).trim();
 
+    const wizardPath = sourceWizardPath(source.sourceLayout);
+    const packageDestination = sourceBootstrapperRoot(checkout);
+
     if (
       (await git('rev-parse', 'HEAD')) !== source.revision ||
       (await git('rev-parse', 'HEAD^{tree}')) !== source.tree ||
-      (await git('ls-tree', 'HEAD', 'wizard')) !== `040000 tree ${source.wizardSourceTree}\twizard`
+      (await git('ls-tree', 'HEAD', ...sourceWizardPaths)) !==
+        `040000 tree ${source.wizardSourceTree}\t${wizardPath}` ||
+      (source.sourceLayout === 'system-monorepo-v2') !== (packageDestination !== checkout)
     ) {
       throw Error('Accepted source tree mismatch.');
     }
@@ -89,7 +101,7 @@ export class QuickstartService {
     // The package was hash-checked before its first execution. Reuse those exact
     // compiled bytes and bundled dependencies, without a second build/download.
     for (const name of ['dist', 'node_modules', 'assets']) {
-      const destination = path.join(checkout, name),
+      const destination = path.join(packageDestination, name),
         origin = path.join(this.packageRoot, name);
 
       if (
@@ -101,6 +113,11 @@ export class QuickstartService {
 
       fs.cpSync(origin, destination, { recursive: true, errorOnExist: true, force: false });
     }
+
+    if (packageDestination !== checkout) {
+      materializeInstalledPayload(this.packageRoot, packageDestination);
+    }
+
     await this.installer.install(
       {
         controller,

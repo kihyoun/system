@@ -1,13 +1,23 @@
-import { createPublicPayload, verifyPublicPayload } from '../../common/publicPayload';
+import {
+  createPublicPayload,
+  stagePublicPayload,
+  verifyPublicPayload,
+} from '../../common/publicPayload';
+import { sourceResourcePath } from '../../common/runtime/checkoutLayout';
+import { sourceCheckoutRoot } from '../../common/runtime/installationPaths';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Injectable } from '@nestjs/common';
 /** Packages shared runtime assets; evidence policies compile with the application. */
 @Injectable()
 export class PackageAssetsService {
-  package(root: string): void {
-    if (!path.isAbsolute(root)) {
+  package(root: string, checkout = sourceCheckoutRoot(root)): void {
+    if (!path.isAbsolute(root) || !path.isAbsolute(checkout)) {
       throw Error('absolute-package-root-required');
+    }
+
+    if (checkout !== root) {
+      stagePublicPayload(checkout, root, sourceResourcePath, true);
     }
 
     fs.rmSync(path.join(root, 'assets/project-bootstrap/preview-setup'), {

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { checkoutResource } from '../../common/runtime/checkoutLayout';
 import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
 export type BuildCaLayout = 'system' | 'project';
 export const publicCaSha256 = '796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe';
@@ -30,13 +31,17 @@ export class BuildToolsService {
     // Managed project recipes keep their installed CA location independently of
     // the System source tree. The adapter selects a contract, never a fallback.
     const caDirectory =
-      layout === 'system' ? 'config/ca' : layout === 'project' ? 'bootstrapper/ca' : undefined;
+      layout === 'system'
+        ? checkoutResource(checkout, 'config/ca')
+        : layout === 'project'
+          ? path.join(checkout, 'bootstrapper/ca')
+          : undefined;
 
     if (!caDirectory) {
       throw Error('Unknown build CA layout.');
     }
 
-    const bundle = fs.readFileSync(path.join(checkout, caDirectory, 'cacert-2026-10-20.crt'));
+    const bundle = fs.readFileSync(path.join(caDirectory, 'cacert-2026-10-20.crt'));
 
     if (crypto.createHash('sha256').update(bundle).digest('hex') !== publicCaSha256) {
       throw Error('Reviewed public CA bundle hash mismatch.');

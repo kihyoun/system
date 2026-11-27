@@ -2,7 +2,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
 import { environmentAssignments } from '../../common/runtime/environmentAssignments';
-import { checkoutRoot } from '../../common/runtime/installationPaths';
+import { checkoutRoot, sourceBootstrapperRoot } from '../../common/runtime/installationPaths';
 import { nativeProcess, type ProcessRunner } from '../../common/runtime/process';
 import { HostInstallService, acceptedMetadata, requireValue, writePrivate } from '../host/install';
 import { readPrivateInput } from '../host/privateInput';
@@ -467,7 +467,7 @@ export class CliInstallationService {
         );
       } else {
         requireValue(
-          packageRoot === input.checkout ||
+          packageRoot === sourceBootstrapperRoot(input.checkout) ||
             JSON.stringify(this.host.source(packageRoot)) === JSON.stringify(source),
           'cli-package-source-mismatch',
         );

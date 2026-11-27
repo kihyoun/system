@@ -1,9 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import path from 'node:path';
+import { checkoutResource } from '../../common/runtime/checkoutLayout';
+import { checkoutPath } from '../../common/runtime/installationPaths';
 import * as policy from '../../common/caPolicy.mjs';
 export type { CaProvenance } from '../../common/caPolicy.mjs';
 export const certificates = policy.certificates;
-export function readCaProvenance(directory = path.resolve(__dirname, '../../../config/ca')) {
+export function readCaProvenance(directory = checkoutPath('config/ca')) {
   return policy.readCaProvenance(directory);
 }
 export function check(values: readonly string[], provenance = readCaProvenance()): number {
@@ -13,7 +14,7 @@ export function check(values: readonly string[], provenance = readCaProvenance()
 @Injectable()
 export class CaVerificationService {
   bundle(checkout: string) {
-    return policy.verifyBundle(checkout);
+    return policy.verifyBundle(checkout, checkoutResource(checkout, 'config/ca'));
   }
 
   system(
@@ -21,6 +22,11 @@ export class CaVerificationService {
     environment: NodeJS.ProcessEnv = process.env,
     execArguments = process.execArgv,
   ) {
-    return policy.verifySystem(checkout, environment, execArguments);
+    return policy.verifySystem(
+      checkout,
+      environment,
+      execArguments,
+      checkoutResource(checkout, 'config/ca'),
+    );
   }
 }

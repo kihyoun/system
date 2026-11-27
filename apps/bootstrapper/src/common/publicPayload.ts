@@ -171,6 +171,76 @@ function regular(root: string, relative: string): Buffer {
 
   return fs.readFileSync(current);
 }
+/** Copy only approved regular files, retaining their runtime names and permissions. */
+export function stagePublicPayload(
+  source: string,
+  destination: string,
+  sourcePath: (relative: string) => string,
+  notices = false,
+): void {
+  for (const name of publicPackagePayload) {
+    const relative = sourcePath(name);
+    writePublicFile(destination, name, regular(source, relative), modeOf(source, relative));
+  }
+
+  if (notices) {
+    for (const name of ['LICENSE', 'README.md', 'wizard/LICENSE', 'wizard/README.md']) {
+      const relative = sourcePath(name);
+      const entry = fs.lstatSync(path.join(source, relative), { throwIfNoEntry: false });
+
+      if (!entry && name.startsWith('wizard/')) {
+        continue;
+      }
+
+      writePublicFile(destination, name, regular(source, relative), modeOf(source, relative));
+    }
+  }
+}
+
+/** Recover the canonical runtime paths from an installed, already accepted npm package. */
+export function materializeInstalledPayload(packageRoot: string, destination: string): void {
+  for (const file of verifyPublicPayload(packageRoot)) {
+    const mode = fs.lstatSync(path.join(packageRoot, file.path), { throwIfNoEntry: false })?.mode;
+    writePublicFile(destination, file.path, file.content, (mode ?? 0o644) & 0o777);
+  }
+}
+
+function modeOf(root: string, relative: string): number {
+  return fs.statSync(path.join(root, relative)).mode & 0o777;
+}
+
+function writePublicFile(root: string, relative: string, bytes: Buffer, mode: number): void {
+  const filename = path.join(root, relative);
+  let current = root;
+  for (const part of relative.split('/').slice(0, -1)) {
+    current = path.join(current, part);
+    const entry = fs.lstatSync(current, { throwIfNoEntry: false });
+
+    if (!entry) {
+      fs.mkdirSync(current);
+    } else if (!entry.isDirectory() || entry.isSymbolicLink()) {
+      throw Error('public-payload-regular-directory-required');
+    }
+  }
+  const existing = fs.lstatSync(filename, { throwIfNoEntry: false });
+
+  if (existing && (!existing.isFile() || existing.nlink !== 1)) {
+    throw Error('public-payload-regular-file-required');
+  }
+
+  const fd = fs.openSync(
+    filename,
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW,
+    mode,
+  );
+  try {
+    fs.writeFileSync(fd, bytes);
+    fs.fchmodSync(fd, mode);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** Build-time manifest creation reads only explicit public source paths. */
 export function createPublicPayload(root: string): PublicPayloadManifest {
   return {

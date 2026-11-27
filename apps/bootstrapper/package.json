@@ -7,10 +7,10 @@
     "build": "tsc && node dist/modules/build/packageAssetsEntry.js",
     "check": "tsc --noEmit",
     "lint": "eslint src",
-    "test": "node --test tests/operations/*.test.cjs",
+    "test": "node --test ../../tests/operations/*.test.cjs",
     "start": "node dist/cli/main.js api",
-    "format": "prettier --config .prettierrc --ignore-path .prettierignore --write \"src/**/*.{ts,tsx,mts}\"",
-    "format:check": "prettier --config .prettierrc --ignore-path .prettierignore --check \"src/**/*.{ts,tsx,mts}\""
+    "format": "prettier --config ../../.prettierrc --ignore-path .prettierignore --write \"src/**/*.{ts,tsx,mts}\"",
+    "format:check": "prettier --config ../../.prettierrc --ignore-path .prettierignore --check \"src/**/*.{ts,tsx,mts}\""
   },
   "keywords": [],
   "author": "",

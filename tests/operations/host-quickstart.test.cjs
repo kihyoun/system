@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {QuickstartService}=require('../../dist/modules/host-bootstrap/quickstart.service');
-const {hash,integrity}=require('../../dist/modules/release/npmIdentity');
+const {QuickstartService}=require('../../apps/bootstrapper/dist/modules/host-bootstrap/quickstart.service');
+const {hash,integrity}=require('../../apps/bootstrapper/dist/modules/release/npmIdentity');
 function fixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'quickstart-native-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const source={repository:'https://github.com/example/system.git',revision:'a'.repeat(40),tree:'b'.repeat(40),sourceLayout:'system-monorepo-v1',wizardSourceTree:'c'.repeat(40)};
@@ -12,7 +12,7 @@ function fixture(t){
  // Exercise the actual package policy's relative dependencies after placement,
  // rather than accepting a checkout whose entrypoints cannot load their assets.
  fs.mkdirSync(path.join(pkg,'dist/modules/release'),{recursive:true});
- fs.cpSync(path.join(__dirname,'../../dist/modules/release'),path.join(pkg,'dist/modules/release'),{recursive:true});
+ fs.cpSync(path.join(__dirname,'../../apps/bootstrapper/dist/modules/release'),path.join(pkg,'dist/modules/release'),{recursive:true});
  return {root,source,value,manifest,checkout,pkg};
 }
 test('accepted source verified before runtime placement and native install, followed by real readiness contract',async t=>{
@@ -43,7 +43,7 @@ test('readiness rejects unauthenticated sync and respects cancellation',async()=
 });
 
 test('public bootstrap verifies accepted artifact before handing off to Nest',async t=>{
- const shell=fs.readFileSync(path.join(__dirname,'../../tools/quickstart/quickstart.sh'),'utf8');
+ const shell=fs.readFileSync(path.join(__dirname,'../../infrastructure/quickstart/quickstart.sh'),'utf8');
  const source=shell.split("<<'SYSTEM_QUICKSTART_JS'\n")[1].split('\nSYSTEM_QUICKSTART_JS')[0];
  const quick=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
  const original=global.fetch;
@@ -88,4 +88,53 @@ test('public bootstrap verifies accepted artifact before handing off to Nest',as
  assert(marker>source.indexOf("if (mode === 'runtime')"));
  assert(marker<source.indexOf("run([entry,'host-bootstrap','quickstart'"));
  assert(source.includes("'--artifact',retainedArtifact"));
+});
+
+test('nested accepted source verifies the nested Wizard tree and places offline runtime under its app',async t=>{
+ const f=fixture(t),checkoutRoot=path.resolve(__dirname,'../..'),packageRoot=path.join(checkoutRoot,'apps/bootstrapper');
+ const {stagePublicPayload,verifyPublicPayload}=require('../../apps/bootstrapper/dist/common/publicPayload');
+ stagePublicPayload(packageRoot,f.pkg,name=>name);
+ fs.copyFileSync(path.join(packageRoot,'assets/public-runtime.json'),path.join(f.pkg,'assets/public-runtime.json'));
+ f.value.version='2.1.0';f.source.sourceLayout='system-monorepo-v2';
+ f.value.quickstart.cli.version=f.value.version;f.value.quickstart.cli.filename='systembootstrapper-cli-2.1.0.tgz';
+ fs.writeFileSync(f.manifest,JSON.stringify(f.value));
+ const nested=path.join(f.checkout,'apps/bootstrapper');
+ let installed=false, mixed=false;
+ const child={async run(binary,args){
+   assert.equal(binary,'git');
+   if(args.includes('clone')){fs.mkdirSync(nested,{recursive:true});fs.writeFileSync(path.join(nested,'package.json'),'{}');}
+   if(args.includes('HEAD^{tree}'))return f.source.tree;
+   if(args.includes('ls-tree')){
+     assert.deepEqual(args.slice(-2),['wizard','apps/wizard']);
+     const entry=`040000 tree ${f.source.wizardSourceTree}\tapps/wizard`;
+     return mixed ? entry+`\n040000 tree ${f.source.wizardSourceTree}\twizard` : entry;
+   }
+   return args.includes('HEAD')?f.source.revision:'';
+ }};
+ const installer={async install(_inputs,checkout){
+   installed=true;assert.equal(checkout,f.checkout);
+   for(const name of ['dist','node_modules','assets']){
+     assert.equal(fs.readFileSync(path.join(nested,name,'accepted'),'utf8'),'exact');
+     assert(!fs.existsSync(path.join(checkout,name)));
+   }
+   assert.deepEqual(verifyPublicPayload(nested),verifyPublicPayload(packageRoot));
+ }};
+ const service=new QuickstartService(child,{async install(){}},installer,f.pkg,async url=>new Response(url.endsWith('configuration')?'<html>fixture</html>':'',{status:url.endsWith('configuration')?200:401}),{async check(){}});
+ await service.install(f.checkout,f.manifest,{});assert(installed);
+ fs.rmSync(f.checkout,{recursive:true});mixed=true;installed=false;
+ await assert.rejects(service.install(f.checkout,f.manifest,{}),/source tree mismatch/);
+ assert(!installed);assert(!fs.existsSync(path.join(nested,'dist')));
+});
+
+test('checkout configuration recognizes historical, flat native and nested native release layouts',t=>{
+ const f=fixture(t);
+ const {checkoutConfiguration,checkoutUpgradeGraph,releaseLayout}=require('../../apps/bootstrapper/dist/common/runtime/checkoutLayout');
+ for(const [version,config,graph] of [['1.2.0','system','bootstrapper'],['2.0.1','config/system','config/releases'],['2.1.0','infrastructure/system','infrastructure/releases']]){
+   fs.writeFileSync(path.join(f.root,'VERSION'),version+'\n');
+   assert.equal(checkoutConfiguration(f.root,'system','.docker.env.example'),path.join(f.root,config,'.docker.env.example'));
+   assert.equal(checkoutUpgradeGraph(f.root),path.join(f.root,graph,'upgrade-paths.json'));
+   assert.equal(releaseLayout(version),version==='1.2.0'?'historical':'native');
+ }
+ fs.writeFileSync(path.join(f.root,'VERSION'),'99.0.0\n');
+ assert.throws(()=>checkoutConfiguration(f.root,'system','file'),/unsupported-checkout-layout-version/);
 });

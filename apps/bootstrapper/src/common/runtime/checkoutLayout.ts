@@ -2,10 +2,57 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const historicalVersions = new Set(['1.0.0', '1.1.0', '1.1.1', '1.1.2', '1.1.3', '1.2.0']);
+const nativeVersions = new Set(['2.0.0', '2.0.1', '2.1.0']);
+export const bootstrapperSourceDirectory = 'apps/bootstrapper';
+
+const sourceFiles = new Map([
+  ['package.json', bootstrapperSourceDirectory + '/package.json'],
+  ['package-lock.json', bootstrapperSourceDirectory + '/package-lock.json'],
+  ['tsconfig.json', bootstrapperSourceDirectory + '/tsconfig.json'],
+  ['eslint.config.mjs', bootstrapperSourceDirectory + '/eslint.config.mjs'],
+  ['containers/bootstrapper/Dockerfile', bootstrapperSourceDirectory + '/Dockerfile.runtime'],
+  ['containers/controller/Dockerfile', bootstrapperSourceDirectory + '/Dockerfile.controller'],
+]);
+
+const sourceDirectories = new Map([
+  ['src', bootstrapperSourceDirectory + '/src'],
+  ['config', 'infrastructure'],
+  ['tools', 'infrastructure'],
+  ['wizard', 'apps/wizard'],
+]);
+
+/** Map the established runtime resource names to tracked source paths. */
+export function sourceResourcePath(relative: string): string {
+  const file = sourceFiles.get(relative);
+
+  if (file) {
+    return file;
+  }
+
+  const [first, ...remaining] = relative.split('/');
+  const directory = sourceDirectories.get(first);
+  return directory ? [directory, ...remaining].join('/') : relative;
+}
+
+/** Recognize a source checkout independently of its currently staged package version. */
+export function hasNestedSource(checkout: string): boolean {
+  return (
+    fs
+      .lstatSync(path.join(checkout, bootstrapperSourceDirectory, 'package.json'), {
+        throwIfNoEntry: false,
+      })
+      ?.isFile() === true
+  );
+}
+
+/** Locate a source resource in a current, older, or projected runtime tree. */
+export function checkoutResource(checkout: string, relative: string): string {
+  return path.join(checkout, hasNestedSource(checkout) ? sourceResourcePath(relative) : relative);
+}
 
 /** Only explicitly supported releases define a source checkout layout. */
 export function releaseLayout(version: string): 'historical' | 'native' | undefined {
-  if (version === '2.0.0' || version === '2.0.1') {
+  if (nativeVersions.has(version)) {
     return 'native';
   }
 
@@ -16,15 +63,20 @@ export function releaseLayout(version: string): 'historical' | 'native' | undefi
   return undefined;
 }
 
-/** Select the declared layout of this exact checkout; never infer it from missing assets. */
-export function checkoutLayout(root: string): 'historical' | 'native' {
-  const layout = releaseLayout(fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim());
+function selectedLayout(root: string) {
+  const version = fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim();
+  const layout = releaseLayout(version);
 
-  if (layout) {
-    return layout;
+  if (!layout) {
+    throw Error('unsupported-checkout-layout-version');
   }
 
-  throw Error('unsupported-checkout-layout-version');
+  return { version, layout };
+}
+
+/** Select the declared layout of this exact checkout. */
+export function checkoutLayout(root: string): 'historical' | 'native' {
+  return selectedLayout(root).layout;
 }
 
 export function checkoutConfiguration(
@@ -32,13 +84,19 @@ export function checkoutConfiguration(
   component: 'system' | 'gitlab',
   ...parts: string[]
 ): string {
-  return path.join(root, checkoutLayout(root) === 'native' ? 'config' : '', component, ...parts);
+  const { version, layout } = selectedLayout(root);
+  const directory =
+    layout === 'historical' ? '' : version === '2.1.0' ? 'infrastructure' : 'config';
+  return path.join(root, directory, component, ...parts);
 }
 
 export function checkoutUpgradeGraph(root: string): string {
-  return path.join(
-    root,
-    checkoutLayout(root) === 'native' ? 'config/releases' : 'bootstrapper',
-    'upgrade-paths.json',
-  );
+  const { version, layout } = selectedLayout(root);
+  const directory =
+    layout === 'historical'
+      ? 'bootstrapper'
+      : version === '2.1.0'
+        ? 'infrastructure/releases'
+        : 'config/releases';
+  return path.join(root, directory, 'upgrade-paths.json');
 }

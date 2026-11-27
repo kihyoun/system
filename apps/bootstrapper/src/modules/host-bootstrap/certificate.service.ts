@@ -1,3 +1,4 @@
+import { bootstrapperRuntimeRoot } from '../../common/runtime/installationPaths';
 import { Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -335,7 +336,10 @@ export class HostCertificateService {
       fs.symlinkSync(state, host);
     }
 
-    const entry = path.join(checkout, 'dist/modules/host-bootstrap/entry.js');
+    const entry = path.join(
+      bootstrapperRuntimeRoot(checkout),
+      'dist/modules/host-bootstrap/entry.js',
+    );
     fs.chmodSync(entry, 0o755);
     for (const name of ['system-certbot', 'system-install-certificate']) {
       const destination = this.host('usr/local/sbin/' + name);

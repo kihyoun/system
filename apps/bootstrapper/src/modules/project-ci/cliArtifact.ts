@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { nativeProcess, type ProcessRunner } from '../../common/runtime/process';
 import { maxCliArtifactBytes } from './cliFileEvidence';
+import { sourceBootstrapperRoot } from '../../common/runtime/installationPaths';
 import { verifyPublicPayload } from '../../common/publicPayload';
 
 export interface CliCompanion {
@@ -116,7 +117,8 @@ export function createCliArtifact(
     path.isAbsolute(root) && path.isAbsolute(directory),
     'absolute-cli-package-paths-required',
   );
-  verifyPublicPayload(root);
+  const packageRoot = sourceBootstrapperRoot(root);
+  verifyPublicPayload(packageRoot);
   const git = (revision: string) =>
     runner
       .run('git', ['-c', 'safe.directory=' + root, '-C', root, 'rev-parse', revision], {
@@ -139,7 +141,7 @@ export function createCliArtifact(
       (!env.CI_COMMIT_SHA || env.CI_COMMIT_SHA === sourceRevision),
     'cli-package-source-required',
   );
-  const metadata = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as {
+  const metadata = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8')) as {
     version: string;
   };
   const retained = path.join(directory, `systembootstrapper-cli-${metadata.version}.tgz`);
@@ -171,7 +173,7 @@ export function createCliArtifact(
       ? { pipelineId: Number(env.CI_PIPELINE_ID), packageJobId: Number(env.CI_JOB_ID) }
       : {}),
   };
-  fs.writeFileSync(path.join(root, 'assets/source.json'), JSON.stringify(source) + '\n');
+  fs.writeFileSync(path.join(packageRoot, 'assets/source.json'), JSON.stringify(source) + '\n');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'system-cli-pack-'));
   try {
@@ -180,7 +182,7 @@ export function createCliArtifact(
         'npm',
         ['pack', '--offline', '--ignore-scripts', '--json', '--pack-destination', directory],
         {
-          cwd: root,
+          cwd: packageRoot,
           env: { PATH: env.PATH, HOME: home },
           timeout: 120000,
           maxBuffer: 4 * 1024 ** 2,
@@ -191,7 +193,9 @@ export function createCliArtifact(
     const packed = result[0] as { filename?: string; files?: { path: string }[] };
     ensure(
       packed.filename === `systembootstrapper-cli-${metadata.version}.tgz` &&
-        packed.files?.every((file) => !file.path.startsWith(path.relative(root, directory) + '/')),
+        packed.files?.every(
+          (file) => !file.path.startsWith(path.relative(packageRoot, directory) + '/'),
+        ),
       'recursive-cli-package-refused',
     );
     const filename = path.join(directory, packed.filename),

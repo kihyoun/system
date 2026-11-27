@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { sourceCheckoutRoot } from '../../common/runtime/installationPaths';
 import { HostInspectionService } from './inspection.service';
 import { inspectHost } from './inspectionCli';
 import 'reflect-metadata';
@@ -200,7 +201,7 @@ if (require.main === module) {
       'system-web': 'install-certificate',
     };
   const args = commands[alias]
-    ? [commands[alias], '--checkout', path.resolve(__dirname, '../../..'), ...process.argv.slice(2)]
+    ? [commands[alias], '--checkout', sourceCheckoutRoot(), ...process.argv.slice(2)]
     : process.argv.slice(2);
   void main(args).catch((error) => {
     console.error(

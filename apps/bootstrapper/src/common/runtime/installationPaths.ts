@@ -1,6 +1,7 @@
 import path from 'node:path';
+import { bootstrapperSourceDirectory, hasNestedSource } from './checkoutLayout';
 
-/** Source and compiled modules share one repository/package root. */
+/** The compiled package and installed runtime keep their own resource root. */
 export function checkoutRoot(): string {
   return path.resolve(__dirname, '../../..');
 }
@@ -9,12 +10,26 @@ export function checkoutPath(...parts: string[]): string {
   return path.join(checkoutRoot(), ...parts);
 }
 
-export function cliPath(checkout = checkoutRoot()): string {
+export function sourceBootstrapperRoot(checkout: string): string {
+  return hasNestedSource(checkout) ? path.join(checkout, bootstrapperSourceDirectory) : checkout;
+}
+
+export function sourceCheckoutRoot(runtimeRoot = checkoutRoot()): string {
+  const parent = path.resolve(runtimeRoot, '../..');
+  return sourceBootstrapperRoot(parent) === runtimeRoot ? parent : runtimeRoot;
+}
+
+/** Prefer the executing image's flat package for its own runtime checkout. */
+export function bootstrapperRuntimeRoot(checkout = checkoutRoot()): string {
   if (!path.isAbsolute(checkout)) {
     throw Error('absolute-checkout-required');
   }
 
-  return path.join(checkout, 'dist/cli/main.js');
+  return checkout === checkoutRoot() ? checkout : sourceBootstrapperRoot(checkout);
+}
+
+export function cliPath(checkout = checkoutRoot()): string {
+  return path.join(bootstrapperRuntimeRoot(checkout), 'dist/cli/main.js');
 }
 
 export function cliArguments(
