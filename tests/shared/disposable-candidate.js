@@ -117,15 +117,15 @@ class Candidate {
     if(spec.sourceRevision!==undefined&&!/^[a-f0-9]{40}$/.test(spec.sourceRevision))throw Error('invalid-candidate-source-revision');
     if(spec.readinessMilliseconds!==undefined && (!Number.isInteger(spec.readinessMilliseconds) || spec.readinessMilliseconds<1000 || spec.readinessMilliseconds>1200000)) throw new Error('invalid-readiness-budget');
     if (!/^[a-z0-9./:_-]+@sha256:[a-f0-9]{64}$/.test(spec.daemonImage || '')) throw new Error('digest-pinned-daemon-required');
-    const roles = ['candidate','wizard','gitlab','runner','nginx'];
+    const roles = options.cleanupOnly?['candidate']:['candidate','wizard','gitlab','runner','nginx'];
     if (!spec.images || Object.keys(spec.images).sort().join() !== roles.sort().join()) throw new Error('five-image-roles-required');
     for (const image of Object.values(spec.images)) {
-      if (!/^sha256:[a-f0-9]{64}$/.test(image.id || '') || !path.isAbsolute(image.archive || '')) throw new Error('invalid-image-input');
+      if (!/^sha256:[a-f0-9]{64}$/.test(image?.id || '') || !path.isAbsolute(image?.archive || '')) throw new Error('invalid-image-input');
     }
     for(const [role,image] of Object.entries(spec.supportImages || {})) {
       if(!['helper','previousGitlab','previousRunner','previousHelper','previousController','previousWizard','proxy'].includes(role) || !/^sha256:[a-f0-9]{64}$/.test(image.id || '') || !path.isAbsolute(image.archive || '')) throw new Error('invalid-support-image');
     }
-    this.spec=spec; this.exec=options.docker || docker;
+    this.spec=spec; this.exec=options.docker || docker;this.cleanupOnly=options.cleanupOnly===true;
     this.request=options.request || ((url,requestOptions)=>{
       const selected=new URL(url);
       if(spec.guidedPreviewAcceptance===true&&selected.protocol==='https:') {
@@ -233,6 +233,7 @@ class Candidate {
   }
 
   async start() {
+    const cleanupProof=this.spec.cleanupImages&&!this.spec.restore?require('../e2e/cleanup-native'):undefined;
     await this.stage('private-daemon',async()=>{
       const network=await this.create('network',['network','create',...(this.spec.guidedPreviewAcceptance===true?[]:['--internal']),'--label',LABEL+'='+this.id,this.name]);
       const volume=await this.create('volume',['volume','create','--label',LABEL+'='+this.id,this.name]);
@@ -243,7 +244,8 @@ class Candidate {
         '--mount','type=volume,source='+volume+',target=/var/lib/docker',...backupMount,
         '--add-host','registry.candidate.test:127.0.0.1','--add-host','gitlab.candidate.test:127.0.0.1',
         '--env','DOCKER_TLS_CERTDIR=',this.spec.daemonImage,'dockerd','--host=unix:///var/run/docker.sock',
-        '--insecure-registry','registry.candidate.test','--insecure-registry','registry.candidate.test:5050']);
+        '--insecure-registry','registry.candidate.test','--insecure-registry','registry.candidate.test:5050',
+        ...(cleanupProof?['--label='+cleanupProof.marker+'='+this.id]:[])]);
       await this.call(['start',this.daemon]);
       await this.wait(async()=>{await this.inner(['info','--format','{{.ID}}']);return true;},90000);
       // All HTTP probes execute inside the owned daemon; publish no outer port.
@@ -274,6 +276,8 @@ class Candidate {
         await this.inner(['tag',this.spec.supportImages.previousHelper.id,'candidate-helper:under-test']);
       }
     });
+    if(cleanupProof)await this.stage('cleanup-native-controlled-growth',()=>cleanupProof.run(this));
+    if(this.cleanupOnly)return;
     await this.stage('bootstrap',async()=>{
       if(this.spec.restore)return require('../e2e/recovery').bootstrapRestore(this);
       let config=configuration(this.spec.example,this.secrets);
@@ -446,7 +450,7 @@ delivery-gate:
           return ['failed','canceled','skipped','success'].includes(pipeline.status);
         },300000);
         const jobs=await this.api('/projects/'+project.id+'/pipelines/'+pipeline.id+'/jobs',token);
-        this.evidence={projectId:project.id,pipelineId:pipeline.id,pipelineStatus:pipeline.status,jobs:jobs.map(job=>({id:job.id,name:job.name,status:job.status,failureReason:job.failure_reason,runnerId:job.runner?.id,duration:job.duration,queuedSeconds:job.queued_duration,startedAt:job.started_at,finishedAt:job.finished_at}))};
+        this.evidence={...this.evidence,projectId:project.id,pipelineId:pipeline.id,pipelineStatus:pipeline.status,jobs:jobs.map(job=>({id:job.id,name:job.name,status:job.status,failureReason:job.failure_reason,runnerId:job.runner?.id,duration:job.duration,queuedSeconds:job.queued_duration,startedAt:job.started_at,finishedAt:job.finished_at}))};
         if(pipeline.status!=='success') {
           for(const job of jobs.filter(item=>item.status==='failed')) {
             let diagnostics;
@@ -460,7 +464,7 @@ delivery-gate:
         const proof=jobs.find(job=>job.name==='registry-round-trip');
         const artifact=await this.api('/projects/'+project.id+'/jobs/'+proof.id+'/artifacts/proof.txt',token);
         if(artifact!=='candidate-registry-ok')throw new Error('candidate-artifact-mismatch');
-        this.evidence={projectId:project.id,pipelineId:pipeline.id,jobs:jobs.map(job=>({id:job.id,name:job.name,status:job.status,runnerId:job.runner.id,duration:job.duration,queuedSeconds:job.queued_duration,startedAt:job.started_at,finishedAt:job.finished_at}))};
+        this.evidence={...this.evidence,projectId:project.id,pipelineId:pipeline.id,jobs:jobs.map(job=>({id:job.id,name:job.name,status:job.status,runnerId:job.runner.id,duration:job.duration,queuedSeconds:job.queued_duration,startedAt:job.started_at,finishedAt:job.finished_at}))};
       });
       await this.stage('deliberate-failure-blocks-delivery',async()=>{
         const content=`stages: [verify, deliver]
@@ -588,7 +592,7 @@ delivery-must-not-run:
       images:this.spec?.images ? Object.fromEntries(Object.entries(this.spec.images).map(([role,image])=>[role,image.id])) : undefined,
       ...(this.spec?.sourceLayout==='system-monorepo-v1'?{sourceLayout:this.spec.sourceLayout,sourceTree:this.spec.sourceTree,wizardSourceTree:this.spec.wizardSourceTree}:{}),
       daemonImage:this.spec?.daemonImage,sourceRevision:this.spec?.sourceRevision,ciIdentity:ciIdentity(this.spec?.ciIdentity),guidedPreviewReceipt:this.guidedPreviewReceipt,evidence:this.evidence,fullAcceptance:this.spec?.fullAcceptance===true,
-      acceptance:this.spec?.fullAcceptance===true?'explicit-private-platform-scenarios; see individual stage outcomes':'lifecycle-and-http-smoke-only'};
+      acceptance:this.cleanupOnly?'private-daemon-cleanup-only':this.spec?.fullAcceptance===true?'explicit-private-platform-scenarios; see individual stage outcomes':'lifecycle-and-http-smoke-only'};
     atomicReplace(path.join(directory,'results.json'),JSON.stringify(safe,null,2),io,platform);
     atomicReplace(path.join(directory,'junit.xml'),'<?xml version="1.0"?><testsuite name="disposable-candidate" tests="'+this.results.length+'" failures="'+this.results.filter(x=>x.status==='failed').length+'">'+this.results.map(x=>'<testcase name="'+x.name+'">'+(x.status==='failed'?'<failure message="stage failed; inspect sanitized JSON"/>':'')+'</testcase>').join('')+'</testsuite>',io,platform);
   }
@@ -612,6 +616,7 @@ function recover(report,exec=docker) {
   const images=Object.fromEntries(Object.entries(report.images||{}).filter(([role,id])=>
     ['candidate','wizard','gitlab','runner','nginx'].includes(role)&&/^sha256:[a-f0-9]{64}$/.test(id)).map(([role,id])=>[role,{id}]));
   const evidence={};
+  if(report.evidence?.cleanupNative){const clean=require('../e2e/cleanup-native').sanitize(report.evidence.cleanupNative);if(clean)evidence.cleanupNative=clean;}
   if(report.evidence?.backupObserverDisconnectVerified===true)evidence.backupObserverDisconnectVerified=true;
   for(const key of ['projectId','pipelineId','failurePipelineId']) if(Number.isInteger(report.evidence?.[key])&&report.evidence[key]>0)evidence[key]=report.evidence[key];
   if(['success','failed','skipped','canceled'].includes(report.evidence?.pipelineStatus))evidence.pipelineStatus=report.evidence.pipelineStatus;
@@ -635,7 +640,7 @@ function recover(report,exec=docker) {
   if(report.evidence?.guidedPreview){const clean=require('../../dist/modules/release/guidedPreviewEvidence').sanitize(report.evidence.guidedPreview);if(clean)evidence.guidedPreview=clean;}
   if(report.evidence?.gitlabUpgrade){const clean=require('../e2e/gitlab-upgrade').sanitizeEvidence(report.evidence.gitlabUpgrade);if(clean)evidence.gitlabUpgrade=clean;}
   if(report.evidence?.gitlabUpgradeFailure){const clean=require('../e2e/public-upgrade').sanitizeGitlabFailure(report.evidence.gitlabUpgradeFailure);if(clean)evidence.gitlabUpgradeFailure=clean;}
-  Object.assign(instance,{id:report.runId,name,resources:report.resources,results,exec,
+  Object.assign(instance,{id:report.runId,name,resources:report.resources,results,exec,cleanupOnly:report.acceptance==='private-daemon-cleanup-only',
     startedAt:typeof report.startedAt==='string'&&Number.isFinite(Date.parse(report.startedAt))?Date.parse(report.startedAt):undefined,
     evidence:Object.keys(evidence).length?evidence:undefined,
     guidedPreviewReceipt:require('../../dist/modules/release/publicationRuntime').createPublicationRuntime(require('../../config/gitlab/security-release.json')).evidence.sanitizeGuidedReceipt(report.guidedPreviewReceipt),

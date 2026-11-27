@@ -3,6 +3,12 @@
 // alone would also admit a credential shaped like a hyphenated error string.
 const publicUpgrade = require('../e2e/public-upgrade-diagnostics.json');
 const REASONS = new Set([
+  ...Object.values(require('../e2e/cleanup-native').failureCodes),
+  'cleanup-native-private-owner-required',
+  'cleanup-native-private-network-required',
+  'cleanup-native-exact-image-unavailable',
+  'cleanup-native-daemon-identity-unavailable',
+  'cleanup-native-evidence-invalid',
   ...['initialize', 'restore-original', 'plan', 'apply', 'status', 'recover',
     'gitlab-prepare', 'gitlab-plan', 'gitlab-promote', 'gitlab-status', 'gitlab-abort', 'gitlab-rollback'].flatMap(operation =>
     [...Object.values(publicUpgrade.errors), ...Object.values(publicUpgrade.dockerOperations),

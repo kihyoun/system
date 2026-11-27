@@ -64,8 +64,15 @@ async function main() {
     instance.report(path.dirname(path.resolve(process.argv[3])));
     process.exitCode=ok?0:1; return;
   }
-  if(process.argv.length!==3) throw new Error('spec-required');
-  const spec=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+  const cleanupOnly=process.argv[2]==='cleanup-native'&&process.argv.length===4;
+  if(!cleanupOnly&&process.argv.length!==3) throw new Error('spec-required');
+  const spec=JSON.parse(fs.readFileSync(process.argv[cleanupOnly?3:2],'utf8'));
+  if(cleanupOnly){
+    require('./cleanup-native').validate(spec.cleanupImages);
+    // A standalone proof never starts platform services or uses outside peers.
+    for(const key of Object.keys(spec))if(!['daemonImage','images','cleanupImages'].includes(key))delete spec[key];
+    spec.images={candidate:spec.images?.candidate};
+  }
   for(const image of Object.values({...spec.images,...spec.supportImages})) {
     const stat=fs.lstatSync(image.archive);
     if(!stat.isFile() || stat.isSymbolicLink()) throw new Error('regular-image-archives-required');
@@ -79,13 +86,13 @@ async function main() {
     console.log('[candidate] '+name+': '+status+(Number.isFinite(milliseconds)?' ('+milliseconds+' ms)':'')+
       (reason?' '+reason:'')+(systemCode?' '+systemCode:''));
   };
-  const candidate=new Candidate(spec,{checkpoint:instance=>instance.report(reportDirectory(instance)),progress});
+  const candidate=new Candidate(spec,{checkpoint:instance=>instance.report(reportDirectory(instance)),progress,cleanupOnly});
   candidate.report(reportDirectory(candidate));
   console.log('Disposable candidate run: '+candidate.id);
   const cancel=()=>{candidate.canceled=true;};
   process.on('SIGINT',cancel); process.on('SIGTERM',cancel);
   let failed=false;const ownership={};
-  try {await scenario(candidate,reportDirectory,ownership);}
+  try {if(cleanupOnly)await candidate.start();else await scenario(candidate,reportDirectory,ownership);}
   catch { failed=true; console.error('Disposable candidate failed; see sanitized stage report.'); }
   finally {
     if(!candidate.cleanup()) failed=true;

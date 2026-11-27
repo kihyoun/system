@@ -1,0 +1,114 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const {randomBytes}=require('node:crypto');
+const {execFileSync}=require('node:child_process');
+
+const nodeImage='node:24.22.0-alpine3.24@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f';
+const imageId=/^sha256:[a-f0-9]{64}$/;
+const marker='org.system-bootstrapper.cleanup-fixture';
+const ownership='com.system-bootstrapper.test-run';
+const failureCodes=Object.fromEntries(['daemon','lease','build','protected','cli','inventory','sweep','capacity','retire']
+  .map(step=>['cleanup-native-proof-'+step,'cleanup-native-proof-'+step]));
+
+function references(){
+  return {node:nodeImage,buildkit:require('../../dist/modules/project-ci/deliveryPolicy').buildkitImage};
+}
+
+function prepare(output,execute=(args,options)=>execFileSync('docker',args,options)){
+  const descriptor='{{if .Descriptor}}{{.Descriptor.Digest}}{{end}}';
+  const inspect=(reference,format)=>execute(['image','inspect','--format',format,reference],
+    {encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:20000}).trim();
+  const images={};
+  for(const [role,reference] of Object.entries(references())){
+    const [,repository,,digest]=/^([^:@]+)(:[^@]+)?@(sha256:[a-f0-9]{64})$/.exec(reference)||[];
+    assert(repository,'cleanup-native-image-pin-invalid');
+    execute(['image','pull',reference],{stdio:'inherit',timeout:180000});
+    const id=inspect(reference,'{{.Id}}');
+    assert(imageId.test(id)&&inspect(reference,descriptor)===digest,'cleanup-native-oci-image-handoff-required');
+    // Containerd saves named tags with their OCI descriptor. The temporary
+    // tag must retain the original repository so offline repo@digest resolves.
+    const tag=repository+':system-cleanup-handoff-'+randomBytes(12).toString('hex');
+    const archive=path.resolve(output,'cleanup-'+role+'.tar');
+    try {
+      execute(['image','tag',reference,tag],{stdio:'ignore',timeout:20000});
+      assert.equal(inspect(tag,descriptor),digest,'cleanup-native-image-descriptor-changed');
+      execute(['image','save','--output',archive,tag],{stdio:'inherit',timeout:180000});
+      fs.chmodSync(archive,0o600);
+      images[role]={id,archive};
+    } finally {
+      const listed=execute(['image','ls','--no-trunc','--filter','reference='+tag,'--format','{{.ID}}'],
+        {encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:20000}).trim();
+      if(listed){
+        assert.equal(inspect(tag,'{{.Id}}'),id,'cleanup-native-image-tag-changed');
+        execute(['image','rm','--no-prune',tag],{stdio:'ignore',timeout:20000});
+      }
+    }
+  }
+  return images;
+}
+
+function validate(images){
+  assert(images&&Object.keys(images).sort().join()===Object.keys(references()).sort().join(),
+    'cleanup-native-two-pinned-images-required');
+  for(const image of Object.values(images)){
+    assert(imageId.test(image?.id||'')&&path.isAbsolute(image?.archive||''),'cleanup-native-invalid-image-input');
+    const stat=fs.lstatSync(image.archive);
+    assert(stat.isFile()&&!stat.isSymbolicLink(),'cleanup-native-image-archive-required');
+  }
+}
+
+async function run(candidate){
+  const {id,name,daemon,resources,spec}=candidate;
+  assert(!spec.restore&&/^[a-f0-9]{24}$/.test(id)&&name==='system-candidate-'+id,'cleanup-native-private-owner-required');
+  const owned=kind=>resources.find(item=>item.kind===kind&&item.name===name)?.id;
+  assert(owned('container')===daemon&&/^[a-f0-9]{64}$/.test(daemon)&&owned('volume')===name&&
+    /^[a-f0-9]{64}$/.test(owned('network')||''),'cleanup-native-private-owner-required');
+  const container=JSON.parse(await candidate.call(['container','inspect',daemon]))[0];
+  assert(container?.Id===daemon&&container.Name==='/'+name&&container.Config.Labels?.[ownership]===id&&
+    container.Config.Image===spec.daemonImage&&container.State.Running&&container.HostConfig.Privileged&&
+    container.Config.Cmd?.includes('--host=unix:///var/run/docker.sock')&&container.Config.Cmd?.includes('--label='+marker+'='+id)&&
+    !Object.keys(container.HostConfig.PortBindings||{}).length&&
+    container.Mounts?.every(mount=>mount.Type==='volume'&&
+      ((mount.Name===name&&mount.Destination==='/var/lib/docker')||
+       (mount.Name===candidate.backupOwner?.name&&mount.Destination==='/seed-device')))&&
+    container.Mounts.some(mount=>mount.Name===name&&mount.Destination==='/var/lib/docker'),
+  'cleanup-native-private-owner-required');
+  const network=JSON.parse(await candidate.call(['network','inspect',owned('network')]))[0];
+  assert(network?.Id===owned('network')&&network.Labels?.[ownership]===id&&
+    Object.keys(container.NetworkSettings.Networks||{}).length===1&&
+    container.NetworkSettings.Networks?.[name]?.NetworkID===network.Id&&
+    (!candidate.cleanupOnly||network.Internal===true),'cleanup-native-private-network-required');
+
+  validate(spec.cleanupImages);
+  for(const [role,reference] of Object.entries(references())){
+    const image=spec.cleanupImages[role];
+    await candidate.inner(['load'],{inputFile:image.archive,timeout:180000,boundedTransport:true});
+    assert.equal(await candidate.inner(['image','inspect','--format','{{.Id}}',reference]),image.id,
+      'cleanup-native-exact-image-unavailable');
+  }
+  const daemonId=await candidate.inner(['info','--format','{{.ID}}']);
+  assert(/^[a-zA-Z0-9:.-]{12,128}$/.test(daemonId),'cleanup-native-daemon-identity-unavailable');
+  const output=await candidate.inner(['run','--rm','--pull','never','--network','none','--read-only',
+    '--memory','256m','--cpus','1','--pids-limit','128','--cap-drop','ALL','--security-opt','no-new-privileges',
+    '--tmpfs','/tmp:rw,size=128m,mode=1777','--mount','type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock',
+    '--entrypoint','node',spec.images.candidate.id,'/system/tests/e2e/cleanup-native-fixture.js',id,daemonId],
+  {timeout:300000,boundedTransport:true,failureCodes});
+  const evidence=sanitize(JSON.parse(output));
+  assert(evidence,'cleanup-native-evidence-invalid');
+  candidate.evidence={...candidate.evidence,cleanupNative:evidence};
+}
+
+function sanitize(value){
+  if(value?.format!=='system-cleanup-native-v1'||value.jobEvidence!=='isolated-job-state-fixture'||
+    value.repeatedSweeps!==3||value.protectedResourcesVerified!==true||value.killedOwnerVerified!==true||
+    value.capacityVerified!==true||value.cliVerified!==true||value.buildCacheVerified!==true||
+    !Array.isArray(value.volumeAvailableBytesChange)||value.volumeAvailableBytesChange.length!==3||
+    !value.volumeAvailableBytesChange.every(Number.isSafeInteger))return;
+  return {format:value.format,jobEvidence:value.jobEvidence,repeatedSweeps:value.repeatedSweeps,
+    protectedResourcesVerified:true,killedOwnerVerified:true,capacityVerified:true,cliVerified:true,buildCacheVerified:true,
+    volumeAvailableBytesChange:[...value.volumeAvailableBytesChange]};
+}
+
+module.exports={marker,nodeImage,references,prepare,validate,run,sanitize,failureCodes};

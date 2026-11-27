@@ -1,6 +1,7 @@
 'use strict';
 const assert=require('assert/strict');
 const fs=require('fs'),os=require('os'),path=require('path');
+const {test}=require('node:test');
 const {cleanupAll}=require('../e2e/candidate');
 const {acmeAcceptance}=require('../e2e/prepare-images');
 const directory=fs.mkdtempSync(path.join(os.tmpdir(),'candidate-cleanup-order-'));
@@ -33,3 +34,65 @@ try {
   assert(cleanupAll(path.join(directory,'absent'),{recover}));
   console.log('PASS candidate cleanup order, failure dependencies, malformed receipts and symlink refusal');
 }finally {fs.rmSync(directory,{recursive:true,force:true});}
+
+test('native cleanup handoff saves exact OCI descriptors and removes only its temporary tag',t=>{
+  const native=require('../e2e/cleanup-native');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'cleanup-handoff-contract-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const id='sha256:'+'f'.repeat(64),calls=[],tags=new Map();
+  const execute=(args)=>{
+    const [,operation]=args;calls.push(args);
+    if(operation==='pull')return '';
+    if(operation==='tag'){tags.set(args[3],args[2]);return '';}
+    if(operation==='ls')return tags.has(args[4].slice('reference='.length))?id:'';
+    if(operation==='inspect')return args[3]==='{{.Id}}'?id:(tags.get(args[4])||args[4]).split('@')[1];
+    if(operation==='save'){fs.writeFileSync(args[3],'fixture');return '';}
+    assert.equal(operation,'rm');assert.equal(args[2],'--no-prune');assert(tags.delete(args[3]));return '';
+  };
+  native.validate(native.prepare(directory,execute));
+  assert.equal(tags.size,0);
+  assert.equal(calls.filter(args=>args[1]==='save').length,2);
+  assert.throws(()=>native.prepare(directory,args=>args[1]==='inspect'&&args[3].includes('.Descriptor')?'':execute(args)),
+    /cleanup-native-oci-image-handoff-required/);
+  assert.equal(tags.size,0);
+});
+
+test('native cleanup verifies the exact owned daemon and socket before loading or running fixtures',async t=>{
+  const native=require('../e2e/cleanup-native');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'cleanup-driver-contract-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const archive=path.join(directory,'fixture.tar');fs.writeFileSync(archive,'fixture');
+  const id='a'.repeat(24),name='system-candidate-'+id,daemon='b'.repeat(64),network='c'.repeat(64),image='sha256:'+'d'.repeat(64);
+  const label='com.system-bootstrapper.test-run',daemonImage='docker:dind@sha256:'+'e'.repeat(64),calls=[];
+  const evidence={format:'system-cleanup-native-v1',jobEvidence:'isolated-job-state-fixture',repeatedSweeps:3,
+    protectedResourcesVerified:true,killedOwnerVerified:true,capacityVerified:true,cliVerified:true,buildCacheVerified:true,
+    volumeAvailableBytesChange:[-4096,0,4096]};
+  const inspect={Id:daemon,Name:'/'+name,Config:{Image:daemonImage,Labels:{[label]:id},Cmd:[
+    '--host=unix:///var/run/docker.sock','--label='+native.marker+'='+id]},State:{Running:true},
+    HostConfig:{Privileged:true},NetworkSettings:{Networks:{[name]:{NetworkID:network}}},
+    Mounts:[{Type:'volume',Name:name,Destination:'/var/lib/docker'}]};
+  let internal=false;
+  const candidate={id,name,daemon,cleanupOnly:true,resources:[{kind:'container',id:daemon,name},{kind:'volume',id:name,name},{kind:'network',id:network,name}],
+    spec:{daemonImage,images:{candidate:{id:image}},cleanupImages:{node:{id:image,archive},buildkit:{id:image,archive}}},
+    call:async args=>JSON.stringify([args[0]==='container'?inspect:{Id:network,Labels:{[label]:id},Internal:internal}]),
+    inner:async(args,options)=>{
+      calls.push(args);
+      if(args[0]==='load'){assert.equal(options.inputFile,archive);return '';}
+      if(args[0]==='image'){assert(Object.values(native.references()).includes(args.at(-1)));return image;}
+      if(args[0]==='info')return daemon;
+      assert.equal(args[0],'run');assert(args.includes('--pull')&&args.includes('never')&&args.includes('none'));
+      assert.equal(args.at(-1),daemon);assert.equal(args.at(-2),id);
+      assert.deepEqual(args.filter(value=>value.startsWith('type=')),['type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock']);
+      return JSON.stringify({...evidence,private:'fixture-token'});
+    }};
+  await assert.rejects(()=>native.run(candidate),/cleanup-native-private-network-required/);
+  assert.equal(calls.length,0);
+  internal=true;inspect.Mounts.push({Type:'bind',Destination:'/outside'});
+  await assert.rejects(()=>native.run(candidate),/cleanup-native-private-owner-required/);
+  assert.equal(calls.length,0);
+  inspect.Mounts.pop();
+  await native.run(candidate);
+  assert.deepEqual(calls.map(args=>args[0]),['load','image','load','image','info','run']);
+  assert.deepEqual(candidate.evidence.cleanupNative,evidence);
+  assert.equal(native.sanitize({...evidence,repeatedSweeps:2}),undefined);
+});

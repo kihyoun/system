@@ -144,6 +144,63 @@ from command arguments, the public specification and reports. Configuration is
 generated from the public example, changing only named assignments after the
 signature; an invalid Cube fails closed. No private host configuration is read.
 
+## Native cleanup and controlled growth
+
+`test:platform-candidate` adds the `cleanup-native-controlled-growth` stage to
+the original daemon before any platform services start. It verifies the actual
+cleanup CLI's dry-run inventory, then exercises the same service and Docker
+backends through three build and cleanup cycles. Each cycle builds a small
+`FROM scratch` image with network access disabled and creates an isolated
+container, network, populated volume and runner cache. It verifies their removal
+and compares the daemon inventory with the baseline. Active-job resources,
+including a running BuildKit worker, foreign resources, lookalikes and protected
+production/recovery fixtures survive every sweep. A separate process holding
+the daemon lease is killed after an independent contender observes it. The
+contender must adopt a new lease, release it and verify the lock is gone.
+
+The receipt identifies `isolated-job-state-fixture` as the source of job state
+and runner eligibility. CI job-token verification runs through the actual CI
+cleanup entry point. The candidate measures real capacity after cleanup and
+records the signed difference in available bytes on the Docker volume filesystem
+for each cycle. Other activity on the backing filesystem can affect that net
+change. Docker object removal and bounded inventory growth are checked separately.
+
+For a standalone run, obtain the same resource lease as the full candidate. Build
+the Controller from the [committed candidate context](../README.md#full-system-and-platform-gates)
+and export its image with `docker image save`. Use a containerd-backed Docker
+image store on the preparation daemon to preserve exact OCI descriptors during
+handoff. The following command stages the pinned Node and BuildKit images into
+an existing private directory and prints the two `cleanupImages` records:
+
+```sh
+node -e 'console.log(JSON.stringify(require("./tests/e2e/cleanup-native").prepare(process.argv[1])))' /absolute/private/images
+```
+
+Use those records and the exact Controller image ID in a private JSON spec:
+
+```json
+{
+  "daemonImage": "docker:29.9.2-dind@sha256:9e79b879b177fbd72c34376a3dd3d91747da5db49e1f560f76aea59561471977",
+  "images": { "candidate": { "id": "sha256:<controller-id>", "archive": "/absolute/private/images/controller.tar" } },
+  "cleanupImages": {
+    "node": { "id": "sha256:<node-id>", "archive": "/absolute/private/images/cleanup-node.tar" },
+    "buildkit": { "id": "sha256:<buildkit-id>", "archive": "/absolute/private/images/cleanup-buildkit.tar" }
+  }
+}
+```
+
+```sh
+SYSTEM_DISPOSABLE_CANDIDATE=I_ACCEPT_PRIVILEGED_DISPOSABLE_EXECUTION \
+  node tests/e2e/candidate.js cleanup-native /absolute/private/spec.json
+```
+
+This mode creates and removes its own journaled daemon and internal network. It
+verifies the pinned references inside that daemon before running the fixture and
+loads only the Controller and the two fixture images. The fixture receives only
+the private socket. Legacy Docker archives that cannot preserve the pinned OCI
+descriptors fail the test handoff. Results appear in the same JSON and JUnit
+receipts as other candidate tests.
+
 ## Evidence and cleanup
 
 The first smoke gates require a routed HTML response from the Wizard, a real

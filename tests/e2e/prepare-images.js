@@ -145,6 +145,7 @@ async function prepare(){
     const filename=path.join(output,role+'.tar');run(['image','save','--output',filename,reference]);images[role]={id,archive:filename};
     if(['candidate','wizard'].includes(role))images[role].configDigest=require('./public-upgrade').archiveConfigDigest(filename);
   }
+  const cleanupImages=require('./cleanup-native').prepare(output);
   const publicUpgrade=await require('./public-upgrade').prepare(output);
   publicUpgrade.source=require('./public-upgrade').prepareSource(output,publicUpgrade.metadata);
   const acmeImages=acmeRenewalAcceptance?require('./prepare-acme-images').prepare(output):undefined;
@@ -152,12 +153,13 @@ async function prepare(){
   const spec={sourceRevision:process.env.CI_COMMIT_SHA,sourceTree,wizardSourceRevision:snapshot.sourceRevision,
     sourceLayout:'system-monorepo-v1',wizardSourceTree,sharedSourceBundle,ciIdentity:identity,
     guidedPreviewAcceptance:true,guidedPreviewSettings,configurationExporter,recoveryAcceptance,privateWizardRecovery,acmeRenewalAcceptance,acmeImages,daemonImage:defaults.daemon,images:Object.fromEntries(Object.entries(images).filter(([role])=>!['helper','previousGitlab','previousRunner','previousHelper','proxy'].includes(role))),
-    publicUpgrade, supportImages:{...publicUpgrade.images,proxy:images.proxy,helper:images.helper,previousGitlab:images.previousGitlab,previousRunner:images.previousRunner,previousHelper:images.previousHelper},gitlabUpgradeAcceptance:true,fullAcceptance:true,readinessMilliseconds:600000};
+    cleanupImages,publicUpgrade, supportImages:{...publicUpgrade.images,proxy:images.proxy,helper:images.helper,previousGitlab:images.previousGitlab,previousRunner:images.previousRunner,previousHelper:images.previousHelper},gitlabUpgradeAcceptance:true,fullAcceptance:true,readinessMilliseconds:600000};
   fs.writeFileSync(path.join(output,'spec.json'),JSON.stringify(spec,null,2)+'\n',{mode:0o600});
   console.log('Prepared pinned full-platform candidate images for '+process.env.CI_COMMIT_SHA);
 }
 function preparationFailure(error){
   const known=new Set(['one-explicit-previous-public-upgrade-fixture-required','public-upgrade-repository-invalid',
+    'cleanup-native-oci-image-handoff-required','cleanup-native-image-descriptor-changed','cleanup-native-image-tag-changed',
     'public-upgrade-download-redirect','public-upgrade-download-redirect-limit','previous-public-release-unavailable',
     'previous-public-metadata-too-large','previous-public-release-identity-invalid','previous-public-image-reference-invalid',
     'previous-public-manifest-verification-failed','previous-public-manifest-identity-mismatch','previous-public-image-identity-mismatch',

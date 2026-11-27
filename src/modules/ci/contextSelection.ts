@@ -100,7 +100,7 @@ export function includedCandidate(name: string): boolean {
     return false;
   }
 
-  if (name === 'tests/e2e/acme-host-runtime.js') {
+  if (['tests/e2e/acme-host-runtime.js', 'tests/e2e/cleanup-native-fixture.js'].includes(name)) {
     return true;
   }
 
