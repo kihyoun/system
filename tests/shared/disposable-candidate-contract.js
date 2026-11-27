@@ -97,30 +97,37 @@ function fixture(overrides={}) {
 (async()=>{
   const freshOwnership=fresh.paths(freshRunId);
   const freshBaseline={containers:[],networks:[],volumes:['foreign-volume'],images:[],imageReferences:[]};
-  for(const correctDevice of [false,true]) {
+  for(const effect of ['foreign-device','unsettled-removal','lost-reply','success']) {
     const removed=[];
     const mountLine='19 7 0:43 / '+freshOwnership.media+' rw - tmpfs tmpfs rw,size=2097152k';
     let media=true;
     const candidate={id:freshRunId,daemon:'private-daemon',spec,
       async call(args) {
         if(args[2]==='cat') return media?mountLine:'';
-        assert(['umount','rmdir'].includes(args[2]));
-        assert.equal(args[3],args[2]==='umount'?freshOwnership.media:freshOwnership.fixture);
-        if(args[2]==='umount') media=false;
-        removed.push(args[2]);
+        if(args[2]==='umount') {
+          assert.equal(args[3],freshOwnership.media);media=false;removed.push('umount');return '';
+        }
+        assert.equal(args[2],'sh');assert.equal(args[6],freshOwnership.fixture);
+        if(args[4].includes('rmdir')) {removed.push('rmdir');return '';}
+        return args[4].includes('printf verified')?'verified':'absent';
       },
       async inner(args) {
         if(args[0]==='volume'&&args[1]==='ls') return 'foreign-volume'+(removed.includes('system_configuration')?'':'\nsystem_configuration');
         if(args[0]==='volume'&&args[1]==='inspect') {
           assert.equal(args[2],'system_configuration');
           return JSON.stringify([{Name:args[2],Driver:'local',Labels:{'com.docker.compose.project':'system'},
-            Options:{device:correctDevice?freshOwnership.live+'/configuration':'/foreign/configuration'}}]);
+            Options:{device:effect==='foreign-device'?'/foreign/configuration':freshOwnership.live+'/configuration'}}]);
         }
-        if(args[0]==='volume'&&args[1]==='rm') {removed.push(args[2]);return '';}
-        if(args[0]==='run') {assert(args.includes(freshOwnership.fixture+':'+freshOwnership.fixture));return '';}
+        if(args[0]==='volume'&&args[1]==='rm') {
+          if(effect==='unsettled-removal') throw Error('removal-denied');
+          removed.push(args[2]);
+          if(effect==='lost-reply') throw Error('removal-reply-lost');
+          return '';
+        }
+        if(args[0]==='run') {assert(args.includes('type=bind,src='+freshOwnership.fixture+',dst='+freshOwnership.fixture));return '';}
         assert.equal(args[1],'ls');return '';
       }};
-    if(correctDevice) {
+    if(effect==='success'||effect==='lost-reply') {
       await fresh.cleanup(candidate,freshBaseline,freshOwnership,[],true);
       assert.deepEqual(removed,['system_configuration','umount','rmdir']);
     } else {
@@ -128,6 +135,50 @@ function fixture(overrides={}) {
       assert.deepEqual(removed,[]);
     }
   }
+  const image='sha256:'+hash, pushed='sha256:'+'d'.repeat(64);
+  const pushRepo='127.0.0.1:15678/'+freshOwnership.repository+'/controller';
+  const createdTag=pushRepo+':candidate', createdDigest=pushRepo+'@'+pushed;
+  const onlyBaseline={...freshBaseline,images:[image],imageReferences:['safe/original stable <none> '+image]};
+  const references=new Set(['safe/original:stable']);
+  const mutations=[], aliasJournal=[];
+  const tagCandidate={id:freshRunId,daemon:'private-daemon',spec,
+    async call(args) {
+      if(args[2]==='cat') return '';
+      assert.equal(args[2],'sh');
+      return args[4].includes('printf verified')?'verified':args[4].includes('printf absent')?'absent':'';
+    },
+    async inner(args) {
+      if(args[0]==='image'&&args[1]==='tag') {
+        assert.deepEqual(aliasJournal,[{ref:createdTag,id:image,pushRepository:pushRepo}]);
+        assert.equal(args[3],createdTag);references.add(createdTag);references.add(createdDigest);
+        throw Error('tag-reply-lost');
+      }
+      if(args[0]==='image'&&args[1]==='inspect') return JSON.stringify([{Id:image,
+        RepoTags:[...references].filter(ref=>!ref.includes('@')),RepoDigests:[...references].filter(ref=>ref.includes('@'))}]);
+      if(args[0]==='image'&&args[1]==='rm') {mutations.push(args[2]);references.delete(args[2]);return '';}
+      if(args[0]==='volume'&&args[1]==='ls') return 'foreign-volume';
+      if(args[0]==='image'&&args.includes('--digests')) return [...references].map(ref=>{
+        if(ref===createdTag) return pushRepo+' candidate <none> '+image;
+        if(ref===createdDigest) return pushRepo+' <none> '+pushed+' '+image;
+        return onlyBaseline.imageReferences[0];
+      }).join('\n');
+      if(args[0]==='image'&&args[1]==='ls') return image;
+      return '';
+    }};
+  await assert.rejects(fresh.tagOwned(tagCandidate,aliasJournal,createdTag,image,pushRepo),/tag-reply-lost/);
+  await fresh.cleanup(tagCandidate,onlyBaseline,freshOwnership,aliasJournal,false);
+  assert.deepEqual(mutations,[createdTag,createdDigest]);
+  assert.deepEqual([...references],['safe/original:stable']);
+  const primary=Object.assign(Error('fresh-quickstart-http-failed'),{exitCode:7});
+  const dual=fresh.stageFailure(primary,Error('private-transport-input'));
+  assert.equal(dual.cause,primary);
+  assert.equal(dual.message,'fresh-quickstart-http-failed');
+  const stageFixture=fixture(),freshStage='fresh-quickstart-prebuilt-first-access';
+  await assert.rejects(stageFixture.instance.stage(freshStage,async()=>{throw dual;}),error=>error===dual);
+  const persisted=recover({runId:freshRunId,resources:[],results:stageFixture.instance.results});
+  assert.deepEqual(persisted.results,[{name:freshStage,status:'failed',milliseconds:0,
+    reason:'fresh-quickstart-http-failed',exitCode:7,fixtureCleanup:'unverified'}]);
+  assert(!JSON.stringify(persisted.results).includes('private-transport-input'));
   assert.deepEqual(recover({runId:freshRunId,resources:[],evidence:{freshQuickstart:freshProof}}).evidence.freshQuickstart,freshProof);
   assert.equal(recover({runId:'d'.repeat(24),resources:[],evidence:{freshQuickstart:freshProof}}).evidence?.freshQuickstart,undefined);
   for(const quoted of [false,true]) {

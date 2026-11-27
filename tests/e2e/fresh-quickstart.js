@@ -8,7 +8,6 @@ const {imageFacts, unpackAccepted} = require('./prebuilt-layout');
 
 const port = 15678;
 const registry = '127.0.0.1:' + port;
-const repository = 'system-upgrade-fixture';
 const mirror = 'http://' + registry;
 const runtime = '/opt/system-public-upgrade';
 const roles = ['controller', 'wizard'];
@@ -34,24 +33,48 @@ function paths(id) {
   const fixture = '/candidate-quickstart-' + id;
   return {fixture, media: fixture + '/media', live: fixture + '/media/live',
     mirrorName: 'quickstart-registry-' + id, helperName: 'quickstart-host-' + id,
-    nginx: 'system-quickstart-support/nginx:' + id};
+    repository: 'system-quickstart-' + id, nginx: 'system-quickstart-support/nginx:' + id};
 }
 
 const read = filename => JSON.parse(fs.readFileSync(filename, 'utf8'));
 const sorted = values => [...values].sort();
+const bareReference = value => value.replace(/^docker\.io\//, '');
+
+async function list(candidate, kind, flags, field) {
+  const output = await candidate.inner([kind, 'ls', ...flags, '--format', field], {boundedTransport: true});
+  return sorted(output.split('\n').filter(Boolean));
+}
 
 async function inventory(candidate) {
-  const list = async (kind, flag, field) => {
-    const output = await candidate.inner([kind, 'ls', ...flag, '--format', field], {boundedTransport: true});
-    return sorted(output.split('\n').filter(Boolean));
-  };
   return {
-    containers: await list('container', ['--all', '--no-trunc'], '{{.ID}}'),
-    volumes: await list('volume', [], '{{.Name}}'),
-    networks: await list('network', ['--no-trunc'], '{{.ID}}'),
-    images: [...new Set(await list('image', ['--all', '--no-trunc'], '{{.ID}}'))],
-    imageReferences: await list('image', ['--all', '--no-trunc', '--digests'], '{{.Repository}} {{.Tag}} {{.Digest}} {{.ID}}'),
+    containers: await list(candidate, 'container', ['--all', '--no-trunc'], '{{.ID}}'),
+    volumes: await list(candidate, 'volume', [], '{{.Name}}'),
+    networks: await list(candidate, 'network', ['--no-trunc'], '{{.ID}}'),
+    images: [...new Set(await list(candidate, 'image', ['--all', '--no-trunc'], '{{.ID}}'))],
+    imageReferences: await list(candidate, 'image', ['--all', '--no-trunc', '--digests'], '{{.Repository}} {{.Tag}} {{.Digest}} {{.ID}}'),
   };
+}
+
+async function settleRemoval(remove, absent) {
+  let failure;
+  try { await remove(); } catch (error) { failure = error; }
+  if (!await absent()) throw failure || Error('quickstart-removal-unverified');
+}
+
+async function tagOwned(candidate, journal, ref, id, pushRepository) {
+  // The engine can settle a tag while the client loses its reply. A push can
+  // also add a local repo digest before returning the manifest descriptor.
+  journal.push({ref, id, pushRepository});
+  await candidate.inner(['image', 'tag', id, ref]);
+}
+
+function stageFailure(primary, cleanup) {
+  if (!primary) return cleanup ? Error('fresh-quickstart-cleanup-unverified', {cause: cleanup}) : undefined;
+  const code = Object.values(failureCodes).includes(primary.message) ? primary.message : 'fresh-quickstart-native-failed';
+  return Object.assign(Error(code, {cause: primary}), {
+    exitCode: primary.exitCode, systemCode: primary.systemCode,
+    ...(cleanup ? {fixtureCleanup: 'unverified'} : {}),
+  });
 }
 
 async function ownedDaemon(candidate) {
@@ -128,7 +151,10 @@ async function cleanup(candidate, before, owned, aliases, mediaRequested) {
   const priority = [owned.helperName, 'system_bootstrapper_1', 'system_wizard_1', 'system_sync_1', owned.mirrorName];
   ownedContainers.sort((left, right) => priority.indexOf(left.Name.slice(1)) - priority.indexOf(right.Name.slice(1)));
   for (const row of ownedContainers) {
-    await candidate.inner(['container', 'rm', '--force', row.Id], {boundedTransport: true});
+    await settleRemoval(
+      () => candidate.inner(['container', 'rm', '--force', row.Id], {boundedTransport: true}),
+      async () => !(await list(candidate, 'container', ['--all', '--no-trunc'], '{{.ID}}')).includes(row.Id),
+    );
   }
   for (const name of added(before, current, 'volumes')) {
     const row = await inspect('volume', name);
@@ -138,7 +164,10 @@ async function cleanup(candidate, before, owned, aliases, mediaRequested) {
     assert(relative && row.Name === name && row.Driver === 'local');
     assert.equal(row.Labels?.['com.docker.compose.project'], 'system');
     assert.equal(row.Options?.device, owned.live + '/' + relative);
-    await candidate.inner(['volume', 'rm', name], {boundedTransport: true});
+    await settleRemoval(
+      () => candidate.inner(['volume', 'rm', name], {boundedTransport: true}),
+      async () => !(await list(candidate, 'volume', [], '{{.Name}}')).includes(name),
+    );
   }
   for (const id of added(before, current, 'networks')) {
     const row = await inspect('network', id);
@@ -146,29 +175,55 @@ async function cleanup(candidate, before, owned, aliases, mediaRequested) {
     assert(['system_default', 'system_gitlab'].includes(row.Name));
     assert.equal(row.Labels?.['com.docker.compose.project'], 'system');
     assert.equal(Object.keys(row.Containers || {}).length, 0);
-    await candidate.inner(['network', 'rm', id], {boundedTransport: true});
+    await settleRemoval(
+      () => candidate.inner(['network', 'rm', id], {boundedTransport: true}),
+      async () => !(await list(candidate, 'network', ['--no-trunc'], '{{.ID}}')).includes(id),
+    );
   }
-  for (const {ref, id} of aliases) {
-    const row = await inspect('image', id);
-    assert.equal(row.Id, id);
-    const bare = ref.replace(/^docker\.io\//, '');
-    const present = [...(row.RepoTags || []), ...(row.RepoDigests || [])]
-      .some(name => name.replace(/^docker\.io\//, '') === bare);
-    if (present) await candidate.inner(['image', 'rm', ref], {boundedTransport: true});
+  for (const {ref, id, pushRepository} of aliases) {
+    const references = async () => {
+      const row = await inspect('image', id);
+      assert.equal(row.Id, id);
+      return [...(row.RepoTags || []), ...(row.RepoDigests || [])].map(bareReference);
+    };
+    const exact = bareReference(ref);
+    const observed = await references();
+    const created = observed.filter(name => name === exact ||
+      (pushRepository && name.startsWith(pushRepository + '@') && imageId(name.split('@')[1])));
+    for (const name of created) {
+      if (!(await references()).includes(name)) continue;
+      await settleRemoval(
+        () => candidate.inner(['image', 'rm', name], {boundedTransport: true}),
+        async () => !(await references()).includes(name),
+      );
+    }
   }
 
+  assert.deepEqual(await inventory(candidate), before);
   if (await mountedMedia(candidate, owned)) {
     assert(mediaRequested);
-    await candidate.call(['exec', candidate.daemon, 'umount', owned.media], {boundedTransport: true});
-    assert.equal(await mountedMedia(candidate, owned), false);
+    await settleRemoval(
+      () => candidate.call(['exec', candidate.daemon, 'umount', owned.media], {boundedTransport: true}),
+      async () => !(await mountedMedia(candidate, owned)),
+    );
   }
-  // The marker lives outside the mounted media. Cleanup only this fixture's
-  // root and leave the private daemon's original resource inventory intact.
-  await candidate.inner(['run', '--rm', '--network', 'none', '--entrypoint', '/usr/local/bin/node',
-    '--volume', owned.fixture + ':' + owned.fixture, candidate.spec.images.candidate.id, '-e',
-    "const fs=require('node:fs'),root=process.argv[1],id=process.argv[2]; if(fs.realpathSync(root)!==root||root!=='/candidate-quickstart-'+id||fs.readFileSync(root+'/owner','utf8')!==id)throw Error(); for(const entry of fs.readdirSync(root))fs.rmSync(root+'/'+entry,{recursive:true,force:true});",
-    owned.fixture, candidate.id], {boundedTransport: true});
-  await candidate.call(['exec', candidate.daemon, 'rmdir', owned.fixture], {boundedTransport: true});
+  // Keep the owner marker until every other entry is proven absent. Read back
+  // a lost acknowledgment without trying a second mutation.
+  const verifyOwner = 'test -d "$1" && test ! -L "$1" && test -f "$1/owner" && test ! -L "$1/owner" && ' +
+    'test "$(cat "$1/owner")" = "$2" && test "$(ls -A -- "$1")" = owner';
+  const tree = script => candidate.call(['exec', candidate.daemon, 'sh', '-ec', script, 'sh', owned.fixture, candidate.id],
+    {boundedTransport: true});
+  await settleRemoval(
+    () => candidate.inner(['run', '--rm', '--network', 'none', '--entrypoint', '/usr/local/bin/node',
+      '--mount', 'type=bind,src=' + owned.fixture + ',dst=' + owned.fixture, candidate.spec.images.candidate.id, '-e',
+      "const fs=require('node:fs'),root=process.argv[1],id=process.argv[2],marker=root+'/owner'; if(fs.realpathSync(root)!==root||root!=='/candidate-quickstart-'+id||!fs.lstatSync(marker).isFile()||fs.readFileSync(marker,'utf8')!==id)throw Error(); for(const entry of fs.readdirSync(root))if(entry!=='owner')fs.rmSync(root+'/'+entry,{recursive:true,force:true});",
+      owned.fixture, candidate.id], {boundedTransport: true}),
+    async () => await tree(verifyOwner + ' && printf verified') === 'verified',
+  );
+  await settleRemoval(
+    () => tree(verifyOwner + ' && rm -- "$1/owner" && rmdir -- "$1"'),
+    async () => await tree('test ! -e "$1" && test ! -L "$1" && printf absent') === 'absent',
+  );
   assert.deepEqual(await inventory(candidate), before);
 }
 
@@ -188,6 +243,12 @@ async function run(candidate) {
     {boundedTransport: true}));
   assert.deepEqual(configuredMirrors.map(value => value.replace(/\/$/, '')), [mirror]);
   const before = await inventory(candidate), aliases = [];
+  for (const line of before.imageReferences) {
+    const [repo, tag] = line.split(' ');
+    assert(!roles.some(role => [owned.repository, registry + '/' + owned.repository]
+      .some(prefix => bareReference(repo) === prefix + '/' + role)));
+    assert.notEqual(bareReference(repo) + ':' + tag, owned.nginx);
+  }
   let mediaRequested = false;
   const image = spec.images.gitlab.id;
   const write = (name, text) => candidate.call(['exec', '-i', candidate.daemon, 'sh', '-ec',
@@ -222,16 +283,15 @@ async function run(candidate) {
 
     const images = {};
     for (const role of roles) {
-      const row = facts[role], tag = registry + '/' + repository + '/' + role + ':candidate';
-      await candidate.inner(['image', 'tag', row.Id, tag]);
-      aliases.push({ref: tag, id: row.Id});
+      const row = facts[role], pushRepository = registry + '/' + owned.repository + '/' + role;
+      const tag = pushRepository + ':candidate';
+      await tagOwned(candidate, aliases, tag, row.Id, pushRepository);
       const pushed = await candidate.inner(['image', 'push', '--platform', 'linux/amd64', tag]);
       const digests = Array.from(pushed.matchAll(/digest: (sha256:[a-f0-9]{64}) size: [0-9]+/g));
       assert.equal(digests.length, 1);
-      const reference = 'docker.io/' + repository + '/' + role + '@' + digests[0][1];
+      const reference = 'docker.io/' + owned.repository + '/' + role + '@' + digests[0][1];
       images[role] = {reference, configDigest: row.configDigest, imageId: row.Id};
       aliases.push({ref: reference, id: row.Id});
-      aliases.push({ref: registry + '/' + repository + '/' + role + '@' + digests[0][1], id: row.Id});
     }
     const receipt = spec.prebuiltPackage.receipt;
     const metadata = {format: 'system-accepted-release-v1', version: receipt.version, tag: 'v' + receipt.version,
@@ -241,8 +301,7 @@ async function run(candidate) {
         requiredChecksPassed: true, controllerWizardSameAttempt: true}, images};
     await write('accepted-release.json', JSON.stringify(metadata));
     await write('expected-wizard.json', JSON.stringify(spec.buildMetadata.wizard));
-    await candidate.inner(['image', 'tag', spec.images.nginx.id, owned.nginx]);
-    aliases.push({ref: owned.nginx, id: spec.images.nginx.id});
+    await tagOwned(candidate, aliases, owned.nginx, spec.images.nginx.id);
     assert.equal(await mountedMedia(candidate, owned), false);
     mediaRequested = true;
     await candidate.call(['exec', candidate.daemon, 'mount', '-t', 'tmpfs', '-o', 'size=2g,mode=0700',
@@ -275,22 +334,21 @@ async function run(candidate) {
 
   const previousCleanup = candidate.cleanupDeadline;
   candidate.cleanupDeadline = candidate.now() + 180000;
+  let cleanupFailure;
   try {
     await ownedDaemon(candidate);
     await cleanup(candidate, before, owned, aliases, mediaRequested);
-  } catch {
-    throw Error('fresh-quickstart-cleanup-unverified');
+  } catch (error) {
+    cleanupFailure = error;
   } finally {
     candidate.cleanupDeadline = previousCleanup;
   }
-  if (failure) {
-    if (Object.values(failureCodes).includes(failure.message)) throw failure;
-    throw Error('fresh-quickstart-native-failed', {cause: failure});
-  }
+  const outcome = stageFailure(failure, cleanupFailure);
+  if (outcome) throw outcome;
   return {...result, cleanupVerified: true};
 }
 
-async function registryManifest(images) {
+async function registryManifest(images, repository) {
   for (const role of roles) {
     const {reference, configDigest} = images[role];
     const digest = reference.split('@')[1];
@@ -344,7 +402,7 @@ async function nativeInstall(id, phase) {
   phase('manifest');
   const metadata = fixture + '/accepted-release.json', archive = fixture + '/accepted-cli.tgz';
   const accepted = read(metadata);
-  await registryManifest(accepted.images);
+  await registryManifest(accepted.images, owned.repository);
   Object.assign(process.env, {GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.file://' + fixture + '/source.insteadOf',
     GIT_CONFIG_VALUE_0: accepted.source.repository});
 
@@ -487,7 +545,7 @@ function sanitize(value) {
   return Object.fromEntries(keys.map(key => [key, value[key]]));
 }
 
-module.exports = {mirror, selected, run, sanitize, failureCodes, cleanup, paths};
+module.exports = {mirror, selected, run, sanitize, failureCodes, cleanup, paths, tagOwned, stageFailure};
 if (require.main === module) {
   let active = 'boundary';
   const fail = () => { console.error('Fresh Quickstart phase failed: ' + active); process.exitCode = 1; };

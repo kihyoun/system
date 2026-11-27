@@ -23,10 +23,11 @@ function retainedSource(value) {
     return {};
   }
 }
-function exitDetails(error) {
+function exitDetails(error, stage) {
   return {
     ...(Number.isInteger(error.exitCode)&&error.exitCode>0&&error.exitCode<=255?{exitCode:error.exitCode}:{}),
-    ...(['ETIMEDOUT','ENOBUFS','ENOENT','EACCES'].includes(error.systemCode)?{systemCode:error.systemCode}:{})
+    ...(['ETIMEDOUT','ENOBUFS','ENOENT','EACCES'].includes(error.systemCode)?{systemCode:error.systemCode}:{}),
+    ...(stage==='fresh-quickstart-prebuilt-first-access'&&error.fixtureCleanup==='unverified'?{fixtureCleanup:'unverified'}:{})
   };
 }
 function signature(text) {
@@ -201,7 +202,7 @@ class Candidate {
     if(['system-beta-native-stop','guided-preview-native-review-stop','guided-preview-native-beta-stop','guided-preview-production-retained','guided-preview-temporary-credential-revoked'].includes(name))this.cleanupDeadline=start+180000;
     this.progress?.({name,status:'started'});
     try { const value=await action(); const result={name,status:'passed',milliseconds:this.now()-start}; this.results.push(result); this.checkpoint(this); this.progress?.(result); return value; }
-    catch(error) { const result={name,status:'failed',milliseconds:this.now()-start,reason:stageDiagnostics.failureReason(error.message),...exitDetails(error)}; this.results.push(result); this.checkpoint(this); this.progress?.(result); throw error; }
+    catch(error) { const result={name,status:'failed',milliseconds:this.now()-start,reason:stageDiagnostics.failureReason(error.message),...exitDetails(error,name)}; this.results.push(result); this.checkpoint(this); this.progress?.(result); throw error; }
     finally {this.cleanupDeadline=previousCleanup;}
   }
 
@@ -638,7 +639,7 @@ function recover(report,exec=docker) {
     .map(item=>({name:item.name,status:item.status,
       ...(Number.isFinite(item.milliseconds)&&item.milliseconds>=0?{milliseconds:item.milliseconds}:{}),
       ...(item.status==='failed'&&item.reason!==undefined?{reason:stageDiagnostics.failureReason(item.reason)}:{}),
-      ...(item.status==='failed'?exitDetails(item):{})}));
+      ...(item.status==='failed'?exitDetails(item,item.name):{})}));
   const images=Object.fromEntries(Object.entries(report.images||{}).filter(([role,id])=>
     ['candidate','wizard','gitlab','runner','nginx'].includes(role)&&/^sha256:[a-f0-9]{64}$/.test(id)).map(([role,id])=>[role,{id}]));
   const evidence={};
