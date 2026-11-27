@@ -1,8 +1,13 @@
 import fs from 'node:fs';
-import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
+import {
+  ManagedChildFailure,
+  ManagedChildProcess,
+  type LifecycleProcess,
+  type ManagedChildFailureCause,
+} from '../../common/runtime/managedChild';
 import { availableMemory, availableFilesystem } from '../ci/candidateCapacity';
 import { cleanupAuthority } from './authority';
-import { buildDocker, wholeNumber } from './buildCache';
+import { buildDocker, positiveId, wholeNumber, type BuildDocker } from './buildCache';
 import type { CleanupContext } from './types';
 
 const gib = 1024 ** 3;
@@ -27,10 +32,54 @@ export interface DockerStorage {
   snapshotAvailableBytes?: number;
 }
 
+type DaemonOperation =
+  'selector' | 'volume-inspect' | 'volume-list' | 'volume-create' | 'probe-run' | 'probe-read';
+
+const childFailureKinds = new Set<ManagedChildFailureCause>([
+  'cancelled',
+  'timeout',
+  'output-limit',
+  'output-handler',
+  'descendants',
+  'process-error',
+  'cleanup-failure',
+  'input-failure',
+  'spawn-failure',
+  'nonzero-exit',
+  'signal',
+]);
+
+interface DaemonDiagnostic {
+  operation: DaemonOperation;
+  failureKind:
+    | ManagedChildFailureCause
+    | 'process-failed'
+    | 'invalid-selector'
+    | 'invalid-output'
+    | 'ownership-unverified';
+}
+
 interface CapacityVerdict {
   requiredBytes: number;
   availableBytes?: number;
   status: 'ready' | 'insufficient' | 'unverified';
+  diagnostic?: DaemonDiagnostic;
+}
+
+type DaemonReading = { availableBytes: number } | { diagnostic: DaemonDiagnostic };
+interface DaemonReadings {
+  memory: DaemonReading;
+  volume: DaemonReading;
+  snapshot: DaemonReading;
+}
+
+class DaemonMeasurementFailure extends Error {
+  constructor(
+    readonly diagnostic: DaemonDiagnostic,
+    readonly settledNonzero = false,
+  ) {
+    super('cleanup-daemon-capacity-unverified');
+  }
 }
 
 export interface CapacityReport {
@@ -52,7 +101,7 @@ function daemonCapacityProbe() {
   const fs: typeof import('node:fs') = require('node:fs');
   const free = (directory: string) => {
     const stat = fs.statfsSync(directory, { bigint: true });
-    return String(stat.bavail * stat.bsize);
+    return stat.bavail >= 0n && stat.bsize > 0n ? String(stat.bavail * stat.bsize) : undefined;
   };
   process.stdout.write(
     JSON.stringify({
@@ -63,29 +112,214 @@ function daemonCapacityProbe() {
   );
 }
 
-async function measureDaemon(context: CleanupContext, process: LifecycleProcess) {
+function failure(
+  operation: DaemonOperation,
+  failureKind: DaemonDiagnostic['failureKind'],
+): DaemonMeasurementFailure {
+  return new DaemonMeasurementFailure({ operation, failureKind });
+}
+
+function checkCancellation(operation: DaemonOperation, signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw failure(operation, 'cancelled');
+  }
+}
+
+async function daemonCommand(
+  docker: BuildDocker,
+  operation: DaemonOperation,
+  args: string[],
+  timeout: number,
+  signal?: AbortSignal,
+  input?: string,
+): Promise<string> {
+  checkCancellation(operation, signal);
+
+  if (timeout <= 0) {
+    throw failure(operation, 'timeout');
+  }
+
+  let output: string;
+  try {
+    output = await docker(args, { timeout, input, maxBuffer: 64 * 1024 });
+  } catch (error) {
+    checkCancellation(operation, signal);
+
+    if (error instanceof ManagedChildFailure && childFailureKinds.has(error.failureKind)) {
+      throw new DaemonMeasurementFailure(
+        { operation, failureKind: error.failureKind },
+        error.failureKind === 'nonzero-exit' &&
+          typeof error.status === 'number' &&
+          error.status > 0 &&
+          !error.uncertain &&
+          error.cleanupFailures.length === 0,
+      );
+    }
+
+    throw failure(operation, 'process-failed');
+  }
+  checkCancellation(operation, signal);
+
+  if (typeof output !== 'string') {
+    throw failure(operation, 'invalid-output');
+  }
+
+  return output;
+}
+
+async function selectVolume(
+  docker: BuildDocker,
+  volume: string,
+  owner: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const label = 'org.system-bootstrapper.capacity-owner';
+  const template =
+    '{{.Name}}|{{.Driver}}|{{.Scope}}|{{len .Options}}|{{index .Labels "' + label + '"}}';
+  const expected = [volume, 'local', 'local', '0', owner].join('|');
+  // Keep the original aggregate metadata budget, including absence confirmation and readback.
+  const deadline = performance.now() + 90_000;
+  const command = (operation: DaemonOperation, args: string[]) =>
+    daemonCommand(
+      docker,
+      operation,
+      args,
+      Math.min(45_000, Math.floor(deadline - performance.now())),
+      signal,
+    );
+  const inspect = async () => {
+    const identity = await command('volume-inspect', [
+      'volume',
+      'inspect',
+      '--format',
+      template,
+      volume,
+    ]);
+
+    if (identity.trim() !== expected) {
+      throw failure('volume-inspect', 'ownership-unverified');
+    }
+  };
+  try {
+    // Healthy jobs only read the existing owner. Repeated idempotent create
+    // requests still contend on Docker's volume metadata under parallel builds.
+    await inspect();
+    return;
+  } catch (error) {
+    if (!(error instanceof DaemonMeasurementFailure) || !error.settledNonzero) {
+      throw error;
+    }
+  }
+
+  // A failing inspect alone cannot establish absence. The exact volume may
+  // have appeared while the first inspection was in flight.
+  const names = (
+    await command('volume-list', [
+      'volume',
+      'ls',
+      '--filter',
+      'name=^' + volume + '$',
+      '--format',
+      '{{.Name}}',
+    ])
+  ).trim();
+
+  if (names === volume) {
+    await inspect();
+    return;
+  }
+
+  if (names !== '') {
+    throw failure('volume-list', 'invalid-output');
+  }
+
+  let creationFailure: unknown;
+  try {
+    await command('volume-create', [
+      'volume',
+      'create',
+      '--driver',
+      'local',
+      '--label',
+      label + '=' + owner,
+      volume,
+    ]);
+  } catch (error) {
+    if (error instanceof DaemonMeasurementFailure && error.diagnostic.failureKind === 'cancelled') {
+      throw error;
+    }
+
+    creationFailure = error;
+  }
+
+  // An idempotent create can lose the response or race another job that
+  // created the exact shared volume. Its response never authorizes the mount.
+  try {
+    await inspect();
+  } catch (error) {
+    throw creationFailure && error instanceof DaemonMeasurementFailure && error.settledNonzero
+      ? creationFailure
+      : error;
+  }
+}
+
+function readProbe(output: string): DaemonReadings {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(output);
+  } catch {
+    throw failure('probe-read', 'invalid-output');
+  }
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw failure('probe-read', 'invalid-output');
+  }
+
+  const { memory, volume, snapshot } = payload as Record<string, unknown>;
+  const bytes = (input: unknown) =>
+    typeof input === 'string' && /^\d+$/.test(input) && Number.isSafeInteger(Number(input))
+      ? Number(input)
+      : undefined;
+  const reading = (amount: number | undefined): DaemonReading =>
+    amount === undefined
+      ? { diagnostic: { operation: 'probe-read', failureKind: 'invalid-output' } }
+      : { availableBytes: amount };
+  return {
+    memory: reading(
+      typeof memory === 'string' ? observe(() => availableMemory(memory)) : undefined,
+    ),
+    volume: reading(bytes(volume)),
+    snapshot: reading(bytes(snapshot)),
+  };
+}
+
+async function measureDaemon(
+  context: CleanupContext,
+  process: LifecycleProcess,
+): Promise<DaemonReadings> {
   const docker = buildDocker(process, {
     cwd: context.root,
     env: context.env,
     signal: context.signal,
   });
   try {
-    const authority = cleanupAuthority(context.env);
-    const volume = 'system-ci-capacity-' + authority.slice(0, 24) + '-' + context.projectId;
-    const label = 'org.system-bootstrapper.capacity-owner';
-    const owner = authority + '/' + context.projectId;
-    // One empty project-owned volume measures the daemon's volume filesystem across jobs.
-    // Docker's idempotent create does not establish ownership if the name already exists.
-    await docker(['volume', 'create', '--driver', 'local', '--label', label + '=' + owner, volume]);
-    const format =
-      '{{.Name}}|{{.Driver}}|{{.Scope}}|{{len .Options}}|{{index .Labels "' + label + '"}}';
-    const identity = (await docker(['volume', 'inspect', '--format', format, volume])).trim();
-
-    if (identity !== [volume, 'local', 'local', '0', owner].join('|')) {
-      throw Error('cleanup-capacity-volume-unverified');
+    checkCancellation('selector', context.signal);
+    let authority: string;
+    try {
+      authority = cleanupAuthority(context.env);
+    } catch {
+      throw failure('selector', 'invalid-selector');
     }
 
-    const output = await docker(
+    if (!positiveId(context.projectId)) {
+      throw failure('selector', 'invalid-selector');
+    }
+
+    const volume = 'system-ci-capacity-' + authority.slice(0, 24) + '-' + context.projectId;
+    await selectVolume(docker, volume, authority + '/' + context.projectId, context.signal);
+    const output = await daemonCommand(
+      docker,
+      'probe-run',
       [
         'run',
         '--rm',
@@ -110,24 +344,17 @@ async function measureDaemon(context: CleanupContext, process: LifecycleProcess)
         probeImage,
         '-',
       ],
-      { timeout: 120000, input: '(' + daemonCapacityProbe.toString() + ')()' },
+      120_000,
+      context.signal,
+      '(' + daemonCapacityProbe.toString() + ')()',
     );
-    const result = JSON.parse(output);
-    const bytes = (input: unknown) =>
-      typeof input === 'string' && /^\d+$/.test(input) && Number.isSafeInteger(Number(input))
-        ? Number(input)
-        : undefined;
-    return {
-      volumeAvailableBytes: bytes(result.volume),
-      snapshotAvailableBytes: bytes(result.snapshot),
-      memoryAvailableBytes:
-        typeof result.memory === 'string'
-          ? observe(() => availableMemory(result.memory))
-          : undefined,
-    };
-  } catch {
-    context.signal?.throwIfAborted();
-    return {};
+    return readProbe(output);
+  } catch (error) {
+    const diagnostic: DaemonDiagnostic =
+      error instanceof DaemonMeasurementFailure
+        ? error.diagnostic
+        : { operation: 'probe-read', failureKind: 'invalid-output' };
+    return { memory: { diagnostic }, volume: { diagnostic }, snapshot: { diagnostic } };
   }
 }
 
@@ -136,13 +363,14 @@ export async function measureDockerStorage(
   process: LifecycleProcess = new ManagedChildProcess(),
 ): Promise<DockerStorage> {
   const result = await measureDaemon(context, process);
+  checkCancellation('probe-run', context.signal);
   return {
-    ...(result.volumeAvailableBytes === undefined
-      ? {}
-      : { volumeAvailableBytes: result.volumeAvailableBytes }),
-    ...(result.snapshotAvailableBytes === undefined
-      ? {}
-      : { snapshotAvailableBytes: result.snapshotAvailableBytes }),
+    ...('availableBytes' in result.volume
+      ? { volumeAvailableBytes: result.volume.availableBytes }
+      : {}),
+    ...('availableBytes' in result.snapshot
+      ? { snapshotAvailableBytes: result.snapshot.availableBytes }
+      : {}),
   };
 }
 
@@ -157,6 +385,12 @@ function verdict(requiredBytes: number, availableBytes?: number): CapacityVerdic
           ? 'ready'
           : 'insufficient',
   };
+}
+
+function daemonVerdict(requiredBytes: number, reading: DaemonReading): CapacityVerdict {
+  return 'availableBytes' in reading
+    ? verdict(requiredBytes, reading.availableBytes)
+    : { requiredBytes, status: 'unverified', diagnostic: reading.diagnostic };
 }
 
 function observe(measure: () => number): number | undefined {
@@ -188,9 +422,9 @@ export async function checkCapacity(
   const dockerRequired =
     wholeNumber(context.env.SYSTEM_CI_MIN_DOCKER_GIB, defaults.docker, 1024) * gib;
   const storage = await measureDaemon(context, process ?? new ManagedChildProcess());
-  const daemonMemory = verdict(memory.requiredBytes, storage.memoryAvailableBytes);
-  const dockerVolumes = verdict(dockerRequired, storage.volumeAvailableBytes);
-  const dockerSnapshots = verdict(dockerRequired, storage.snapshotAvailableBytes);
+  const daemonMemory = daemonVerdict(memory.requiredBytes, storage.memory);
+  const dockerVolumes = daemonVerdict(dockerRequired, storage.volume);
+  const dockerSnapshots = daemonVerdict(dockerRequired, storage.snapshot);
 
   return {
     ready: [memory, daemonMemory, workspace, dockerVolumes, dockerSnapshots].every(
