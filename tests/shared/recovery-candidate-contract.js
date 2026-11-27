@@ -121,7 +121,7 @@ test('cleanup failure fails acceptance and retains private recovery inputs',asyn
 
 test('bootstrap uses only declared binary streams and restores before normal controller startup',async t=>{
   const input=fixture(t),calls=[],stages=[];
-  const candidate={spec:{restore:input},daemon:'owned-private-daemon',stage:async(name,action)=>{stages.push(name);return action();},call:async(args,options)=>{calls.push({args,options});return '';},inner:async(args,options)=>{calls.push({args,options});return args.includes('source /state/.docker.env; printf "%s" "${WIZARD_IMAGE:-systembootstrapper/wizard}"')?'systembootstrapper/wizard':'';}};
+  const candidate={spec:{restore:input},daemon:'owned-private-daemon',now:()=>0,deadline:200000,stage:async(name,action)=>{stages.push(name);return action();},call:async(args,options)=>{calls.push({args,options});return '';},inner:async(args,options)=>{calls.push({args,options});return args.includes('source /state/.docker.env; printf "%s" "${WIZARD_IMAGE:-systembootstrapper/wizard}"')?'systembootstrapper/wizard':'';}};
   await recovery.bootstrapRestore(candidate,{storage:storageFixture});
   assert(!calls.some(call=>call.args[0]==='cp'),'no Docker cp binary transport');
   const uploads=calls.filter(call=>call.options?.inputFile);
@@ -378,7 +378,7 @@ test('the private image oracle requires an exact owned-registry artifact absent 
 });
 test('declared private pin remains exact and both its new image ID and reference must be absent before startup',async t=>{
   const input=fixture(t),f=privateFixture(),calls=[];input.expected.privateWizard=f.expected;
-  const candidate={spec:{restore:input,privateWizardRecovery:true,images:f.images},daemon:'owned-private-daemon',stage:async(_name,action)=>action(),call:async(args,options)=>{calls.push({args,options});return '';},inner:async(args,options)=>{
+  const candidate={spec:{restore:input,privateWizardRecovery:true,images:f.images},daemon:'owned-private-daemon',now:()=>0,deadline:200000,stage:async(_name,action)=>action(),call:async(args,options)=>{calls.push({args,options});return '';},inner:async(args,options)=>{
     calls.push({args,options});if(args[0]==='image')throw Error('absent image');
     return args.includes('source /state/.docker.env; printf "%s" "${WIZARD_IMAGE:-systembootstrapper/wizard}"')?f.expected.imageRef:'';
   }};
@@ -415,7 +415,7 @@ test('native private image descriptors retain exact project, build, source, regi
 test('native private recovery starts with neither immutable reference nor image ID cached',async t=>{
   for(const cached of [false,true]) {
     const input=fixture(t),f=privateNativeFixture(),calls=[];input.expected.privateWizard=f.expected;
-    const candidate={spec:{restore:input,privateWizardRecovery:true,images:f.images},daemon:'owned-private-daemon',stage:async(_name,action)=>action(),
+    const candidate={spec:{restore:input,privateWizardRecovery:true,images:f.images},daemon:'owned-private-daemon',now:()=>0,deadline:200000,stage:async(_name,action)=>action(),
       call:async(args,options)=>{calls.push({args,options});return '';},inner:async(args,options)=>{
         calls.push({args,options});if(args[0]==='image'){if(cached)return 'cached image';throw Error('absent image');}
         return args.includes('source /state/.docker.env; printf "%s" "${WIZARD_IMAGE:-systembootstrapper/wizard}"')?f.expected.imageRef:'';
@@ -816,6 +816,7 @@ function coldSeedFixture(t,failure){
     },
     inner:async(args,options)=>{
       if(args.includes('runner-stop')){record('runner-stop');return '';}
+      if(args.includes('--format=pax')){record('archive');assert(args.includes('--xattrs'));assert.equal(options.outputFile,input.seedArchive);return '';}
       if(args[0]==='run'){record('manifest-current');return '/seed/snapshots/'+generation;}
       assert.deepEqual(args,['exec','system_bootstrapper_1','cat','/tmp/recovery-coordinated.zip']);
       assert.equal(options.outputFile,input.configArchive);
@@ -851,6 +852,7 @@ function coldSeedFixture(t,failure){
   },node:async(_candidate,_action,details)=>{
     record('durable-status-and-pair');
     assert.deepEqual(details,{status,filename:'/tmp/recovery-coordinated.zip'});
+    return JSON.stringify({operation:id});
   }};
   return {input,candidate,events,stages,dependencies,status,working};
 }
@@ -921,7 +923,7 @@ test('cold Seed evidence requires an in-progress disconnect, the same completed 
 });
 test('fixed Harvest failure codes identify internal phases without exposing arbitrary output',async t=>{
   const {failureReason}=require('./stage-diagnostics');
-  const script=fs.readFileSync(path.join(__dirname,'../../apps/bootstrapper/src/modules/storage/copy.ts'),'utf8');
+  const script=['copy.ts','retention.ts'].map(file=>fs.readFileSync(path.join(__dirname,'../../apps/bootstrapper/src/modules/storage',file),'utf8')).join('\n');
   for(const [line,code]of Object.entries(recovery.HARVEST_FAILURE_CODES)){
     assert.equal(failureReason(code),code);
     if(line.startsWith('Harvest phase failed: '))assert(script.includes("phase = '"+line.slice('Harvest phase failed: '.length,-1)+"'"));

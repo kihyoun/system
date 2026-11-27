@@ -10,6 +10,7 @@ import { ProcessRunner, nativeProcess, ProcessFailure } from '../../common/runti
 import { uncertainFailure } from '../../common/runtime/operationError';
 import { StorageError, preserveStorageFailure, requireValue } from './types';
 import * as manifest from './manifest';
+import { covering, mountRows } from './validation';
 import { ensureSeedRepository, holdSeedMedium, reusableSeed } from './retention';
 
 export interface CopyPaths {
@@ -296,6 +297,7 @@ export function restore(
   runtime: CopyRuntime = nativeCopyRuntime,
   expected?: Pick<manifest.VerifiedSeedGeneration, 'generation' | 'manifestSha256'>,
   beforeCopy?: () => void,
+  allowReadOnlySeed = false,
 ): void {
   const { seed, srv, ssl, certbot, gitlab } = paths;
   const current = path.join(seed, 'current');
@@ -310,7 +312,12 @@ export function restore(
     return;
   }
 
-  const releaseMedium = holdSeedMedium(seed),
+  const readOnly =
+    allowReadOnlySeed &&
+    covering(mountRows(fs.readFileSync('/proc/self/mountinfo', 'utf8')), seed).options.includes(
+      'ro',
+    );
+  const releaseMedium = readOnly ? undefined : holdSeedMedium(seed),
     certificateLock = path.join(certbot, '.system-bootstrapper-certificate-lock');
   let held = false,
     failure: unknown;
@@ -365,7 +372,7 @@ export function restore(
           fs.rmdirSync(certificateLock);
         }
 
-        releaseMedium();
+        releaseMedium?.();
       } catch (error) {
         failure = preserveStorageFailure(
           failure,

@@ -416,7 +416,7 @@ async function captureSeed(original,inputs,connection={},dependencies={}) {
       status.seed.manifest!=='snapshots/'+generation+'/manifest.json'||status.seed.location!==SEED+'/snapshots/'+generation)throw Error();
     const download=await request(route+'/download',{},{backupOutput:COORDINATED_ZIP});
     if(download.status!==200||download.sha256!==status.configuration.sha256)throw Error();
-    await (dependencies.node||node)(original,function(input){
+    const descriptor=await (dependencies.node||node)(original,function(input){
       const assert=require('node:assert/strict'),fs=require('node:fs'),{execFileSync}=require('node:child_process');
       const directory='/state/.coordinated-backups';
       assert.deepEqual(fs.readdirSync(directory),[input.status.id]);
@@ -432,12 +432,16 @@ async function captureSeed(original,inputs,connection={},dependencies={}) {
       for(const key of ['generation','manifest','manifestSha256','completedAt','gitlabImage','gitlabImageId']){
         assert.equal(archive.seed[key],input.status.seed[key]);
       }
+      process.stdout.write(JSON.stringify(require('/system/dist/modules/storage/backupPair').readBackupPair('/state',input.status.id).pair));
     },{status,filename:COORDINATED_ZIP});
+    inputs.pairDescriptor=JSON.parse(descriptor);
     await fromController(original,COORDINATED_ZIP,inputs.configArchive);
     if(hashFile(inputs.configArchive)!==status.configuration.sha256)throw Error();
   });
   await step('archive',async()=>{
-    await original.call(['exec',original.daemon,'tar','-czf','-','-C',SEED,'current',current.slice('/seed/'.length)],{outputFile:inputs.seedArchive,timeout:180000});
+    await original.inner(['run','--rm','--network','none','--read-only','--mount','type=bind,src='+SEED+',dst=/seed,readonly',
+      '--entrypoint','tar','candidate-gitlab:under-test','--format=pax','--acls','--xattrs','--xattrs-include=*','--numeric-owner','-czf','-','-C','/seed','current',current.slice('/seed/'.length)],
+      {outputFile:inputs.seedArchive,timeout:original.deadline-original.now()});
     fs.chmodSync(inputs.seedArchive,0o600);
     inputs.configHash=hashFile(inputs.configArchive);
     inputs.seedHash=hashFile(inputs.seedArchive);
@@ -448,6 +452,32 @@ async function captureSeed(original,inputs,connection={},dependencies={}) {
 function backupStatusIs(status,id,state) {
   return typeof id==='string'&&/^[a-f0-9]{32}$/.test(id)&&status?.id===id&&
     status.format==='system-coordinated-backup-v1'&&status.state===state;
+}
+
+async function selectedRestore(candidate,input) {
+  if (!/^[a-f0-9]{24}$/.test(candidate.id) || !input.pairDescriptor || !/^[a-f0-9]{40}$/.test(input.expected?.head || '')) throw Error('selected-restore-rehearsal-input-invalid');
+  const stage='/candidate-restore-check-'+candidate.id;
+  const call=(...args)=>candidate.call(['exec',candidate.daemon,...args]);
+  await call('mkdir','-m','700',stage);
+  await call('mkdir','-m','700',stage+'/inputs',stage+'/scratch');
+  try {
+    await candidate.call(['exec','-i',candidate.daemon,'tee',stage+'/inputs/pair.json'],{input:JSON.stringify(input.pairDescriptor),maxBuffer:16384});
+    await candidate.call(['exec','-i',candidate.daemon,'dd','of='+stage+'/inputs/backup.zip'],{inputFile:input.configArchive});
+    await call('chmod','600',stage+'/inputs/pair.json',stage+'/inputs/backup.zip');
+    const result=JSON.parse(await candidate.inner(['run','--rm','--network','none','--read-only','--tmpfs','/tmp',
+      '--mount','type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock',
+      '--mount','type=bind,src='+SEED+',dst=/chosen-seed,readonly',
+      '--mount','type=bind,src='+stage+'/inputs,dst=/chosen-inputs,readonly',
+      '--mount','type=bind,src='+stage+'/scratch,dst='+stage+'/scratch',
+      '--entrypoint','node','system-candidate:under-test','/system/dist/cli/main.js','backup','verify-restore',
+      '--descriptor','/chosen-inputs/pair.json','--configuration','/chosen-inputs/backup.zip','--seed','/chosen-seed','--work-dir',stage+'/scratch',
+      '--project',input.expected.path,'--commit',input.expected.head,'--json'],{timeout:candidate.deadline-candidate.now()}));
+    if(result.operation!==input.pairDescriptor.operation || result.configurationSha256!==input.configHash || result.manifestSha256!==input.pairDescriptor.seed.manifestSha256 ||
+      result.ready!==true || result.data?.revisionVerified!==true || !(result.data.mergeRequests>0) || !(result.data.runners>0))throw Error('selected-recovery-data-unverified');
+  } finally {
+    // The scoped candidate daemon owns both the copy and its workspace. Candidate teardown removes unsuccessful runs.
+    await call('rm','-f',stage+'/inputs/backup.zip',stage+'/inputs/pair.json');
+  }
 }
 
 async function bootstrapRestore(candidate,dependencies={}) {
@@ -485,7 +515,10 @@ async function bootstrapRestore(candidate,dependencies={}) {
     let present=false;try{await candidate.inner(['image','inspect',identity]);present=true;}catch{/* the new private layer must genuinely be absent */}
     if(present)throw Error('private-wizard-recovery-image-already-cached');
   }
-  await candidate.call(['exec','-i',candidate.daemon,'tar','-xzf','-','-C',SEED],{inputFile:input.seedArchive,timeout:180000});
+  await candidate.inner(['run','--rm','-i','--read-only','--network','none','--mount','type=bind,src='+SEED+',dst=/seed',
+    '--entrypoint','tar','candidate-gitlab:under-test','--acls','--xattrs','--xattrs-include=*','--same-owner','--same-permissions','--numeric-owner','-xzf','-','-C','/seed'],
+    {inputFile:input.seedArchive,timeout:candidate.deadline-candidate.now()});
+  if(!dependencies.storage)await candidate.stage('selected-pair-isolated-restore',()=>selectedRestore(candidate,input));
   if(!dependencies.storage)await candidate.stage('storage-global-live-lease',()=>storage.refuseLockedLive(candidate,'restore'));
   await storageAdapter.refuseInvalidRestore(candidate,BASE);
   // The initial import supplies only the refusal fixtures. Remove it so the

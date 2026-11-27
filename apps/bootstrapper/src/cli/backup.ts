@@ -135,6 +135,11 @@ function print(
 }
 
 export async function backupMain(args: readonly string[]): Promise<void> {
+  if (args[0] === 'verify-restore') {
+    const { verifyRestoreMain } = await import('./verifyRestore.js');
+    return verifyRestoreMain(args.slice(1));
+  }
+
   if (args[0] === 'sync') {
     const { backupSyncMain } = await import('./backupSync.js');
     return backupSyncMain(args.slice(1));

@@ -43,4 +43,6 @@ Set `operation` to the full ID from status. Success reports the named generation
 
 Completed pairs live at `pairs/<operation>/` on the selected medium. That directory contains `pair.json`, `bootstrapper.zip` and `seed/current`, which selects its snapshot under `seed/snapshots/`. The catalog's top-level `current` selects the latest verified pair. For recovery, select the matching ZIP and physical Seed, the accepted release and matching version-bound GitLab image described in the [recovery contract](RECOVERY_CONTRACT.md).
 
+Test the chosen copy on a separate host using the [isolated restore rehearsal](RESTORE_REHEARSAL.md).
+
 The receiver stages transfers under `incoming/`. An interrupted reservation can hold its previous basis for recovery. Keep it until the receiver process has terminated, the mounted filesystem and catalog identity have been verified, and its exact reservation and any dependencies have been reconciled. An incomplete directory is never a completed backup. External synchronization does not repair damaged historical copies in place.

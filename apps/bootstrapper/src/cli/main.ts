@@ -116,6 +116,10 @@ export async function resolveHostArguments(
   args: readonly string[],
   resolve = async (storage: boolean) => (await import('./installation.js')).installedHost(storage),
 ): Promise<readonly string[]> {
+  if (args[0] === 'backup' && args[1] === 'verify-restore') {
+    return args;
+  }
+
   const command = args[0],
     storage = ['harvest', 'restore'].includes(command);
   const lifecycle = ['start', 'stop', 'persistence'].includes(command);
@@ -204,6 +208,7 @@ export async function main(args: readonly string[] = process.argv.slice(2)): Pro
         '  backup              Start a coordinated Seed and configuration backup [--wait] [--json]\n' +
         '  backup status [ID]  Show the progress or outcome of a coordinated backup [--json]\n' +
         '  backup export ID    Export the verified ZIP and pair descriptor with --output /absolute/file.zip [--json]\n' +
+        '  backup verify-restore Verify an exported pair on an isolated recovery host [--help]\n' +
         '  backup sync ID      Transfer a verified pair to --destination SSH_ALIAS:TARGET [--json]\n' +
         '  harvest             Save persistent data to the configured Seed destination\n' +
         '  restore             Restore a completed Seed into fresh storage [--json]\n' +
