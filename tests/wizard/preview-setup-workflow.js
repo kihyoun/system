@@ -26,8 +26,9 @@ const preflightEnvironment = async value => {
 };
 bootstrap.rails = async input => {
   assert.equal(input.action, 'preview-setup-preflight', 'setup must not mutate projects or start a build');
-  assert.equal(input.sourceLayout, 'system-monorepo-v1');
-  return {namespaceId: 1, projects: missingSource ? [] : [{id: sourceId, path: 'team/system', namespaceId: 1, defaultBranch: 'main', sourceRevision: 'a'.repeat(40)}]};
+  assert.equal(input.systemSource, true);
+  return {namespaceId: 1, projects: missingSource ? [] : [{id: sourceId, path: 'team/system', namespaceId: 1,
+    defaultBranch: 'main', sourceRevision: 'a'.repeat(40), sourceLayout: 'system-monorepo-v2', wizardSourceTree: 'b'.repeat(40)}]};
 };
 const nativeSetup = require('../../apps/bootstrapper/dist/modules/project-workflow/previewSetup');
 const setup = {...nativeSetup, preflightPreviewSetup: input => nativeSetup.preflightPreviewSetup(input, preflightEnvironment), applyPreviewSetup: input => nativeSetup.applyPreviewSetup(input, preflightEnvironment)};
@@ -63,6 +64,8 @@ const wait = async job => {while (job.state === 'running') await new Promise(res
     assert.deepEqual(current.repository, receipt.repository);
     assert.equal(current.wizardWorkflow.importCommit, receipt.wizardWorkflow.importCommit);
     assert.equal(current.wizardWorkflow.environments.systemSource.id, 7);
+    assert.equal(current.wizardWorkflow.environments.sourceLayout, 'system-monorepo-v2');
+    assert.equal(current.wizardWorkflow.environments.systemSource.wizardSourceTree, 'b'.repeat(40));
     assert.equal(current.wizardWorkflow.environments.settings.review.enabled, false);
     assert.equal(current.wizardWorkflow.environments.activationCommit, 'a'.repeat(40));
     assert.equal(setup.previewSetupStatus().previewUrl, 'https://beta.example.test');

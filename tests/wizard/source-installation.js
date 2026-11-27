@@ -102,7 +102,6 @@ test('recording requires independent immutable selections, matching packaged Wiz
 test('retained provenance is private, bounded, regular and cannot acquire acceptance claims', t => {
   for (const change of [
     f => fs.chmodSync(f.filename, 0o644),
-    f => fs.chownSync(f.filename, 65534, 65534),
     f => {fs.renameSync(f.filename, f.filename + '.target'); fs.symlinkSync(f.filename + '.target', f.filename);},
     f => fs.writeFileSync(f.filename, ' '.repeat(1048577)),
     f => {const value = JSON.parse(fs.readFileSync(f.filename)); value.productRelease = {tag: 'v1.0.0'}; fs.writeFileSync(f.filename, JSON.stringify(value));},
@@ -114,6 +113,24 @@ test('retained provenance is private, bounded, regular and cannot acquire accept
     assert.throws(() => installation.sourceInstallation(f.main, f.options));
     assert.throws(() => installation.recordInstallation(f.expected, f.options));
   }
+});
+test('source provenance rejects a non-root owner', t => {
+  const f = fixture(t);
+  installation.recordInstallation(f.expected, f.options);
+  try {
+    fs.chownSync(f.filename, 65534, 65534);
+  } catch (error) {
+    if (error.code !== 'EINVAL') throw error;
+    // Single-UID user namespaces cannot assign the alternate owner on disk.
+    const target = fs.statSync(f.filename), fstat = fs.fstatSync;
+    t.mock.method(fs, 'fstatSync', (descriptor, ...args) => {
+      const metadata = fstat(descriptor, ...args);
+      if (metadata.dev === target.dev && metadata.ino === target.ino) metadata.uid = 65534;
+      return metadata;
+    });
+  }
+  assert.throws(() => installation.sourceInstallation(f.main, f.options));
+  assert.throws(() => installation.recordInstallation(f.expected, f.options));
 });
 test('host entrypoint requires every explicit source and image selection exactly once', () => {
   const args = ['--controller', 'sha256:' + 'a'.repeat(64), '--wizard', 'sha256:' + 'b'.repeat(64),

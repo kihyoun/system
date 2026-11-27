@@ -46,7 +46,7 @@ for (const file of recipe.files) {
   assert.strictEqual(crypto.createHash('sha256').update(file.content).digest('hex'), file.sha256);
   assert(file.path.startsWith('.system-bootstrapper/environments-v1/'));
 }
-const source = fs.readFileSync(require('node:path').resolve(__dirname, '../../src/modules/project-lifecycle/environmentRuntime.ts'), 'utf8');
+const source = fs.readFileSync(require('node:path').resolve(__dirname, '../../apps/bootstrapper/src/modules/project-lifecycle/environmentRuntime.ts'), 'utf8');
 assert(!source.includes("['pull', imageRef]"), 'helper must not receive registry credentials');
 console.log('Environment recipe: deterministic manual-only jobs, immutable image, MR identities, serialized host ownership and bounded clean helper passed.');
 const modernBuild = require('../../apps/bootstrapper/dist/modules/project-lifecycle/buildRecipe.service').generate(logo, 'node24-vite8');
