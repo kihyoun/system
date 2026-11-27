@@ -211,6 +211,38 @@ A completed operation removes its owned helper. Only then detach the backup
 medium. Save the corresponding **Wizard configuration backup** independently;
 Harvest does not add that configuration to the Seed.
 
+## Review and retire an obsolete upgrade checkpoint
+
+Cold GitLab upgrade checkpoints and paired controller update checkpoints may be
+needed for rollback after the services have recovered. Inspect the selected
+installation before retiring one.
+
+```sh
+sudo system-bootstrapper storage checkpoints plan --checkout "$PWD" \
+  --persistence-env /etc/system-bootstrapper/persistence.env
+```
+
+The plan protects every checkpoint referenced by a retained public upgrade plan
+or GitLab prerequisite record. It also protects the newest verified recovery
+checkpoint of each kind and retains incomplete, ambiguous and active state.
+Keep additional dependencies by writing their IDs such as `gitlab:monthly-copy`
+or `paired:previous-release` into `PERSISTENT_DIR/recovery/checkpoint-pins`, one
+per line in a root-owned file with mode `0600`.
+
+Select a single obsolete checkpoint and review the resulting `confirmSha256`.
+
+```sh
+sudo system-bootstrapper storage checkpoints plan --checkout "$PWD" \
+  --checkpoint gitlab:old-operation
+sudo system-bootstrapper storage checkpoints apply --checkout "$PWD" \
+  --checkpoint gitlab:old-operation --confirm REVIEWED_PLAN_SHA256
+```
+
+Apply reacquires the live-state lease and revalidates ownership, integrity and
+dependencies before retiring that exact directory. If retirement is interrupted,
+inspect the retained live-state lease and the private `.retired-*` directory
+before another storage operation.
+
 ## Restore an external Seed into a fresh local installation
 
 Before native host installation, start/stop, persistence checks or recovery,
