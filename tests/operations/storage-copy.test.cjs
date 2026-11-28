@@ -272,11 +272,14 @@ test('incremental Harvest reuses only unchanged backup inodes and restores a nam
   const exact = (file) => fs.statSync(file, { bigint: true });
   for (const file of files) {
     fs.writeFileSync(live(file), 'aaaa', { mode: 0o640 });
+    // Set the baseline after creation so a restrictive umask cannot erase the mode change.
+    fs.chmodSync(live(file), 0o640);
     fs.utimesSync(live(file), 1700000000, 1700000000);
   }
   fs.symlinkSync('unchanged', live('alias'));
   const first = harvest(f.paths, f.runtime);
   const priorMetadata = files.map((file) => exact(saved(first, file)));
+  assert.equal(fs.statSync(saved(first, 'permissions')).mode & 0o777, 0o640);
   fs.writeFileSync(live('same-size-content'), 'bbbb');
   fs.utimesSync(live('same-size-content'), 1700000000, 1700000000);
   fs.chmodSync(live('permissions'), 0o600);
@@ -286,7 +289,7 @@ test('incremental Harvest reuses only unchanged backup inodes and restores a nam
   assert.equal(exact(saved(first, 'unchanged')).ino, exact(saved(second, 'unchanged')).ino);
   assert.notEqual(exact(live('unchanged')).ino, exact(saved(second, 'unchanged')).ino);
   files.slice(1).forEach((file) => {
-    assert.notEqual(exact(saved(first, file)).ino, exact(saved(second, file)).ino);
+    assert.notEqual(exact(saved(first, file)).ino, exact(saved(second, file)).ino, file);
   });
   assert.equal(fs.readFileSync(saved(first, 'same-size-content'), 'utf8'), 'aaaa');
   assert.equal(fs.readFileSync(saved(second, 'same-size-content'), 'utf8'), 'bbbb');
