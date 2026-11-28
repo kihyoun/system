@@ -507,6 +507,8 @@ test('guest boot result requires a completed QEMU process and fully verified rec
   assert.equal(bootProof('first', { ...processResult, stdout: rebooting }), undefined);
   assert.equal(bootProof('second', { ...processResult, stdout: secondMarker + valid }), JSON.stringify(proof));
   for (const [phase, result, suffix, exitCode] of [
+    ['first', { status: 9, stdout: 'firewall-guest legacy-rollback-verified at 18.00s\n' },
+      'failed-after-legacy-rollback-verified', 9],
     ['first', { stdout: null, error: { code: 'ETIMEDOUT', message: privateText } }, 'timeout-after-no-milestone', 1],
     ['first', { status: 17, stdout: 'firewall-guest first-boot-started at 1.00s\r\n' +
       'firewall-guest offline-packages-installed at 20.00s\r\n' +

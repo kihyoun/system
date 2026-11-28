@@ -321,7 +321,8 @@ async function verifyLegacyRollback() {
     assert(!fs.lstatSync(filename, { throwIfNoEntry: false }), filename);
   }
   for (const name of [legacy, foreign, firewallTable]) assert(!table(name), name);
-  assert.equal(systemctl('list-unit-files', unit, '--no-legend'), '');
+  const listedUnits = systemctl('list-unit-files', '--type=service', '--no-legend').split('\n');
+  assert(!listedUnits.some(line => line.trim().split(/\s+/)[0] === unit), 'Legacy unit must be absent before the fixture');
   assert.equal(property(fail2banUnit, 'ActiveState'), 'inactive');
   assert.equal(property(fail2banUnit, 'UnitFileState'), 'disabled');
   const ownedFiles = new Map();
@@ -424,7 +425,6 @@ async function verifyLegacyRollback() {
     for (const [filename, bytes] of ownedFiles) assert(sameFile(filename, bytes), filename);
     assert.deepEqual(tableRows(foreign), foreignBefore);
     assert.deepEqual(JSON.parse(fs.readFileSync(store.filename, 'utf8')), emptyState);
-    console.log('Native legacy rollback preserved the original deadlines and unrelated Fail2Ban state');
   } finally {
     if (startedFail2Ban) systemctl('stop', fail2banUnit);
     if (sameFile(unitPath, unitBytes) && ownedFiles.has(unitPath)) systemctl('disable', '--now', unit);
@@ -468,6 +468,7 @@ async function firstBoot() {
   assert(!run('nft', ['list', 'tables']).includes('system_bootstrapper_firewall'));
   assert.match(run('ufw', ['status']), /^Status: inactive/);
   await verifyLegacyRollback();
+  milestone('legacy-rollback-verified');
   const gitlabLog = live + '/gitlab/logs/sshd/current';
   const alternateLog = live + '/gitlab/logs/gitlab-sshd/current';
   assert(!fs.existsSync(gitlabLog) && !fs.existsSync(alternateLog));

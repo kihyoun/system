@@ -15,7 +15,7 @@ const totalBootBudgetMs = 780_000;
 const bootIdleMs = { first: 240_000, second: 180_000 };
 const rebootMarker = 'firewall-systemd-guest-rebooting';
 const milestones = {
-  first: ['first-boot-started', 'offline-packages-installed', 'enforcing-while-waiting-for-gitlab-logs',
+  first: ['first-boot-started', 'offline-packages-installed', 'legacy-rollback-verified', 'enforcing-while-waiting-for-gitlab-logs',
     'initial-runtime-ready', 'native-ban-readback', 'rejected-successor-rolled-back', 'accepted-successor-ready',
     'timer-contention-settled', 'rebooting'],
   second: ['second-boot-started', 'reboot-services-ready', 'reboot-history-and-native-unban-verified'],
