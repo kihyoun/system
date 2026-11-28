@@ -799,9 +799,11 @@ function coldSeedFixture(t,failure){
   const id='a'.repeat(32),generation='completed-fixture',route='/backup/'+id;
   const manifest='snapshots/'+generation+'/manifest.json',manifestSha256='b'.repeat(64);
   const status={id,format:'system-coordinated-backup-v1',state:'ready',phase:'awaiting-download',
+    startedAt:'2026-09-30T23:58:00Z',
     completedAt:'2026-10-01T00:00:00Z',helperCompletedAt:'2026-10-01T00:01:00Z',
     configuration:{status:'ready',sha256:input.configHash},
-    seed:{status:'completed',generation,manifest,manifestSha256,location:recovery.SEED+'/snapshots/'+generation}};
+    seed:{status:'completed',generation,manifest,manifestSha256,location:recovery.SEED+'/snapshots/'+generation,
+      completedAt:'2026-09-30T23:59:00Z',gitlabImage:'candidate-gitlab:under-test',gitlabImageId:'sha256:'+'e'.repeat(64)}};
   const working={id,format:status.format,state:'working'};
   const record=step=>{
     events.push(step);
@@ -852,7 +854,10 @@ function coldSeedFixture(t,failure){
   },node:async(_candidate,_action,details)=>{
     record('durable-status-and-pair');
     assert.deepEqual(details,{status,filename:'/tmp/recovery-coordinated.zip'});
-    return JSON.stringify({operation:id});
+    const {parseBackupPair,seedIdentity}=require('../../apps/bootstrapper/dist/modules/storage/backupPair');
+    return JSON.stringify(parseBackupPair({format:'system-backup-pair-export-v1',operation:id,
+      startedAt:status.startedAt,completedAt:status.completedAt,seed:seedIdentity(status.seed),
+      configuration:{filename:'bootstrapper.zip',sha256:status.configuration.sha256}}));
   }};
   return {input,candidate,events,stages,dependencies,status,working};
 }
@@ -866,6 +871,96 @@ test('cold Seed capture submits one authenticated backup, reconnects by journal 
   assert.deepEqual(f.candidate.evidence,{backupObserverDisconnectVerified:true});
   assert(!JSON.stringify([f.stages,f.candidate.evidence]).includes('private-'));
 });
+
+test('the serialized Seed pair proof compares the durable record through the real HTTP projection',async t=>{
+  const {Candidate,recover}=require('./disposable-candidate');
+  const dist=path.resolve(__dirname,'../../apps/bootstrapper/dist');
+  const records=require(path.join(dist,'modules/storage/backupRecord'));
+  const {seedIdentity}=require(path.join(dist,'modules/storage/backupPair'));
+  const {backupWorkflowStatus}=require(path.join(dist,'api/operations/coordinatedBackupWorkflow'));
+  const {readyFixture,pairedZip}=require('./coordinated-backup-fixture');
+  const bin=fs.mkdtempSync(path.join(os.tmpdir(),'seed-pair-exec-'));
+  const previous={...process.env};
+  const secret='private-seed-pair-diagnostic';
+  t.after(()=>{process.env=previous;fs.rmSync(bin,{recursive:true,force:true});});
+  fs.writeFileSync(path.join(bin,'docker'),'#!'+process.execPath+'\n'+`
+const {spawnSync}=require('node:child_process'), fs=require('node:fs');
+if(process.env.SEED_PAIR_FAULT==='other-exit'){
+  process.stderr.write('Seed pair fixture failure zip-validation\\n'+${JSON.stringify(secret)});
+  process.exit(7);
+}
+const child=spawnSync(process.execPath,['-e',process.argv.at(-1)],{input:fs.readFileSync(0),encoding:'utf8'});
+process.stdout.write(child.stdout||'');process.stderr.write(child.stderr||'');
+process.exitCode=child.status;
+`,{mode:0o700});
+  process.env.PATH=bin+path.delimiter+previous.PATH;
+  const digest='sha256:'+'e'.repeat(64);
+  const execute=new Candidate({daemonImage:'docker:dind@'+digest,
+    example:fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8'),
+    images:Object.fromEntries(['candidate','wizard','gitlab','runner','nginx'].map(role=>[role,{id:digest,archive:path.join(bin,role)}]))}).exec;
+  for(const [fault,reason,exitCode]of [
+    ['success',undefined],
+    ['status','status-projection-failed',1],
+    ['zip','zip-validation-failed',1],
+    ['association','zip-association-failed',1],
+    ['descriptor','descriptor-read-failed',1],
+    ['other-exit','descriptor-unrecognized-exit',7]
+  ]){
+    const f=coldSeedFixture(t);
+    const state=path.join(f.input.directory,'state');
+    fs.mkdirSync(state,{mode:0o700});
+    const ready=readyFixture(f.status.id,{generation:f.status.seed.generation,manifestSha256:f.status.seed.manifestSha256});
+    const persisted={...ready.status,helperCompletedAt:'2026-01-01T00:01:00.000Z',
+      seed:{...ready.status.seed,location:f.status.seed.location}};
+    const journal=records.operationDirectory(state,f.status.id,true);
+    records.writeStatus(journal,persisted);
+    fs.writeFileSync(path.join(journal,'bootstrapper.zip'),ready.bytes,{mode:0o600});
+    fs.writeFileSync(f.input.configArchive,ready.bytes);
+    f.input.configHash=recovery.hashFile(f.input.configArchive);
+    const old=process.env.SYSTEM_CONFIG_DIR;
+    process.env.SYSTEM_CONFIG_DIR=state;
+    try{
+      Object.assign(f.status,JSON.parse(JSON.stringify(backupWorkflowStatus(f.status.id))));
+    }finally{
+      if(old===undefined)delete process.env.SYSTEM_CONFIG_DIR;else process.env.SYSTEM_CONFIG_DIR=old;
+    }
+    assert(!Object.hasOwn(persisted,'elapsedMs'));
+    assert.equal(f.status.elapsedMs,60000);
+    assert.equal(f.status.state,'ready');
+    if(fault==='status')records.writeStatus(journal,{...persisted,seed:{...persisted.seed,gitlabImageId:'sha256:'+'f'.repeat(64)}});
+    if(fault==='zip')fs.writeFileSync(f.input.configArchive,secret);
+    if(fault==='association')fs.writeFileSync(f.input.configArchive,pairedZip({...ready.association,operation:'f'.repeat(32)},ready.environment));
+    if(fault==='descriptor')fs.writeFileSync(path.join(journal,'bootstrapper.zip'),secret);
+    process.env.SEED_PAIR_FAULT=fault;
+    delete f.dependencies.node;
+    const original=f.candidate.inner;
+    f.candidate.inner=async(args,options)=>{
+      if(!args.includes('-e'))return original(args,options);
+      const program=args.at(-1).replaceAll("'/state'",JSON.stringify(state)).replaceAll('/system/dist',dist);
+      const input={...JSON.parse(options.input),filename:f.input.configArchive};
+      return execute([...args.slice(0,-1),program],{...options,input:JSON.stringify(input),timeout:5000});
+    };
+    const capture=()=>recovery.captureSeed(f.candidate,f.input,{},f.dependencies);
+    if(reason){
+      const message='recovery-seed-pair-'+reason;
+      await assert.rejects(capture(),error=>{
+        assert.deepEqual([error.message,error.exitCode],[message,exitCode]);
+        assert(!String(error.stack).includes(secret));
+        return true;
+      });
+      assert(!f.events.includes('zip-transfer')&&!f.events.includes('archive'));
+      const receipt=recover({runId:'a'.repeat(24),resources:[],results:f.stages});
+      assert.deepEqual(receipt.results.at(-1),{name:'recovery-seed-pair',status:'failed',milliseconds:0,reason:message,exitCode});
+      assert(!JSON.stringify(receipt.results).includes(secret));
+    }else{
+      await capture();
+      assert.equal(f.input.pairDescriptor.operation,f.status.id);
+      assert.equal(f.input.pairDescriptor.configuration.sha256,f.input.configHash);
+      assert.deepEqual(f.input.pairDescriptor.seed,seedIdentity(persisted.seed));
+    }
+  }
+});
+
 test('the fresh readonly manifest helper preserves the harvested image check without inheriting controller environment',async t=>{
   const f=coldSeedFixture(t),seed=path.join(f.input.directory,'seed'),snapshot=path.join(seed,'snapshots',f.status.seed.generation);
   for(const directory of ['srv','ssl','letsencrypt'])fs.mkdirSync(path.join(snapshot,directory),{recursive:true});
@@ -893,29 +988,49 @@ test('the fresh readonly manifest helper preserves the harvested image check wit
 test('cold Seed failures identify each command and do not attempt later operations',async t=>{
   const order=['runner-stop','login','observer-disconnect','harvest','harvest','manifest-current',
     'snapshot-count','manifest-checksum','download','durable-status-and-pair','zip-transfer','archive'];
+  const pairOperations={'snapshot-count':'snapshot-inventory','manifest-checksum':'manifest-identity',
+    download:'download','durable-status-and-pair':'descriptor','zip-transfer':'archive-transfer'};
   for(const [step,stage]of [['runner-stop','runner-stop'],['observer-disconnect','observer-disconnect'],['harvest','harvest'],
-    ['manifest-current','manifest-current'],['download','pair'],['archive','archive']]){
+    ['manifest-current','manifest-current'],...Object.keys(pairOperations).map(step=>[step,'pair']),['archive','archive']]){
     const f=coldSeedFixture(t,{step,metadata:{exitCode:23,systemCode:'ETIMEDOUT'}});
+    const reason=stage==='pair'?'recovery-seed-pair-'+pairOperations[step]+'-transport-failed':'recovery-seed-'+stage+'-failed';
+    const exitCode=stage==='pair'?undefined:23;
     await assert.rejects(()=>recovery.captureSeed(f.candidate,f.input,{},f.dependencies),error=>{
-      assert.equal(error.message,'recovery-seed-'+stage+'-failed');assert.equal(error.exitCode,23);assert.equal(error.systemCode,'ETIMEDOUT');return true;
+      assert.equal(error.message,reason);assert.equal(error.exitCode,exitCode);assert.equal(error.systemCode,'ETIMEDOUT');return true;
     });
     assert.deepEqual(f.events,order.slice(0,order.indexOf(step)+1));
-    assert.equal(f.stages.at(-1).exitCode,23);assert.equal(f.stages.at(-1).systemCode,'ETIMEDOUT');
+    assert.equal(f.stages.at(-1).exitCode,exitCode);assert.equal(f.stages.at(-1).systemCode,'ETIMEDOUT');
     assert(!JSON.stringify(f.stages).includes('private-upstream-error'));
     assert.deepEqual(f.candidate.evidence,{});
   }
 });
 test('cold Seed evidence requires an in-progress disconnect, the same completed operation, one snapshot and a matching ZIP',async t=>{
+  const changeDescriptor=(f,change)=>{
+    const node=f.dependencies.node;
+    f.dependencies.node=async(...args)=>{
+      const pair=JSON.parse(await node(...args));
+      change(pair);
+      return JSON.stringify(pair);
+    };
+  };
   for(const [stage,inject]of [
     ['observer-disconnect',f=>{f.working.state='ready';}],
     ['harvest',f=>{f.status.id='f'.repeat(32);}],
     ['harvest',f=>{delete f.status.helperCompletedAt;}],
-    ['pair',f=>{const call=f.candidate.call;f.candidate.call=(args,options)=>args[2]==='ls'?'completed-fixture\nother-generation':call(args,options);}],
-    ['pair',f=>{f.status.seed.manifestSha256='c'.repeat(64);}],
-    ['pair',f=>{f.status.configuration.sha256='d'.repeat(64);}],
+    ['pair-snapshot-inventory-proof-invalid',f=>{const call=f.candidate.call;f.candidate.call=(args,options)=>args[2]==='ls'?'completed-fixture\nother-generation':call(args,options);}],
+    ['pair-manifest-identity-proof-invalid',f=>{f.status.seed.manifestSha256='c'.repeat(64);}],
+    ['pair-download-proof-invalid',f=>{f.status.configuration.sha256='d'.repeat(64);}],
+    ['pair-descriptor-proof-invalid',f=>changeDescriptor(f,pair=>{pair.configuration.sha256='d'.repeat(64);})],
+    ['pair-descriptor-proof-invalid',f=>changeDescriptor(f,pair=>{pair.seed.gitlabImageId='sha256:'+'f'.repeat(64);})],
+    ['pair-archive-digest-proof-invalid',f=>{const inner=f.candidate.inner;f.candidate.inner=async(args,options)=>{
+      const output=await inner(args,options);
+      if(options?.outputFile===f.input.configArchive)fs.appendFileSync(f.input.configArchive,'fixture-drift');
+      return output;
+    };}],
   ]){
     const f=coldSeedFixture(t);inject(f);
-    await assert.rejects(()=>recovery.captureSeed(f.candidate,f.input,{},f.dependencies),{message:'recovery-seed-'+stage+'-failed'});
+    const reason='recovery-seed-'+stage+(stage.startsWith('pair-')?'':'-failed');
+    await assert.rejects(()=>recovery.captureSeed(f.candidate,f.input,{},f.dependencies),{message:reason});
     assert.equal(f.events.filter(event=>event==='observer-disconnect').length,1);
     assert(!f.events.includes('archive'));
     assert.deepEqual(f.candidate.evidence,{});

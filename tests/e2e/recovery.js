@@ -5,7 +5,9 @@ const fs=require('fs');
 const path=require('path');
 const os=require('os');
 const crypto=require('crypto');
+const {isDeepStrictEqual}=require('node:util');
 const {signature,configurationValues}=require('../shared/disposable-candidate');
+const {seedPairReason,seedPairFailureCodes,seedPairFailureReasons}=require('../shared/stage-diagnostics');
 const BASE='/recovered-data/platform';
 const storage=require('./local-storage');
 const SEED=storage.SEED;
@@ -15,6 +17,7 @@ const PRIVATE_MARKER='/opt/system-bootstrapper/private-recovery-proof';
 const WIZARD_ALIAS='alias.candidate.test';
 const ALIAS_ROUTE='/canonical%20wizard/nested?one=1&two=a%2Fb&one=2';
 const COORDINATED_ZIP='/tmp/recovery-coordinated.zip';
+const deadlineFailures=['canceled-or-overall-timeout','candidate-overall-timeout','candidate-cleanup-timeout','readiness-timeout'];
 // These are source-owned public lines; raw paths, credentials and upstream
 // output are never attached to errors or copied into acceptance reports.
 const HARVEST_FAILURE_CODES={
@@ -145,13 +148,30 @@ async function revoke(candidate,token) {
 async function checkpoint(candidate,name,action,allowedReasons=[]){
   return candidate.stage(name,async()=>{
     try{return await action();}catch(error){
-      if(['canceled-or-overall-timeout','candidate-overall-timeout','candidate-cleanup-timeout','readiness-timeout',...allowedReasons].includes(error?.message))throw error;
+      if([...deadlineFailures,...allowedReasons].includes(error?.message))throw error;
       const failure=Error(name+'-failed');
       if(Number.isInteger(error?.exitCode)&&error.exitCode>=0&&error.exitCode<=255)failure.exitCode=error.exitCode;
       if(['ETIMEDOUT','ENOBUFS','ENOENT','EACCES'].includes(error?.systemCode))failure.systemCode=error.systemCode;
       throw failure;
     }
   });
+}
+async function seedPairCommand(operation,action){
+  try{return await action();}catch(error){
+    if(deadlineFailures.includes(error?.message))throw error;
+    const exit=error?.exitCode;
+    const exited=!error?.systemCode&&!error?.signal&&error?.uncertain!==true&&Number.isInteger(exit)&&exit>0&&exit<=255;
+    const confirmed=operation==='descriptor'&&exited&&exit===1&&Object.values(seedPairFailureCodes).includes(error.message);
+    const failure=Error(confirmed?error.message:seedPairReason(operation,exited?'unrecognized-exit':'transport-failed'));
+    if(exited)failure.exitCode=exit;
+    if(['ETIMEDOUT','ENOBUFS','ENOENT','EACCES'].includes(error?.systemCode))failure.systemCode=error.systemCode;
+    if(error?.noRetry===true)failure.noRetry=true;
+    if(error?.uncertain===true)failure.uncertain=true;
+    throw failure;
+  }
+}
+function seedPairProof(operation,check){
+  try{return check();}catch{throw Error(seedPairReason(operation,'proof-invalid'));}
 }
 async function registryTag(candidate,projectId,repositoryId,tag,token){
   if(!Number.isInteger(projectId)||projectId<1||!Number.isInteger(repositoryId)||repositoryId<1||!/^[a-f0-9]{40}$/.test(tag))throw Error('registry-tag-identity-invalid');
@@ -408,36 +428,60 @@ async function captureSeed(original,inputs,connection={},dependencies={}) {
   });
   await step('pair',async()=>{
     const generation=current.slice('/seed/snapshots/'.length);
-    if(await original.call(['exec',original.daemon,'ls','-1A',SEED+'/snapshots'])!==generation)throw Error();
+    const snapshots=await seedPairCommand('snapshot-inventory',()=>original.call(['exec',original.daemon,'ls','-1A',SEED+'/snapshots']));
+    if(snapshots!==generation)throw Error(seedPairReason('snapshot-inventory','proof-invalid'));
     const manifestPath=SEED+'/snapshots/'+generation+'/manifest.json';
-    const manifestChecksum=await original.call(['exec',original.daemon,'sha256sum',manifestPath]);
+    const manifestChecksum=await seedPairCommand('manifest-identity',()=>original.call(['exec',original.daemon,'sha256sum',manifestPath]));
     if(!/^[a-f0-9]{64}$/.test(status.seed.manifestSha256||'')||
       manifestChecksum!==status.seed.manifestSha256+'  '+manifestPath||status.seed.generation!==generation||
-      status.seed.manifest!=='snapshots/'+generation+'/manifest.json'||status.seed.location!==SEED+'/snapshots/'+generation)throw Error();
-    const download=await request(route+'/download',{},{backupOutput:COORDINATED_ZIP});
-    if(download.status!==200||download.sha256!==status.configuration.sha256)throw Error();
-    const descriptor=await (dependencies.node||node)(original,function(input){
-      const assert=require('node:assert/strict'),fs=require('node:fs'),{execFileSync}=require('node:child_process');
-      const directory='/state/.coordinated-backups';
-      assert.deepEqual(fs.readdirSync(directory),[input.status.id]);
-      assert.deepEqual(JSON.parse(fs.readFileSync(directory+'/'+input.status.id+'/status.json','utf8')),input.status);
-      require('/system/dist/modules/storage/configuration').validateBackup(input.filename);
-      const read=name=>execFileSync('unzip',['-p',input.filename,name],{encoding:'utf8',maxBuffer:5000000});
-      const archive=JSON.parse(read('recovery.json')),backup=JSON.parse(read('bootstrapper.json'));
-      assert.deepEqual(backup.recovery,archive);
-      assert.equal(archive.seed.format,'system-backup-pair-v1');
-      assert.equal(archive.seed.status,'matched-completed-seed');
-      assert.equal(archive.seed.verified,true);
-      assert.equal(archive.seed.operation,input.status.id);
-      for(const key of ['generation','manifest','manifestSha256','completedAt','gitlabImage','gitlabImageId']){
-        assert.equal(archive.seed[key],input.status.seed[key]);
+      status.seed.manifest!=='snapshots/'+generation+'/manifest.json'||status.seed.location!==SEED+'/snapshots/'+generation)
+      throw Error(seedPairReason('manifest-identity','proof-invalid'));
+    const download=await seedPairCommand('download',()=>request(route+'/download',{},{backupOutput:COORDINATED_ZIP}));
+    if(download?.status!==200||download.sha256!==status.configuration.sha256)throw Error(seedPairReason('download','proof-invalid'));
+    const descriptor=await seedPairCommand('descriptor',()=>(dependencies.node||node)(original,function(input){
+      let phase='journal-inventory';
+      try{
+        const assert=require('node:assert/strict'),fs=require('node:fs'),{execFileSync}=require('node:child_process');
+        const {backupDirectory,readBackupStatus}=require('/system/dist/modules/storage/backupRecord');
+        const state='/state';
+        assert.deepEqual(fs.readdirSync(backupDirectory(state)),[input.status.id]);
+        phase='status-projection';
+        // Match the authenticated status API's canonical projection and JSON serialization.
+        assert.deepEqual(JSON.parse(JSON.stringify(readBackupStatus(state,input.status.id))),input.status);
+        phase='zip-validation';
+        require('/system/dist/modules/storage/configuration').validateBackup(input.filename);
+        phase='zip-metadata';
+        const read=name=>execFileSync('unzip',['-p',input.filename,name],{encoding:'utf8',maxBuffer:5000000});
+        const archive=JSON.parse(read('recovery.json')),backup=JSON.parse(read('bootstrapper.json'));
+        phase='zip-association';
+        assert.deepEqual(backup.recovery,archive);
+        assert.equal(archive.seed.format,'system-backup-pair-v1');
+        assert.equal(archive.seed.status,'matched-completed-seed');
+        assert.equal(archive.seed.verified,true);
+        assert.equal(archive.seed.operation,input.status.id);
+        for(const key of ['generation','manifest','manifestSha256','completedAt','gitlabImage','gitlabImageId']){
+          assert.equal(archive.seed[key],input.status.seed[key]);
+        }
+        phase='descriptor-read';
+        process.stdout.write(JSON.stringify(require('/system/dist/modules/storage/backupPair').readBackupPair(state,input.status.id).pair));
+      }catch{
+        process.stderr.write('Seed pair fixture failure '+phase+'\n');
+        process.exitCode=1;
       }
-      process.stdout.write(JSON.stringify(require('/system/dist/modules/storage/backupPair').readBackupPair('/state',input.status.id).pair));
-    },{status,filename:COORDINATED_ZIP});
-    inputs.pairDescriptor=JSON.parse(descriptor);
-    await fromController(original,COORDINATED_ZIP,inputs.configArchive);
-    if(hashFile(inputs.configArchive)!==status.configuration.sha256)throw Error();
-  });
+    },{status,filename:COORDINATED_ZIP},{failureCodes:seedPairFailureCodes}));
+    inputs.pairDescriptor=seedPairProof('descriptor',()=>{
+      if(typeof descriptor!=='string'||Buffer.byteLength(descriptor)>16384)throw Error();
+      const {parseBackupPair,seedIdentity}=require('../../apps/bootstrapper/dist/modules/storage/backupPair');
+      const pair=parseBackupPair(JSON.parse(descriptor));
+      if(pair.operation!==operation||pair.startedAt!==status.startedAt||pair.completedAt!==status.completedAt||
+        pair.configuration.sha256!==status.configuration.sha256||!isDeepStrictEqual(pair.seed,seedIdentity(status.seed)))throw Error();
+      return pair;
+    });
+    await seedPairCommand('archive-transfer',()=>fromController(original,COORDINATED_ZIP,inputs.configArchive));
+    seedPairProof('archive-digest',()=>{
+      if(hashFile(inputs.configArchive)!==inputs.pairDescriptor.configuration.sha256)throw Error();
+    });
+  },seedPairFailureReasons);
   await step('archive',async()=>{
     await original.inner(['run','--rm','--network','none','--read-only','--mount','type=bind,src='+SEED+',dst=/seed,readonly',
       '--entrypoint','tar','candidate-gitlab:under-test','--format=pax','--acls','--xattrs','--xattrs-include=*','--numeric-owner','-czf','-','-C','/seed','current',current.slice('/seed/'.length)],

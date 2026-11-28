@@ -52,6 +52,17 @@ const cleanupStages = new Set([
   'gitlab-upgrade-migrated-data',
   'gitlab-upgrade-restored-checkpoint',
 ]);
+const seedPairReason = (operation, failure) => 'recovery-seed-pair-' + operation + '-' + failure;
+const seedPairFailureCodes = Object.fromEntries([
+  'journal-inventory', 'status-projection', 'zip-validation', 'zip-metadata', 'zip-association', 'descriptor-read',
+].map(phase => ['Seed pair fixture failure ' + phase, seedPairReason(phase, 'failed')]));
+const seedPairFailureReasons = [
+  ...Object.values(seedPairFailureCodes),
+  ...['snapshot-inventory', 'manifest-identity', 'download', 'descriptor', 'archive-transfer']
+    .flatMap(operation => ['transport-failed', 'unrecognized-exit'].map(failure => seedPairReason(operation, failure))),
+  ...['snapshot-inventory', 'manifest-identity', 'download', 'descriptor', 'archive-digest']
+    .map(operation => seedPairReason(operation, 'proof-invalid')),
+];
 const REASONS = new Set([
   'candidate-build-metadata-required',
   'routed-controller-version-mismatch',
@@ -432,6 +443,7 @@ const REASONS = new Set([
   'recovery-seed-harvest-failed',
   'recovery-seed-manifest-current-failed',
   'recovery-seed-pair-failed',
+  ...seedPairFailureReasons,
   'recovery-seed-archive-failed',
   'harvest-missing-source',
   'harvest-incomplete-restore',
@@ -460,4 +472,4 @@ function fixtureCleanupDetails(value,stage) {
   return value==='unverified'&&cleanupStages.has(stage)?{fixtureCleanup:'unverified'}:{};
 }
 module.exports={failureReason,fixtureCleanupDetails,operationalCliTransportReasons,
-  firewallWebPhases,firewallWebReason,firewallWebMarkers};
+  firewallWebPhases,firewallWebReason,firewallWebMarkers,seedPairReason,seedPairFailureCodes,seedPairFailureReasons};
