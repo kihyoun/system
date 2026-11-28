@@ -128,15 +128,15 @@ function addLink() {
   ip('-n', 'firewall-peer', 'link', 'set', 'fixture0', 'up');
 }
 
-async function health(generation, checkDenied = false) {
+async function health(generation, blockedPackets) {
   const listener = spawn(generation + '/node', [__filename, '--listener'], { stdio: ['ignore', 'pipe', 'inherit'] });
   try {
     const [ready] = await once(listener.stdout, 'data', { signal: AbortSignal.timeout(5000) });
     assert.equal(String(ready), 'health-listeners-ready\n');
     const client = `const net=require('node:net');for(const port of [80,2222]){const socket=net.connect(port,'${device}');socket.setTimeout(2500,()=>socket.destroy(Error('health timeout')));let healthy=false;socket.once('data',row=>{healthy=String(row)==='fixture-health';socket.end();});socket.once('close',()=>{if(!healthy)process.exitCode=1;});}`;
     run('ip', ['netns', 'exec', 'firewall-peer', generation + '/node', '-e', client]);
-    if (checkDenied) {
-      const before = (await contact('stats')).blockedPackets;
+    if (blockedPackets) {
+      const before = await blockedPackets();
       const probe = `const socket=require('node:net').connect(${deniedPort},'${device}');
         let blocked=false;
         socket.setTimeout(1250,()=>{blocked=true;socket.destroy();});
@@ -144,7 +144,7 @@ async function health(generation, checkDenied = false) {
         socket.on('error',()=>{process.exitCode=1;});
         socket.once('close',()=>{if(!blocked)process.exitCode=1;});`;
       run('ip', ['netns', 'exec', 'firewall-peer', generation + '/node', '-e', probe]);
-      assert((await contact('stats')).blockedPackets > before, 'the managed nftables rule counted the dropped packet');
+      assert((await blockedPackets()) > before, 'the managed nftables rule counted the dropped packet');
     }
   } finally {
     listener.kill();
@@ -293,7 +293,7 @@ async function firstBoot() {
   assert.equal(waiting.state, 'active');
   assert.equal(waiting.support.ufw, 'active');
   assert.equal(waiting.support.fail2ban, 'waiting-for-gitlab-logs');
-  await health(previous, true);
+  await health(previous, async () => (await contact('stats')).blockedPackets);
   await control(previous);
   milestone('enforcing-while-waiting-for-gitlab-logs');
 
@@ -372,7 +372,27 @@ async function secondBoot() {
   milestone('reboot-services-ready');
   await reconcileJails('Fail2Ban and policy restored at boot');
   await checkLayers(proof);
-  await health(successor);
+  // The kernel must still enforce the installed policy while the host
+  // management socket, server and scheduled NestJS refresh are all offline.
+  const management = ['-refresh.timer', '-refresh.service', '-control.socket', '-control.service']
+    .map(suffix => base + suffix);
+  systemctl('stop', ...management);
+  for (const unit of management) {
+    assert.equal(property(unit, 'ActiveState'), 'inactive');
+  }
+  await health(successor, () => {
+    const table = 'system_bootstrapper_firewall';
+    const {nftables} = JSON.parse(run('nft', ['-j', 'list', 'counter', 'inet', table, 'blocked']));
+    const counters = nftables.map(row => row.counter).filter(row =>
+      row?.family === 'inet' && row.table === table && row.name === 'blocked');
+    assert.equal(counters.length, 1);
+    assert(Number.isSafeInteger(counters[0].packets) && counters[0].packets >= 0);
+    return counters[0].packets;
+  });
+  for (const unit of management) {
+    assert.equal(property(unit, 'ActiveState'), 'inactive');
+  }
+  systemctl('start', base + '-control.socket', base + '-refresh.timer');
   await control(successor);
   await verifyUnban(proof);
   milestone('reboot-history-and-native-unban-verified');
