@@ -23,6 +23,15 @@ const dockerId = value => /^[a-f0-9]{64}$/.test(value || '');
 const phases = ['boundary', 'manifest', 'package', 'install', 'register-command', 'running-images', 'http'];
 const failureCodes = Object.fromEntries(phases.map(phase =>
   ['Fresh Quickstart phase failed: ' + phase, 'fresh-quickstart-' + phase + '-failed']));
+const outerFailureCodes = Object.freeze([
+  'owner-validation', 'setup-inputs', 'workspace-setup', 'source-extraction', 'runtime-preparation',
+  'image-inspection', 'registry-start', 'registry-readiness', 'controller-push', 'wizard-push',
+  'release-metadata', 'media-mount', 'pre-carrier-cache', 'carrier-invocation', 'final-evidence',
+].map(phase => 'fresh-quickstart-' + phase + '-failed'));
+const preservedFailures = new Set([
+  ...Object.values(failureCodes),
+  'canceled-or-overall-timeout', 'candidate-overall-timeout', 'candidate-cleanup-timeout',
+]);
 
 function selected(spec) {
   return spec.fullAcceptance === true && spec.sourceLayout === 'system-monorepo-v2' && !spec.restore;
@@ -68,9 +77,12 @@ async function tagOwned(candidate, journal, ref, id, pushRepository) {
   await candidate.inner(['image', 'tag', id, ref]);
 }
 
-function stageFailure(primary, cleanup) {
+function stageFailure(primary, cleanup, phase) {
   if (!primary) return cleanup ? Error('fresh-quickstart-cleanup-unverified', {cause: cleanup}) : undefined;
-  const code = Object.values(failureCodes).includes(primary.message) ? primary.message : 'fresh-quickstart-native-failed';
+  const outer = 'fresh-quickstart-' + phase + '-failed';
+  const message = primary.message;
+  const code = preservedFailures.has(message) ? message
+    : outerFailureCodes.includes(outer) ? outer : 'fresh-quickstart-native-failed';
   return Object.assign(Error(code, {cause: primary}), {
     exitCode: primary.exitCode, systemCode: primary.systemCode,
     ...(cleanup ? {fixtureCleanup: 'unverified'} : {}),
@@ -233,49 +245,61 @@ function gitlabVolumes(owned) {
 }
 
 async function run(candidate) {
-  assert(selected(candidate.spec));
-  await ownedDaemon(candidate);
-  const owned = paths(candidate.id), {fixture} = owned, spec = candidate.spec;
-  assert(spec.publicUpgrade?.source && spec.prebuiltPackage && spec.buildMetadata);
-  assert.equal(spec.prebuiltPackage.receipt.pipelineId, spec.ciIdentity.pipelineId);
-  assert.notEqual(spec.prebuiltPackage.receipt.packageJobId, spec.ciIdentity.candidateJobId);
-  const configuredMirrors = JSON.parse(await candidate.inner(['info', '--format', '{{json .RegistryConfig.Mirrors}}'],
-    {boundedTransport: true}));
-  assert.deepEqual(configuredMirrors.map(value => value.replace(/\/$/, '')), [mirror]);
-  const before = await inventory(candidate), aliases = [];
-  for (const line of before.imageReferences) {
-    const [repo, tag] = line.split(' ');
-    assert(!roles.some(role => [owned.repository, registry + '/' + owned.repository]
-      .some(prefix => bareReference(repo) === prefix + '/' + role)));
-    assert.notEqual(bareReference(repo) + ':' + tag, owned.nginx);
-  }
+  const spec = candidate.spec, aliases = [];
+  let owned, before, result, failure;
+  let phase = 'owner-validation', cleanupReady = false;
   let mediaRequested = false;
-  const image = spec.images.gitlab.id;
-  const write = (name, text) => candidate.call(['exec', '-i', candidate.daemon, 'sh', '-ec',
-    'umask 077; set -C; cat > "$1"', 'sh', fixture + '/' + name], {input: text, boundedTransport: true});
-  await candidate.call(['exec', candidate.daemon, 'mkdir', '-m', '700', fixture], {boundedTransport: true});
-  await write('owner', candidate.id);
-  let result, failure;
   try {
+    assert(selected(spec));
+    await ownedDaemon(candidate);
+    phase = 'setup-inputs';
+    owned = paths(candidate.id);
+    const {fixture} = owned;
+    assert(spec.publicUpgrade?.source && spec.prebuiltPackage && spec.buildMetadata);
+    assert.equal(spec.prebuiltPackage.receipt.pipelineId, spec.ciIdentity.pipelineId);
+    assert.notEqual(spec.prebuiltPackage.receipt.packageJobId, spec.ciIdentity.candidateJobId);
+    const configuredMirrors = JSON.parse(await candidate.inner(['info', '--format', '{{json .RegistryConfig.Mirrors}}'],
+      {boundedTransport: true}));
+    assert.deepEqual(configuredMirrors.map(value => value.replace(/\/$/, '')), [mirror]);
+    before = await inventory(candidate);
+    for (const line of before.imageReferences) {
+      const [repo, tag] = line.split(' ');
+      assert(!roles.some(role => [owned.repository, registry + '/' + owned.repository]
+        .some(prefix => bareReference(repo) === prefix + '/' + role)));
+      assert.notEqual(bareReference(repo) + ':' + tag, owned.nginx);
+    }
+    const image = spec.images.gitlab.id;
+    const write = (name, text) => candidate.call(['exec', '-i', candidate.daemon, 'sh', '-ec',
+      'umask 077; set -C; cat > "$1"', 'sh', fixture + '/' + name], {input: text, boundedTransport: true});
+    phase = 'workspace-setup';
+    await candidate.call(['exec', candidate.daemon, 'mkdir', '-m', '700', fixture], {boundedTransport: true});
+    await write('owner', candidate.id);
+    // Cleanup requires the same confirmed workspace and ownership marker as setup.
+    cleanupReady = true;
     await candidate.call(['exec', candidate.daemon, 'mkdir', '-m', '700', ...['source','bin','media','registry-store',
       'carrier-0','carrier-1','carrier-2'].map(name => fixture + '/' + name)]);
+    phase = 'source-extraction';
     const prepared = spec.publicUpgrade.source;
     assert.equal(require('./recovery').hashFile(prepared.archive), prepared.sha256);
     await candidate.call(['exec', '-i', candidate.daemon, 'tar', '-xzf', '-', '-C', fixture + '/source'], {inputFile: prepared.archive});
     await candidate.call(['exec', '-i', candidate.daemon, 'sh', '-ec', 'umask 077; set -C; cat > "$1"', 'sh',
       fixture + '/accepted-cli.tgz'], {inputFile: spec.prebuiltPackage.archive});
+    phase = 'runtime-preparation';
     await candidate.inner(['run', '--rm', '--network', 'none', '--memory', '256m', '--cpus', '0.25',
       '--entrypoint', '/usr/local/bin/node', '--volume', fixture + ':' + fixture,
       spec.images.candidate.id, '/system/dist/modules/testing/publicUpgradeEntry.js', 'prepare', fixture]);
 
+    phase = 'image-inspection';
     const loaded = JSON.parse(await candidate.inner(['image', 'inspect', spec.images.candidate.id, spec.images.wizard.id]));
     const facts = imageFacts(loaded, spec);
+    phase = 'registry-start';
     await write('registry.yml', 'version: 0.1\nlog:\n  level: error\ndatabase:\n  enabled: false\nstorage:\n  filesystem:\n    rootdirectory: ' +
       fixture + '/registry-store\nhttp:\n  addr: ' + registry + '\n');
     await candidate.inner(['run', '--detach', '--name', owned.mirrorName, '--label', ownerLabel + '=' + candidate.id,
       '--network', 'host', '--user', '0:0', '--memory', '256m', '--cpus', '0.5',
       '--volume', fixture + ':' + fixture, ...gitlabVolumes(owned),
       '--entrypoint', '/opt/gitlab/embedded/bin/registry', image, 'serve', fixture + '/registry.yml']);
+    phase = 'registry-readiness';
     await candidate.wait(async () => {
       const output = await candidate.call(['exec', candidate.daemon, 'wget', '-qO-', mirror + '/v2/'], {boundedTransport: true});
       return output === '{}' || output === '';
@@ -283,6 +307,7 @@ async function run(candidate) {
 
     const images = {};
     for (const role of roles) {
+      phase = role + '-push';
       const row = facts[role], pushRepository = registry + '/' + owned.repository + '/' + role;
       const tag = pushRepository + ':candidate';
       await tagOwned(candidate, aliases, tag, row.Id, pushRepository);
@@ -293,6 +318,7 @@ async function run(candidate) {
       images[role] = {reference, configDigest: row.configDigest, imageId: row.Id};
       aliases.push({ref: reference, id: row.Id});
     }
+    phase = 'release-metadata';
     const receipt = spec.prebuiltPackage.receipt;
     const metadata = {format: 'system-accepted-release-v1', version: receipt.version, tag: 'v' + receipt.version,
       platform: 'linux/amd64', source: {repository: spec.publicUpgrade.metadata.source.repository,
@@ -302,13 +328,16 @@ async function run(candidate) {
     await write('accepted-release.json', JSON.stringify(metadata));
     await write('expected-wizard.json', JSON.stringify(spec.buildMetadata.wizard));
     await tagOwned(candidate, aliases, owned.nginx, spec.images.nginx.id);
+    phase = 'media-mount';
     assert.equal(await mountedMedia(candidate, owned), false);
     mediaRequested = true;
     await candidate.call(['exec', candidate.daemon, 'mount', '-t', 'tmpfs', '-o', 'size=2g,mode=0700',
       'tmpfs', owned.media], {boundedTransport: true});
     assert.equal(await mountedMedia(candidate, owned), true);
+    phase = 'pre-carrier-cache';
     const cache = await buildCache(candidate);
 
+    phase = 'carrier-invocation';
     const {runtimeVolumes} = require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeTransport.service');
     const command = ['run', '--rm', '--name', owned.helperName, '--label', ownerLabel + '=' + candidate.id,
       '--network', 'host', '--user', '0:0', '--memory', '768m', '--cpus', '1', '--entrypoint', runtime + '/node',
@@ -317,6 +346,7 @@ async function run(candidate) {
       ...runtimeVolumes(fixture).flatMap(value => ['--volume', value]), image,
       fixture + '/source/tests/e2e/fresh-quickstart.js', 'private-fresh-quickstart', candidate.id];
     const output = await candidate.inner(command, {timeout: 480000, boundedTransport: true, failureCodes});
+    phase = 'final-evidence';
     const observed = JSON.parse(output.split('\n').at(-1));
     assert.deepEqual(observed, {freshFirstAccess: true, version: receipt.version, packageSha256: receipt.sha256});
     assert.deepEqual(await buildCache(candidate), cache);
@@ -329,6 +359,7 @@ async function run(candidate) {
       controllerManifestDigest: images.controller.reference.split('@')[1], wizardManifestDigest: images.wizard.reference.split('@')[1],
       firstAccess: true, noBuild: true, isolatedRegistry: true, storageSelected: true};
   } catch (error) {
+    if (!cleanupReady) throw stageFailure(error, undefined, phase);
     failure = error;
   }
 
@@ -343,7 +374,7 @@ async function run(candidate) {
   } finally {
     candidate.cleanupDeadline = previousCleanup;
   }
-  const outcome = stageFailure(failure, cleanupFailure);
+  const outcome = stageFailure(failure, cleanupFailure, phase);
   if (outcome) throw outcome;
   return {...result, cleanupVerified: true};
 }
@@ -545,7 +576,7 @@ function sanitize(value) {
   return Object.fromEntries(keys.map(key => [key, value[key]]));
 }
 
-module.exports = {mirror, selected, run, sanitize, failureCodes, cleanup, paths, tagOwned, stageFailure};
+module.exports = {mirror, selected, run, sanitize, failureCodes, outerFailureCodes, cleanup, paths, tagOwned, stageFailure};
 if (require.main === module) {
   let active = 'boundary';
   const fail = () => { console.error('Fresh Quickstart phase failed: ' + active); process.exitCode = 1; };

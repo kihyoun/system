@@ -94,6 +94,95 @@ function fixture(overrides={}) {
   }});
   return {instance,commands,records,failRemoval:()=>{failRemoval=true;},offline:()=>{offline=true;}};
 }
+
+function freshDiagnosticFixture(source, stopAt, failure, cleanupFailure) {
+  const images=Object.fromEntries(Object.entries(spec.images).map(([role,image],index)=>
+    [role,{...image,id:'sha256:'+String(index+1).repeat(64),configDigest:'sha256:'+hash}]));
+  const {instance}=fixture({...freshSpec,images,sourceRevision:freshProof.sourceRevision,
+    sourceTree:freshProof.sourceTree,wizardSourceTree:freshProof.wizardSourceTree,
+    ciIdentity:{projectId:1,pipelineId:freshProof.pipelineId,candidateJobId:freshProof.candidateJobId},
+    publicUpgrade:{source,metadata:{source:{repository:'fixture'}}},
+    prebuiltPackage:{archive:source.archive,receipt:{pipelineId:freshProof.pipelineId,packageJobId:freshProof.packageJobId,
+      version:freshProof.version,sha256:freshProof.packageSha256}},buildMetadata:{wizard:{}},
+  });
+  const selected=instance.spec;
+  const owned=fresh.paths(instance.id);
+  instance.daemon='c'.repeat(64);
+  instance.resources=[{kind:'container',id:instance.daemon,name:instance.name}];
+  const imageIds=Object.values(images).map(image=>image.id);
+  const rows=[images.candidate.id,images.wizard.id].map(Id=>({
+    Id,Os:'linux',Architecture:'amd64',Config:{Labels:{
+      'org.opencontainers.image.revision':selected.sourceRevision,
+      'org.system-bootstrapper.source-revision':selected.sourceRevision,
+      'org.system-bootstrapper.test-job':String(selected.ciIdentity.candidateJobId),
+    }},
+  }));
+  const observed=[];
+  let media=false, cleanupStarted=false;
+  const step=(phase,value='')=>{
+    observed.push(phase);
+    if(phase===stopAt)throw failure;
+    return value;
+  };
+  instance.exec=args=>{
+    if(args[0]==='inspect') {
+      const row=JSON.stringify([{Id:instance.daemon,Name:'/'+instance.name,State:{Running:true},
+        Config:{Labels:{[LABEL]:instance.id}}}]);
+      if(instance.cleanupDeadline!==undefined) {
+        cleanupStarted=true;
+        if(cleanupFailure)throw cleanupFailure;
+        return row;
+      }
+      return step('owner-validation',row);
+    }
+    if(args[3]==='docker') {
+      const inner=args.slice(4);
+      const [kind,verb]=inner;
+      if(kind==='info')return step('setup-inputs',JSON.stringify([fresh.mirror]));
+      if(verb==='ls')return kind==='image'&&!inner.includes('--digests')?imageIds.join('\n'):'';
+      if(kind==='image'&&verb==='inspect')return inner.length===4?step('image-inspection',JSON.stringify(rows))
+        :JSON.stringify([{Id:inner[2]}]);
+      if(kind==='image'&&verb==='tag')return '';
+      if(kind==='image'&&verb==='push')return step(inner.at(-1).includes('/controller:')?'controller-push':'wizard-push',
+        'digest: sha256:'+hash+' size: 42');
+      if(kind==='run') {
+        if(inner.at(-2)==='prepare')return step('runtime-preparation');
+        if(inner.includes('serve'))return step('registry-start');
+        if(inner.includes('private-fresh-quickstart'))return step('carrier-invocation',
+          stopAt==='final-evidence'?'private-fresh-fixture-output':JSON.stringify({
+            freshFirstAccess:true,version:freshProof.version,packageSha256:freshProof.packageSha256,
+          }));
+        assert(cleanupStarted&&inner.includes('-e'));
+        return '';
+      }
+      assert.deepEqual(inner,['system','df','--format','{{json .}}']);
+      return step('pre-carrier-cache',JSON.stringify({Type:'Build Cache',TotalCount:0,Active:0,Size:'0B'}));
+    }
+    if(args[2]==='mkdir')return step('workspace-setup');
+    if(args[3]==='tar')return step('source-extraction');
+    if(args[2]==='wget') {
+      observed.push('registry-readiness');
+      return stopAt==='registry-readiness'?'not-ready':'{}';
+    }
+    if(args[2]==='mount') {
+      step('media-mount');
+      media=true;
+      return '';
+    }
+    if(args[2]==='umount') {
+      assert(media);
+      media=false;
+      return '';
+    }
+    if(args[2]==='cat')return media?'19 7 0:43 / '+owned.media+' rw - tmpfs tmpfs rw,size=2097152k':'';
+    if(args[2]==='sh')return args[4].includes('printf verified')?'verified':args[4].includes('printf absent')?'absent':'';
+    assert(args[1]==='-i'&&args[3]==='sh');
+    if(args.at(-1).endsWith('/accepted-release.json'))return step('release-metadata');
+    return '';
+  };
+  return {instance,observed,cleanupStarted:()=>cleanupStarted};
+}
+
 (async()=>{
   const freshOwnership=fresh.paths(freshRunId);
   const freshBaseline={containers:[],networks:[],volumes:['foreign-volume'],images:[],imageReferences:[]};
@@ -181,6 +270,57 @@ function fixture(overrides={}) {
   assert(!JSON.stringify(persisted.results).includes('private-transport-input'));
   assert.deepEqual(recover({runId:freshRunId,resources:[],evidence:{freshQuickstart:freshProof}}).evidence.freshQuickstart,freshProof);
   assert.equal(recover({runId:'d'.repeat(24),resources:[],evidence:{freshQuickstart:freshProof}}).evidence?.freshQuickstart,undefined);
+  const quickstartInputs=fs.mkdtempSync(path.join(os.tmpdir(),'fresh-quickstart-diagnostics-'));
+  try {
+    const archive=path.join(quickstartInputs,'source.tar');
+    fs.writeFileSync(archive,'fixture source');
+    const source={archive,sha256:require('../e2e/recovery').hashFile(archive)};
+    for(const [operation,reason,details,failCleanup=false] of [
+      ['source-extraction','fresh-quickstart-source-extraction-failed',{exitCode:7}],
+      ['owner-validation','fresh-quickstart-owner-validation-failed',{exitCode:7}],
+      ['setup-inputs','fresh-quickstart-setup-inputs-failed',{exitCode:7}],
+      ['workspace-setup','fresh-quickstart-workspace-setup-failed',{exitCode:7}],
+      ['runtime-preparation','fresh-quickstart-runtime-preparation-failed',{exitCode:7}],
+      ['image-inspection','fresh-quickstart-image-inspection-failed',{exitCode:7}],
+      ['registry-start','fresh-quickstart-registry-start-failed',{exitCode:7}],
+      ['registry-readiness','fresh-quickstart-registry-readiness-failed',{}],
+      ['controller-push','fresh-quickstart-controller-push-failed',{exitCode:7},true],
+      ['wizard-push','fresh-quickstart-wizard-push-failed',{exitCode:7}],
+      ['release-metadata','fresh-quickstart-release-metadata-failed',{exitCode:7}],
+      ['media-mount','fresh-quickstart-media-mount-failed',{systemCode:'ETIMEDOUT'}],
+      ['pre-carrier-cache','fresh-quickstart-pre-carrier-cache-failed',{exitCode:7}],
+      ['runtime-preparation','candidate-overall-timeout',{systemCode:'ETIMEDOUT'}],
+      ['carrier-invocation','fresh-quickstart-carrier-invocation-failed',{exitCode:7}],
+      ['carrier-invocation','fresh-quickstart-http-failed',{exitCode:7}],
+      ['final-evidence','fresh-quickstart-final-evidence-failed',{}],
+    ]) {
+      const failure=Object.assign(Error(reason==='fresh-quickstart-http-failed'?reason:'private-fresh-fixture-output'),
+        details,{stderr:'private-fresh-fixture-output',args:['private-fresh-fixture-output']});
+      const {instance,observed,cleanupStarted}=freshDiagnosticFixture(source,operation,failure,
+        failCleanup?Error('private-fresh-cleanup-output'):undefined);
+      await assert.rejects(instance.stage(freshStage,()=>fresh.run(instance)));
+      assert.equal(cleanupStarted(),!['owner-validation','setup-inputs','workspace-setup'].includes(operation));
+      assert.equal(instance.cleanupDeadline,undefined);
+      if(operation==='registry-readiness')assert(observed.includes(operation));
+      else if(operation==='final-evidence')assert(observed.includes('carrier-invocation'));
+      else assert.equal(observed.filter(phase=>phase===operation).length,1);
+      const output=path.join(quickstartInputs,'report');
+      instance.report(output);
+      const raw=fs.readFileSync(path.join(output,'results.json'),'utf8');
+      assert(!raw.includes('private-fresh-'));
+      const report=JSON.parse(raw);
+      const expected={name:freshStage,status:'failed',milliseconds:operation==='registry-readiness'?30000:0,
+        reason,...details,...(failCleanup?{fixtureCleanup:'unverified'}:{})};
+      assert.deepEqual(report.results,[expected]);
+      assert.deepEqual(recover(report).results,[expected]);
+    }
+    const completed=freshDiagnosticFixture(source);
+    const proof=await fresh.run(completed.instance);
+    assert.equal(completed.cleanupStarted(),true);
+    assert.equal(fresh.sanitize(proof)?.cleanupVerified,true);
+  } finally {
+    fs.rmSync(quickstartInputs,{recursive:true,force:true});
+  }
   for(const quoted of [false,true]) {
     const serialized=fixture();const previous=serialized.instance.request;
     serialized.instance.request=async(url,options)=>{

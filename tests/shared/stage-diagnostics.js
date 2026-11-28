@@ -2,6 +2,7 @@
 // Only committed, source-owned diagnostic codes may reach receipts. A regex
 // alone would also admit a credential shaped like a hyphenated error string.
 const publicUpgrade = require('../e2e/public-upgrade-diagnostics.json');
+const freshQuickstart = require('../e2e/fresh-quickstart');
 const guidedOperations = ['guided-credential-ready', 'guided-plan', 'guided-apply', 'guided-status',
   'guided-backup', 'guided-recover-paired', 'guided-recover-credential'];
 const REASONS = new Set([
@@ -18,7 +19,8 @@ const REASONS = new Set([
   'operational-cli-service-identity-unverified',
   'operational-cli-status-invalid',
   'operational-cli-logs-invalid',
-  ...Object.values(require('../e2e/fresh-quickstart').failureCodes),
+  ...Object.values(freshQuickstart.failureCodes),
+  ...freshQuickstart.outerFailureCodes,
   'fresh-quickstart-native-failed',
   'fresh-quickstart-cleanup-unverified',
   'public-upgrade-fixture-credential-unverified',
