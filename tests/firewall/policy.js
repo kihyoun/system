@@ -90,6 +90,18 @@ test('configuration updates change only static managed sets and retain ban lifet
 });
 
 
+test('restoring fractional bans retains the kernel expiry and a readable nominal timeout', () => {
+  const now=Date.parse('2026-11-01T00:00:00.000Z');
+  const restored=renderFirewall(defaultPolicy(),net,false,[
+    {address:'192.0.2.24',expiresAt:new Date(now+999).toISOString()},
+    {address:'192.0.2.25',expiresAt:new Date(now+604800999).toISOString()},
+    {address:'192.0.2.26',expiresAt:new Date(now).toISOString()},
+  ],now);
+  assert.match(restored,/192\.0\.2\.24 timeout 1s expires 0s999ms/);
+  assert.match(restored,/192\.0\.2\.25 timeout 604801s expires 604800s999ms/);
+  assert(!restored.includes('192.0.2.26'));
+});
+
 test('UFW policy materializes only owned allowances for enabled address families', () => {
   function additions(overrides) {
     const changes = [];

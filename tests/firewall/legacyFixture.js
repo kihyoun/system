@@ -239,6 +239,26 @@ function run() {
     }
   }
   runTiming();
+  runFractionalTiming();
+}
+
+function textTtlMs(input,address) {
+  const match=new RegExp(address.replaceAll('.','\\.')+
+    ' timeout ([0-9ms]+)(?: expires ([0-9ms]+))?').exec(input);
+  if(!match)return undefined;
+  const duration=/^(?:(\d+)s)?(?:(\d+)ms)?$/.exec(match[2]??match[1]);
+  assert(duration&&(duration[1]||duration[2]),'expected a native seconds/milliseconds duration');
+  return Number(duration[1]??0)*1000+Number(duration[2]??0);
+}
+
+function restoredTtlMs(input,address) {
+  const restored=JSON.parse(input).nftables.find(row=>row.add?.set?.name==='banned4').add.set.elem;
+  const expires=restored.find(row=>row.elem.val===address)?.elem.expires;
+  return expires===undefined?undefined:expires*1000;
+}
+
+function deadlineFromWrite(ttlMs,writeAt) {
+  return ttlMs===undefined?undefined:writeAt-clockStart+ttlMs;
 }
 
 function runTiming() {
@@ -267,22 +287,17 @@ function runTiming() {
 
       assert.deepEqual(tableReads.slice(0,3).map(at=>at-clockStart),[0,inventory[1],activationAt],name);
       assert.deepEqual(writeTimes.map(at=>at-clockStart),settle?[activationAt,activationAt+settle]:[activationAt],name);
-      const ttl=(input,address)=>Number(new RegExp(address.replaceAll('.','\\.')+' timeout (\\d+)s').exec(input)?.[1]??0);
-      const deadline=(ttlSeconds,writeAt)=>ttlSeconds?writeAt-clockStart+ttlSeconds*1000:undefined;
       actual[name]={
-        activation:deadline(ttl(transactions[0],timedBan),writeTimes[0]),
-        shortActivation:deadline(ttl(transactions[0],shortBan),writeTimes[0]),
+        activation:deadlineFromWrite(textTtlMs(transactions[0],timedBan),writeTimes[0]),
+        shortActivation:deadlineFromWrite(textTtlMs(transactions[0],shortBan),writeTimes[0]),
       };
       expected[name]={
         activation:timedExpiries[timedBan]*1000,
         shortActivation:activationAt<timedExpiries[shortBan]*1000?timedExpiries[shortBan]*1000:undefined,
       };
       if(settle) {
-        const restored=JSON.parse(transactions[1]).nftables
-          .find(row=>row.add?.set?.name==='banned4').add.set.elem;
-        const expires=address=>restored.find(row=>row.elem.val===address)?.elem.expires;
-        actual[name].rollback=deadline(expires(timedBan),writeTimes[1]);
-        actual[name].shortRollback=deadline(expires(shortBan),writeTimes[1]);
+        actual[name].rollback=deadlineFromWrite(restoredTtlMs(transactions[1],timedBan),writeTimes[1]);
+        actual[name].shortRollback=deadlineFromWrite(restoredTtlMs(transactions[1],shortBan),writeTimes[1]);
         expected[name].rollback=timedExpiries[timedBan]*1000;
         expected[name].shortRollback=undefined;
       } else {
@@ -295,6 +310,42 @@ function runTiming() {
     }
   }
   assert.deepEqual(actual,expected,'transaction and persisted deadlines must match kernel timers in milliseconds from clock start');
+}
+
+function runFractionalTiming() {
+  const fixture=migrationFixture({timing:{inventory:[0,0,0],syntaxCheck:0}});
+  const {adapter,service,transactions,writeTimes,tableReads,advance}=fixture;
+  const write=service.store.write.bind(service.store);
+  service.store.write=(state)=>{
+    write(state);
+    // The final sampled ban lifetime is integral. Only the pre-dispatch
+    // state write and failed provisioning add fractional time afterwards.
+    if(state.applying)advance(17);
+  };
+  try {
+    const plan=adapter.plan(service.now());
+    const refused=Error('fixture-fractional-provision-refused');
+    assert.throws(()=>adapter.apply(plan,service,{},()=>{
+      advance(19);
+      throw refused;
+    }),error=>error===refused);
+
+    assert.deepEqual(tableReads.map(at=>at-clockStart),[0,0,0]);
+    assert.deepEqual(writeTimes.map(at=>at-clockStart),[17,36]);
+    const actual={},expected={};
+    for(const [address,lifetimeSeconds] of Object.entries(timedExpiries)){
+      const original=lifetimeSeconds*1000;
+      const restored=deadlineFromWrite(restoredTtlMs(transactions[1],address),writeTimes[1]);
+      const drift=restored-original;
+      assert(drift<=0&&drift>-1000,
+        'legacy JSON rollback deadline for '+address+' drifted '+drift+' ms (must be within one second without extension)');
+      actual[address]=deadlineFromWrite(textTtlMs(transactions[0],address),writeTimes[0]);
+      expected[address]=original;
+    }
+    assert.deepEqual(actual,expected,'activation must retain the sampled ban deadlines at millisecond precision');
+  } finally {
+    fs.rmSync(fixture.root,{recursive:true,force:true});
+  }
 }
 
 // Only called by the guarded private namespace after its packet tests.
@@ -354,8 +405,11 @@ function runNative(kernel,network) {
       assert.deepEqual(nft('list','table','ip',dnat),dnatBefore);
     };
     const originalExpiry=bansExpire(legacy);
-    const assertExpiry=actual=>assert(Math.abs(actual-originalExpiry)<=expiryTolerance,
-      'the native migration retains the original ban deadline within nftables rounding');
+    const assertExpiry=(boundary,actual)=>{
+      const drift=actual-originalExpiry;
+      assert(Math.abs(drift)<=expiryTolerance,
+        boundary+' ban deadline drifted '+drift+' ms (tolerance '+expiryTolerance+' ms)');
+    };
     const plan=adapter.plan();
     assert.deepEqual(plan.tables.map(table=>table.name),[legacy]);
     assert.equal(plan.files.length,3);
@@ -381,7 +435,7 @@ function runNative(kernel,network) {
       deadlineRetained:Math.abs(rollbackDrift)<=expiryTolerance,
       expiredBanAbsent:!containsBan(legacy,expiring),
     },{deadlineRetained:true,expiredBanAbsent:true},
-    'rollback must not extend or revive a timed ban (deadline drift '+rollbackDrift+' ms)');
+    'rollback kernel must not extend or revive a timed ban (deadline drift '+rollbackDrift+' ms)');
     assert.deepEqual([source,unit,jail].map(file=>fs.readFileSync(file)),ownerBytes);
     assert(!fs.existsSync(retired));
     assert.deepEqual(JSON.parse(fs.readFileSync(service.store.filename,'utf8')),initialState);
@@ -393,11 +447,11 @@ function runNative(kernel,network) {
     assert(kernel.inspect().present&&!has('inet',legacy));
     assert.deepEqual(set(firewallTable,'trusted4'),allow4);
     assert.deepEqual(set(firewallTable,'trusted6'),allow6);
-    assertExpiry(bansExpire(firewallTable));
+    assertExpiry('activation kernel',bansExpire(firewallTable));
     assert(!containsBan(firewallTable,expiring));
     const state=service.store.read();
     assert.deepEqual(state.active.whitelist.map(entry=>entry.network).sort(),[trusted,trusted6].sort());
-    assertExpiry(Date.parse(state.bans.find(ban=>ban.address===banned).expiresAt));
+    assertExpiry('activation state',Date.parse(state.bans.find(ban=>ban.address===banned).expiresAt));
     assert(!fs.existsSync(source)&&fs.readFileSync(retired).equals(ownerBytes[0]));
     assert.deepEqual([unit,jail].map(file=>fs.readFileSync(file)),ownerBytes.slice(1));
     assert(!methods.enabled&&!methods.active);

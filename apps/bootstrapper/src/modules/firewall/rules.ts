@@ -158,14 +158,23 @@ export function renderFirewall(
       const active = bans
         .map((ban) => ({
           ip: networkAddress(ban.address, false),
-          left: Math.floor((Date.parse(ban.expiresAt) - now) / 1000),
+          remainingMs: Date.parse(ban.expiresAt) - now,
         }))
-        .filter((ban) => ban.ip.family === family && ban.left > 0);
+        .filter((ban) => ban.ip.family === family && ban.remainingMs > 0);
       firewallRequire(active.length <= firewallSetCapacity, 'firewall-ban-capacity');
       lines.push(
         ...elements(
           'banned' + family,
-          active.map((ban) => ban.ip.address + ' timeout ' + ban.left + 's'),
+          active.map(({ ip, remainingMs }) => {
+            // nft's JSON readback reports the nominal timeout in whole seconds.
+            // An explicit expiry preserves the remaining fraction at activation.
+            const seconds = Math.ceil(remainingMs / 1000);
+            const fraction = remainingMs % 1000;
+            const expiry = fraction
+              ? ' expires ' + Math.floor(remainingMs / 1000) + 's' + fraction + 'ms'
+              : '';
+            return ip.address + ' timeout ' + seconds + 's' + expiry;
+          }),
         ),
       );
     }
