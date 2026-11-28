@@ -55,9 +55,10 @@ async function prepareLocal(candidate,base) {
 function failureCodes(code) {
   return {[code]:code,['Seed operation failed: '+code+'.']:code};
 }
-async function refused(candidate,code,operation='harvest') {
+async function refused(candidate,code,operation='harvest',seed) {
   try {
-    await candidate.inner(['exec','-w','/system','system_bootstrapper_1','node','/system/dist/modules/storage/entry.js','launch',operation],
+    await candidate.inner(['exec',...(seed?['--env','SEED_DIR='+seed]:[]),'-w','/system','system_bootstrapper_1',
+      'node','/system/dist/modules/storage/entry.js','launch',operation],
       {timeout:null,failureCodes:failureCodes(code)});
   } catch(error) {if(error.message===code)return;throw error;}
   throw Error('storage-refusal-not-enforced');
@@ -85,21 +86,58 @@ async function refuseLockedLive(candidate,operation='harvest') {
   if(await identity()!==before)throw Error('storage-guard-changed-live-service');
   candidate.globalLeaseVerified=true;
 }
+function prepareCorruptSeed(seed) {
+  const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+  const manifest=require('/system/dist/modules/storage/manifest');
+  const {ensureSeedRepository}=require('/system/dist/modules/storage/retention');
+  const stage=fs.mkdtempSync(path.join(seed,'.harvest-g-'+crypto.randomBytes(16).toString('hex')+'-'));
+  for(const directory of ['srv/gitlab/config','srv/gitlab/log','srv/gitlab/data','ssl','letsencrypt']){
+    fs.mkdirSync(path.join(stage,directory),{recursive:true,mode:0o700});
+  }
+  fs.writeFileSync(path.join(stage,'srv/gitlab/config/.storage-acceptance-proof'),'storage-seed-fixture',
+    {mode:0o600,flag:'wx'});
+  const generation=manifest.stageGeneration(stage);
+  manifest.create(stage,{generation,repository:ensureSeedRepository(seed),owner:'standalone'});
+  manifest.publish(seed,stage);
+  process.stdout.write(generation);
+}
 async function refuseInvalidRestore(candidate,base) {
+  if(base!=='/recovered-data/platform')throw Error('storage-owned-root-required');
   await candidate.stage('storage-refuse-nonempty-and-corrupt-restore',async()=>{
     const marker=base+'/gitlab/data/.storage-existing';
     await candidate.call(['exec',candidate.daemon,'sh','-ec','printf retained > '+marker]);
     await refused(candidate,'restore-target-not-empty','restore');
     await candidate.call(['exec',candidate.daemon,'sh','-ec','test "$(cat '+marker+')" = retained; rm '+marker]);
-    const current=await candidate.call(['exec',candidate.daemon,'readlink',SEED+'/current']);
-    if(!/^snapshots\/[A-Za-z0-9.-]+$/.test(current))throw Error('storage-completed-seed-required');
-    const proof=SEED+'/'+current+'/srv/gitlab/config/.storage-acceptance-proof';
-    await candidate.call(['exec',candidate.daemon,'sh','-ec','printf corrupt > '+proof]);
-    try {
-      await refused(candidate,'seed-payload-invalid','restore');
-      await candidate.call(['exec',candidate.daemon,'sh','-ec',
-        'test -z "$(ls -A '+base+'/gitlab/data)"; test ! -e '+base+'/gitlab/data/.system-bootstrapper-restore-incomplete']);
-    } finally {await candidate.call(['exec',candidate.daemon,'sh','-ec','printf storage-seed-fixture > '+proof]);}
+    const selected=()=>candidate.call(['exec',candidate.daemon,'readlink',SEED+'/current']);
+    const current=await selected();
+    if(!/^snapshots\/[A-Za-z0-9][A-Za-z0-9.-]{0,127}$/.test(current))throw Error('storage-completed-seed-required');
+
+    // A published Seed can share file inodes across generations and verifies
+    // nanosecond timestamps. The negative probe owns a separate tiny Seed.
+    const seed=await candidate.call(['exec',candidate.daemon,'mktemp','-d',MOUNT+'/.candidate-corrupt-seed.XXXXXX']);
+    if(!/^\/external-seed\/\.candidate-corrupt-seed\.[A-Za-z0-9]{6}$/.test(seed))throw Error('storage-owned-root-required');
+    const image='candidate-gitlab:under-test';
+    const imageId=await candidate.inner(['image','inspect','--format','{{.Id}}',image]);
+    if(!/^sha256:[a-f0-9]{64}$/.test(imageId))throw Error('seed-image-identity-mismatch');
+    const generation=await candidate.inner(['run','--rm','--pull','never','--network','none','--read-only','--entrypoint','node',
+      '--mount','type=bind,src='+seed+',dst=/seed','--env','GITLAB_IMAGE='+image,'--env','GITLAB_IMAGE_ID='+imageId,
+      'system-candidate:under-test','-e','('+prepareCorruptSeed.toString()+')(process.argv[1]);','/seed']);
+    if(!/^g-[a-f0-9]{32}-[A-Za-z0-9]{6}$/.test(generation))throw Error('storage-completed-seed-required');
+    await candidate.inner(['exec','--env','SEED_DIR='+seed,'-w','/system','system_bootstrapper_1','node',
+      '/system/dist/modules/storage/entry.js','launch','restore','--check-only'],{timeout:null});
+    const proof=seed+'/snapshots/'+generation+'/srv/gitlab/config/.storage-acceptance-proof';
+    await candidate.call(['exec',candidate.daemon,'sh','-ec','printf corrupt > "$1"','sh',proof]);
+    await refused(candidate,'seed-payload-invalid','restore',seed);
+
+    // The helper can report a payload refusal before its removal is confirmed.
+    // Keep the sibling for owned-daemon cleanup if any worker remains.
+    const helpers=await candidate.inner(['container','ls','--all','--quiet',
+      '--filter','label=org.system-bootstrapper.storage-operation']);
+    if(helpers!=='')throw Error('storage-refusal-not-enforced');
+    await candidate.call(['exec',candidate.daemon,'rm','-rf',seed]);
+    await candidate.call(['exec',candidate.daemon,'sh','-ec',
+      'test -z "$(ls -A '+base+'/gitlab/data)"; test ! -e '+base+'/gitlab/data/.system-bootstrapper-restore-incomplete']);
+    if(await selected()!==current)throw Error('storage-completed-seed-required');
     candidate.invalidRestoreGuardVerified=true;
   });
 }

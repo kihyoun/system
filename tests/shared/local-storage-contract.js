@@ -2,6 +2,8 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
+const os=require('node:os');
+const {execFileSync}=require('node:child_process');
 const vm=require('node:vm');
 const {EventEmitter}=require('node:events');
 const {test}=require('node:test');
@@ -80,14 +82,141 @@ test('public upgrade reuses the owned device while its configured backup target 
   assert(calls[1].at(-1).includes('test ! -e /external-seed/seed'));
 });
 
-test('a failed payload refusal cannot publish acceptance or leave the corruption injected by its fixture',async()=>{
-  const calls=[],candidate={daemon:'owned',stage:async(_name,action)=>action(),call:async args=>{calls.push(args);return args.includes('readlink')?'snapshots/completed':'';},inner:async args=>{
-    assert.deepEqual(args.slice(-3),['/system/dist/modules/storage/entry.js','launch','restore']);
-    if(calls.some(call=>call.at(-1).includes('printf corrupt')))throw Error('docker-exec-failed');
-    throw Error('restore-target-not-empty');
-  }};
-  await assert.rejects(()=>storage.refuseInvalidRestore(candidate,'/recovered-data/platform'),/docker-exec-failed/);
-  assert(calls.at(-1).at(-1).includes('printf storage-seed-fixture'),'repair only the fixture marker even after a refusal fails');
+function corruptionFixture(t,failure) {
+  const native=require('../../apps/bootstrapper/dist/modules/storage/manifest');
+  const {ensureSeedRepository}=require('../../apps/bootstrapper/dist/modules/storage/retention');
+  const {restoreEmpty}=require('../../apps/bootstrapper/dist/modules/storage/validation');
+  const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'candidate-storage-'));
+  const medium=path.join(temporary,'external'),live=path.join(temporary,'live'),seed=path.join(medium,'seed');
+  const image='candidate-gitlab:under-test',imageId='sha256:'+'d'.repeat(64);
+  const scratch=storage.MOUNT+'/.candidate-corrupt-seed.';
+  const base='/recovered-data/platform';
+  const proof='srv/gitlab/config/.storage-acceptance-proof';
+  const liveDirs=['gitlab/config','gitlab/logs','gitlab/data','ssl','host/letsencrypt'];
+  const previousImage=process.env.GITLAB_IMAGE,previousId=process.env.GITLAB_IMAGE_ID;
+  process.env.GITLAB_IMAGE=image;process.env.GITLAB_IMAGE_ID=imageId;
+  t.after(()=>{
+    if(previousImage===undefined)delete process.env.GITLAB_IMAGE;else process.env.GITLAB_IMAGE=previousImage;
+    if(previousId===undefined)delete process.env.GITLAB_IMAGE_ID;else process.env.GITLAB_IMAGE_ID=previousId;
+    fs.rmSync(temporary,{recursive:true,force:true});
+  });
+  for(const directory of liveDirs)fs.mkdirSync(path.join(live,directory),{recursive:true,mode:0o700});
+  fs.mkdirSync(seed,{recursive:true,mode:0o700});
+  const generations=[];
+  for(const key of ['1','2']){
+    const generation='g-'+key.repeat(32)+'-abcdef';
+    const stage=path.join(seed,'.harvest-'+generation);
+    for(const directory of ['srv/gitlab/config','srv/gitlab/log','srv/gitlab/data','ssl','letsencrypt']){
+      fs.mkdirSync(path.join(stage,directory),{recursive:true,mode:0o700});
+    }
+    if(generations.length)fs.linkSync(path.join(generations[0].root,proof),path.join(stage,proof));
+    else {
+      fs.writeFileSync(path.join(stage,proof),'storage-seed-fixture',{mode:0o600,flag:'wx'});
+      fs.utimesSync(path.join(stage,proof),1760000000.123456,1760000000.123456);
+    }
+    native.create(stage,{generation,repository:ensureSeedRepository(seed),owner:'coordinated'});
+    generations.push(native.publish(seed,stage));
+  }
+  const originalCurrent=fs.readlinkSync(path.join(seed,'current'));
+  const inspect=()=>generations.map(({root})=>{
+    const {entries,publication}=native.verify(root);
+    const metadata=entries.map(entry=>{
+      const {ino,mtimeNs,nlink,mode}=fs.lstatSync(path.join(root,entry.path),{bigint:true});
+      return {ino,mtimeNs,nlink,mode};
+    });
+    return {entries,publication,metadata};
+  });
+  const prior=inspect();
+  const proofIndex=prior[0].entries.findIndex(entry=>entry.path===proof);
+  assert.equal(prior[0].metadata[proofIndex].ino,prior[1].metadata[proofIndex].ino);
+  assert.equal(prior[0].metadata[proofIndex].nlink,2n);
+  const real=value=>value.replaceAll(storage.MOUNT,medium).replaceAll(base,live);
+  const operations=[];
+  let isolated;
+  const candidate={
+    daemon:'owned',stage:async(_name,action)=>action(),
+    async call(args){
+      const [,daemon,command,...operands]=args;
+      assert.equal(daemon,'owned');
+      if(command==='mktemp'){
+        assert.deepEqual(operands,['-d',scratch+'XXXXXX']);
+        isolated=execFileSync(command,operands.map(real),{encoding:'utf8'}).trim();
+        return isolated.replace(medium,storage.MOUNT);
+      }
+      if(command==='rm'){
+        assert.deepEqual(operands,['-rf',isolated.replace(medium,storage.MOUNT)]);
+        operations.push('cleanup');
+        if(failure==='cleanup')throw Error('docker-exec-failed');
+      }
+      return execFileSync(command,operands.map(real),{encoding:'utf8'}).trim();
+    },
+    async inner(args,options){
+      if(args[0]==='container'){
+        assert.deepEqual(args,['container','ls','--all','--quiet','--filter','label=org.system-bootstrapper.storage-operation']);
+        operations.push('helper-inventory');
+        return failure==='helper-cleanup'?'a'.repeat(64):'';
+      }
+      if(args[0]==='image'){
+        assert.deepEqual(args,['image','inspect','--format','{{.Id}}',image]);
+        return imageId;
+      }
+      if(args[0]==='run'){
+        assert(args.includes('type=bind,src='+isolated.replace(medium,storage.MOUNT)+',dst=/seed'));
+        assert(args.includes('--read-only')&&args.includes('--pull')&&args.includes('never'));
+        assert(args.includes('GITLAB_IMAGE='+image)&&args.includes('GITLAB_IMAGE_ID='+imageId));
+        let value;
+        vm.runInNewContext(args.at(-2),{require:name=>name.startsWith('/system/dist/')
+          ? require('../../apps/bootstrapper/dist/'+name.slice('/system/dist/'.length)) : require(name),
+        process:{argv:['node',isolated],stdout:{write:output=>{value=output;}}}});
+        return value;
+      }
+      assert(args.includes('/system/dist/modules/storage/entry.js'));
+      assert(args.includes('launch')&&args.includes('restore'));
+      const override=args.find(arg=>arg.startsWith('SEED_DIR='));
+      const target=override?real(override.slice('SEED_DIR='.length)):seed;
+      const checkOnly=args.includes('--check-only');
+      operations.push([checkOnly?'check':'restore',target===seed?'original':'isolated']);
+      restoreEmpty(live);
+      if(failure==='transport'&&!checkOnly&&operations.length>1)throw Object.assign(Error('docker-exec-failed'),{systemCode:'ETIMEDOUT'});
+      if(checkOnly)assert.equal(options.timeout,null);
+      if(override&&!checkOnly)assert.equal(options.failureCodes['Seed operation failed: seed-payload-invalid.'],'seed-payload-invalid');
+      const result=native.inspectGeneration(target,undefined,true);
+      assert.equal(result.identity.gitlabImage,image);
+      assert.equal(result.identity.gitlabImageId,imageId);
+      assert(result.record.publication?.mtimeNs.length>0);
+      assert(checkOnly,'the native verifier should refuse corrupt payload before restore can write');
+    },
+  };
+  const unchanged=()=>{
+    assert.deepEqual(inspect(),prior);
+    assert.equal(fs.readlinkSync(path.join(seed,'current')),originalCurrent);
+    assert.equal(native.current(seed),generations[1].root);
+    restoreEmpty(live);
+  };
+  return {candidate,unchanged,operations,isolated:()=>isolated};
+}
+
+test('corrupt restore uses a fully verified isolated Seed and preserves two native generations sharing a file',async t=>{
+  const f=corruptionFixture(t);
+  await storage.refuseInvalidRestore(f.candidate,'/recovered-data/platform');
+  // Both publications, their files/directories, and the current link must still
+  // pass the same native checks used by a subsequent valid restore.
+  f.unchanged();
+  assert.deepEqual(f.operations,[['restore','original'],['check','isolated'],['restore','isolated'],'helper-inventory','cleanup']);
+  assert.equal(f.candidate.invalidRestoreGuardVerified,true);
+  assert.equal(fs.existsSync(f.isolated()),false);
+});
+
+test('uncertain corrupt restore or failed cleanup never credits the guard and retains only the isolated fixture',async t=>{
+  for(const failure of ['transport','helper-cleanup','cleanup'])await t.test(failure,async t=>{
+    const f=corruptionFixture(t,failure);
+    const message=failure==='helper-cleanup'?'storage-refusal-not-enforced':'docker-exec-failed';
+    await assert.rejects(()=>storage.refuseInvalidRestore(f.candidate,'/recovered-data/platform'),{message});
+    assert.equal(f.candidate.invalidRestoreGuardVerified,undefined);
+    assert.equal(fs.existsSync(f.isolated()),true);
+    assert.equal(f.operations.includes('cleanup'),failure==='cleanup');
+    f.unchanged();
+  });
 });
 
 test('restored receipts retain only the bounded native storage proof fields',()=>{
