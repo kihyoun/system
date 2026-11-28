@@ -61,6 +61,8 @@ issuance root. A native counter must record the translation to the private
 bridge gateway. The verifier then removes the translation and repeats the
 GitLab check from the inner daemon, a bridge peer and the runner's network
 namespace. The daemon also checks the HTTP sign-in route and the ACME directory.
+The ACME request identifies its client and checks the directory response for
+the `newNonce` field. See [RFC 8555, section 6.1](https://www.rfc-editor.org/rfc/rfc8555.html#section-6.1).
 
 The production rules stay active during guided Beta setup, deployment and
 stop. `firewall-candidate-rules-active-through-ci` checks their presence
@@ -69,9 +71,11 @@ fixture-owned tables, including after a failed route check. An earlier failure
 can leave later stages absent from the receipt.
 
 For a failed check, read the stage's `reason` in `results.json`. For example,
-`firewall-web-rules-install-kernel-apply-failed` identifies the kernel rule
-transaction. `firewall-web-controller-probe-dns-request-failed` identifies the
-controller's DNS lookup. A name ending in `unrecognized-exit` records a
+`firewall-web-rules-install-kernel-check-failed` identifies nft validation
+before the write. A `kernel-commit` failure occurs during the write. When nft
+reports an exact matching rule, the reason can also identify the logging or
+translation statement. `firewall-web-controller-probe-dns-request-failed`
+identifies the controller's DNS lookup. A name ending in `unrecognized-exit` records a
 confirmed exit without a matching diagnostic. A transport failure can carry
 a system error such as `ETIMEDOUT`. If cleanup also fails, its stage retains
 its own reason.
