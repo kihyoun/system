@@ -52,7 +52,8 @@ export async function firewallMain(args: readonly string[]): Promise<void> {
   if (!operation || operation === '--help') {
     process.stdout.write(
       'system-bootstrapper firewall status|stats|show|set|verify|apply|reset|banned|ban|unban|whitelist|allow|edit|remove|logs|install|migration-plan|migrate\n' +
-        'Use --file /absolute/input.json with set or verify. Ban/unban take an address. Allow/edit/remove use --network, --description or --id. Logs accept --address, --port, --kind, --from, --to and --follow.\n',
+        'Use --file /absolute/input.json with set or verify. Ban/unban take an address. Allow/edit/remove use --network, --description or --id. Logs accept --address, --port, --kind, --from, --to and --follow.\n' +
+        'Use system-bootstrapper firewall migrate --file /absolute/migration-plan.json with a reviewed plan from system-bootstrapper firewall migration-plan.\n',
     );
     return;
   }

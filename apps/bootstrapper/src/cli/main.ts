@@ -116,7 +116,10 @@ export async function resolveHostArguments(
   args: readonly string[],
   resolve = async (storage: boolean) => (await import('./installation.js')).installedHost(storage),
 ): Promise<readonly string[]> {
-  if (args[0] === 'backup' && args[1] === 'verify-restore') {
+  if (
+    args[0] === 'backup' &&
+    (args[1] === 'verify-restore' || (args.length === 2 && args[1] === '--help'))
+  ) {
     return args;
   }
 

@@ -135,6 +135,25 @@ function print(
 }
 
 export async function backupMain(args: readonly string[]): Promise<void> {
+  if (args.length === 1 && args[0] === '--help') {
+    process.stdout.write(
+      'Usage:\n' +
+        '  system-bootstrapper backup [start] [--wait] [--json]\n' +
+        '  system-bootstrapper backup status [ID] [--json]\n' +
+        '  system-bootstrapper backup export ID --output /absolute/file.zip [--json]\n' +
+        '  system-bootstrapper backup sync ID --destination SSH_ALIAS:TARGET [--json]\n' +
+        '  system-bootstrapper backup verify-restore --configuration /absolute/file.zip\n' +
+        '    --descriptor /absolute/pair.json --seed /absolute/seed --work-dir /absolute/work\n' +
+        '    [--project GROUP/PROJECT --commit SHA] [--json]\n\n' +
+        'Backup starts a coordinated Seed and configuration backup. Use --wait to follow it to completion.\n' +
+        'Status without an ID shows the latest operation.\n' +
+        'Start, status, export and sync use the registered installation.\n' +
+        'To select it explicitly, use --checkout /absolute/source [--persistence-env /absolute/selector].\n' +
+        'Restore rehearsal uses only the supplied recovery inputs.\n',
+    );
+    return;
+  }
+
   if (args[0] === 'verify-restore') {
     const { verifyRestoreMain } = await import('./verifyRestore.js');
     return verifyRestoreMain(args.slice(1));
