@@ -72,11 +72,15 @@ sudo system-bootstrapper firewall migrate --file /absolute/private/firewall-plan
 
 Der Plan enthält Fingerabdrücke der unterstützten Alttabellen sowie der zugehörigen, Root gehörenden Quell- und Dienstkonfiguration. Prüfen Sie genau die angegebenen Dateien und Jails. Bei verändertem Plan, unbekannter Tabellenstruktur oder unklarem ursprünglichem Ablaufzeitpunkt einer Sperre stoppt die Migration. Unabhängige Tabellen und Jails bleiben erhalten. Die geprüfte Altregeldatei wird neben ihrem bisherigen Speicherort archiviert. Anbieterrichtlinien und die Konfiguration des SSH-Daemons bleiben separat.
 
+Fehlt einem befristeten Mengeneintrag eine eigene Sperrdauer, kann die Migration den Standard-Timeout der Menge verwenden. Die gemeldete Restlaufzeit bestimmt den ursprünglichen Ablaufzeitpunkt. Schlägt die Migration nach dem Wechsel der Kerneltabellen fehl, stellt der Rollback die Alttabellen mit der verbleibenden Sperrzeit wieder her. Während der Migration abgelaufene Sperren bleiben entfernt.
+
 Nach einem Fehler beim Anwenden stellt der Dienst die bisher funktionierende Konfiguration wieder her, soweit deren Eigentum eindeutig ist. Prüfen Sie `firewall status` und das Journal der betreffenden Units. Nach einem Einrichtungsfehler kann `configuration/.firewall/provision-recovery.json` den früheren Richtlinien- und Dienstzustand enthalten. Vergleichen Sie ihn an der Hostkonsole mit der aktiven Kerneltabelle und den exakt benannten Units, bevor Sie den Vorgang wiederholen. Sichern Sie die Aufzeichnung bei Ihren Wiederherstellungsunterlagen und entfernen Sie sie erst bewusst, wenn der native Zustand geklärt ist. Leeren Sie keine fremden Firewall-Tabellen.
 
 ## Überprüfung
 
 Die Unit-Tests prüfen Eingabevalidierung, typisierte CLI-Verwaltung und Rollback. Die Kandidatenprüfung lädt ein nur für Tests abgeleitetes Controller-Image in den bestehenden Wegwerf-Daemon. Das Prüfprogramm hat keinen Netzwerkzugang und keine Host- oder Docker-Socket-Mounts. Seine private Kernelumgebung prüft beide IP-Familien, Einschränkungen vor DNAT, DHCP-Antworten, lokalen Zugriff, vertrauenswürdiges SSH und die ursprüngliche Sperrdauer. Ein fehlender privater Namensraum oder eine fehlgeschlagene Prüfung blockiert die Veröffentlichung. Der vollständige Kandidat löst zusätzlich seinen konfigurierten GitLab-Hostnamen auf und prüft vertrauenswürdiges HTTPS über die installierten Regeln vom Host, Controller, der Container-Bridge und dem Runner. Die Richtlinie bleibt während der geführten CI aktiv. Beim Aufräumen wird geprüft, dass die eigenen Testregeln entfernt wurden.
+
+Die Prüfung im privaten Namensraum liest die tatsächlichen Ablaufzeitpunkte im Kernel vor der Migration und nach einem gezielt verzögerten Einrichtungsfehler aus. Sie prüft, ob der Rollback den ursprünglichen Ablaufzeitpunkt innerhalb der Zeitauflösung von nftables beibehält, abgelaufene Sperren weglässt, die Eigentumsdateien und Freigabelisten wiederherstellt und fremde Tabellen unverändert lässt.
 
 Nach dem Anwendungsbuild können Sie die Namensraumprüfung auf einem Linux-System mit nftables, iproute2 und util-linux ausführen.
 
@@ -127,4 +131,8 @@ SYSTEM_TEST_GUEST_PREDECESSOR=/absolute/previous-checkout \
 node tests/firewall/systemd-guest.js
 ```
 
-Ein erfolgreicher Beleg vom Typ `system-firewall-host-reboot-v1` bestätigt den SSH-Zugangsschutz der Neuinstallation, natives UFW und den eigenen Fail2Ban-Dienst, den Dienst- und Systemneustart, absolute Sperrfristen, erhaltene SSH-Freigaben sowie den Wechsel der Laufzeit und die Rücknahme einer unbrauchbaren Nachfolger-Unit. Ein geplanter Prüfpunkt und ein Verwaltungsbefehl müssen die belegte Sperre melden, bevor sie eine Sperrliste ändern. Nach Freigabe muss der Befehl erfolgreich sein. Die Verbindungen von Docker, GitLab und Runnern über die öffentliche Domain prüft der vollständige Plattformkandidat.
+Ein erfolgreicher Beleg vom Typ `system-firewall-host-reboot-v1` bestätigt den SSH-Zugangsschutz der Neuinstallation, natives UFW und den eigenen Fail2Ban-Dienst, den Dienst- und Systemneustart, absolute Sperrfristen, erhaltene SSH-Freigaben sowie den Wechsel der Laufzeit und die Rücknahme einer unbrauchbaren Nachfolger-Unit. Ein geplanter Prüfpunkt und ein Verwaltungsbefehl müssen die belegte Sperre melden, bevor sie eine Sperrliste ändern. Nach Freigabe muss der Befehl erfolgreich sein.
+
+Nach dem Neustart stoppt der Gast den Steuer-Socket und den Steuerdienst der Host-Firewall sowie den Aktualisierungstimer und den zugehörigen Dienst. Während diese Units inaktiv sind und Docker nicht vorhanden ist, prüft der Gast erlaubten Verkehr und bestätigt eine verworfene Verbindung am nativen nftables-Zähler. Anschließend startet er den Steuer-Socket und den Aktualisierungstimer erneut und prüft, ob der Steuerdienst antwortet.
+
+Die Verbindungen von Docker, GitLab und Runnern über die öffentliche Domain prüft der vollständige Plattformkandidat.

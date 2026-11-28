@@ -155,6 +155,12 @@ unrelated tables and jails in place and archives the reviewed legacy rules file
 beside its original location. The managed policy remains separate from
 provider rules and the host SSH daemon configuration.
 
+The set's default timeout can supply the duration for a timed member with no
+duration of its own. The reported time remaining determines the original expiry.
+If migration fails after switching the kernel tables, rollback restores the
+legacy tables with only the time left on each ban. Bans that expired during
+migration stay expired.
+
 A failed policy apply reinstates the previous working configuration where its
 ownership can be confirmed. Inspect `firewall status` and the scoped systemd
 journal if the result needs inspection. A failed host provisioning operation
@@ -177,6 +183,12 @@ and verifies trusted HTTPS through the installed rules from the host, the
 Controller, the container bridge and the runner. It keeps that policy active
 through the candidate's guided CI workflow and verifies removal of its owned
 test rules during cleanup.
+
+The private namespace fixture reads real kernel ban deadlines before migration
+and after a deliberately delayed provisioning failure. It checks that rollback
+preserves the original expiry within nftables timer precision, leaves expired
+bans absent, restores the ownership files and allowlists, and leaves unrelated
+tables unchanged.
 
 Run the namespace fixture locally after building the application on a
 Linux system with nftables, iproute2 and util-linux:
@@ -271,5 +283,13 @@ SSH guard, actual native UFW and scoped Fail2Ban, systemd restart and reboot,
 absolute ban deadlines, whitelist retention, successful runtime relocation
 and rollback of an unusable successor unit. It also verifies that a scheduled
 checkpoint and an operator command report a busy state before changing bans
-and the command succeeds after the lock clears. Use the full candidate platform
-tests for Docker, GitLab, runner and public domain connectivity.
+and the command succeeds after the lock clears.
+
+After reboot, the guest stops the host firewall's control socket and service
+and its refresh timer and service. With those units inactive and Docker absent,
+the guest verifies allowed traffic and reads the native nftables counter to
+confirm a dropped connection. It then restarts the control socket and refresh
+timer and checks that the control service responds.
+
+Use the full candidate platform tests for Docker, GitLab, runner and public
+domain connectivity.
