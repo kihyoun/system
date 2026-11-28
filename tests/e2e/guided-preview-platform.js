@@ -5,6 +5,7 @@ const {isMonorepoSourceLayout}=require('../../apps/bootstrapper/dist/common/runt
 const {readSourceIdentity,wizardImageRevision}=require('../../apps/bootstrapper/dist/modules/release/sourceIdentity');
 const {settings: desiredSettings}=require('../../apps/bootstrapper/dist/modules/project-lifecycle/previewSettings');
 const recovery=require('./recovery');
+const {stageCommandFailure,guidedBindingReason,guidedBindingFailureCodes}=require('../shared/stage-diagnostics');
 const {ISSUANCE_CA,issuanceDomains}=require('./local-acme');
 const {runnerCapacity}=require('./guided-preview-runner-capacity');
 const LEAF='/ssl/live/recovery-fixture/fullchain.pem',KEY='/ssl/live/recovery-fixture/privkey.pem';
@@ -27,8 +28,10 @@ function settings(candidate){
   return desired;
 }
 async function node(candidate,action,input,options={}){
-  const script="let raw='';process.stdin.on('data',part=>raw+=part);process.stdin.on('end',async()=>{try{const input=JSON.parse(raw);const result=await ("+action.toString()+")(input);if(result!==undefined)process.stdout.write(JSON.stringify(result));}catch{process.exitCode=1;}});";
-  const result=await candidate.inner(['exec','-i','system_bootstrapper_1','node','-e',script],{input:JSON.stringify(input),timeout:options.timeout||30000});
+  const markers=JSON.stringify(Object.keys(options.failureCodes||{}));
+  const script="let raw='';process.stdin.on('data',part=>raw+=part);process.stdin.on('end',async()=>{try{const input=JSON.parse(raw);const result=await ("+action.toString()+")(input);if(result!==undefined)process.stdout.write(JSON.stringify(result));}catch(error){const marker="+markers+".find(line=>line===error?.message);if(marker)console.error(marker);process.exitCode=1;}});";
+  const result=await candidate.inner(['exec','-i','system_bootstrapper_1','node','-e',script],
+    {input:JSON.stringify(input),timeout:options.timeout||30000,...(options.failureCodes?{failureCodes:options.failureCodes}:{})});
   return result?JSON.parse(result):undefined;
 }
 function runnerTrust(content){
@@ -124,33 +127,72 @@ async function restoreTrust(candidate,dependencies={}){
 async function bindingProof(candidate,dependencies={}){
   const spec=candidate.spec;
   requireValue(spec?.sourceLayout===undefined||isMonorepoSourceLayout(spec.sourceLayout),'guided-preview-source-identities-required');
-  const source=spec?.sourceLayout==='system-monorepo-v2'?readSourceIdentity(spec):undefined;
-  return (dependencies.node||node)(candidate,function(input){
-    const fs=require('fs'),crypto=require('crypto');
-    const {readReceipt}=require('/system/dist/modules/project-workflow/projectWorkflow');
-    const state=require('/system/dist/modules/project-lifecycle/state');
-    const file='/state/.projects.env/.wizard.env',text=fs.readFileSync(file,'utf8'),receipt=readReceipt(text);
-    const environment=receipt.wizardWorkflow?.environments;
-    if(environment?.phase!=='ready'||environment.managementMode!=='system-monorepo'||environment.settings.review.enabled)throw Error();
-    const slot=environment.deployments?.beta,stopped=slot?.tombstone;
-    if(input.source){
-      const bindingFile=file+'.system-beta.json';
-      const binding=require('/system/dist/modules/project-lifecycle/systemBetaBinding').validate(JSON.parse(fs.readFileSync(bindingFile,'utf8')),{receipt});
-      if(environment.sourceLayout!==input.source.sourceLayout||environment.systemSource?.sourceRevision!==input.source.sourceRevision||
-        environment.systemSource.sourceLayout!==input.source.sourceLayout||environment.systemSource.wizardSourceTree!==input.source.wizardSourceTree||
-        binding.sourceLayout!==input.source.sourceLayout||
-        binding.sourceCommit!==input.source.sourceRevision||binding.wizardSourceTree!==input.source.wizardSourceTree||
-        stopped?.sourceCommit!==input.source.sourceRevision)throw Error();
-    }
-    if(!environment.settings.beta.enabled||slot.active||slot.pending||slot.retired?.length||stopped?.state!=='stopped'||
-      stopped.projectId!==environment.systemSource?.id||stopped.operation!==environment.operation||stopped.kind!=='beta'||stopped.delivery!=='system'||
-      stopped.host!==environment.settings.beta.host||!Number.isSafeInteger(slot.lastPipelineId)||slot.lastPipelineId<stopped.pipelineId||
-      !Number.isSafeInteger(slot.stoppedThroughPipelineId)||slot.stoppedThroughPipelineId<stopped.pipelineId)throw Error();
-    state.validRequest(stopped);
-    const sha=value=>crypto.createHash('sha256').update(value).digest('hex');
-    if(fs.readFileSync(file,'utf8')!==text)throw Error();
-    return {projectId:receipt.repository.id,operation:environment.operation,receiptSha256:sha(JSON.stringify(receipt)),settingsSha256:sha(JSON.stringify(environment.settings))};
-  },{source});
+  let source;
+  if(spec?.sourceLayout==='system-monorepo-v2'){
+    try{source=readSourceIdentity(spec);}catch{throw Error('guided-preview-source-identities-required');}
+  }
+  let result;
+  try{
+    result=await (dependencies.node||node)(candidate,function(input){
+      let phase='runtime-unavailable';
+      try{
+        const fs=require('fs'),crypto=require('crypto');
+        const {readReceipt}=require('/system/dist/modules/project-workflow/projectWorkflow');
+        const state=require('/system/dist/modules/project-lifecycle/state');
+        const file='/state/.projects.env/.wizard.env',bindingFile=file+'.system-beta.json';
+        phase='receipt-unreadable';
+        const text=fs.readFileSync(file,'utf8');
+        phase='receipt-invalid';
+        const receipt=readReceipt(text);
+        if(!Number.isSafeInteger(receipt?.repository?.id)||receipt.repository.id<1)throw Error();
+        const environment=receipt.wizardWorkflow?.environments;
+        phase='receipt-not-ready';
+        if(environment?.phase!=='ready'||environment.managementMode!=='system-monorepo'||environment.settings?.review?.enabled!==false)throw Error();
+        const slot=environment.deployments?.beta,stopped=slot?.tombstone;
+        let bindingText;
+        if(input.source){
+          phase='runtime-unavailable';
+          const {validate}=require('/system/dist/modules/project-lifecycle/systemBetaBinding');
+          phase='sidecar-unreadable';
+          bindingText=fs.readFileSync(bindingFile,'utf8');
+          phase='sidecar-invalid';
+          const binding=validate(JSON.parse(bindingText),{receipt});
+          phase='source-mismatch';
+          if(environment.sourceLayout!==input.source.sourceLayout||environment.systemSource?.sourceRevision!==input.source.sourceRevision||
+            environment.systemSource.sourceLayout!==input.source.sourceLayout||environment.systemSource.wizardSourceTree!==input.source.wizardSourceTree||
+            binding.sourceLayout!==input.source.sourceLayout||binding.sourceCommit!==input.source.sourceRevision||
+            binding.wizardSourceTree!==input.source.wizardSourceTree)throw Error();
+        }
+        phase='tombstone-invalid';
+        if(!environment.settings.beta?.enabled||!slot||slot.active||slot.pending||slot.retired?.length||stopped?.state!=='stopped'||
+          (input.source&&stopped.sourceCommit!==input.source.sourceRevision)||
+          stopped.projectId!==environment.systemSource?.id||stopped.operation!==environment.operation||stopped.kind!=='beta'||stopped.delivery!=='system'||
+          stopped.host!==environment.settings.beta.host||!Number.isSafeInteger(slot.lastPipelineId)||slot.lastPipelineId<stopped.pipelineId||
+          !Number.isSafeInteger(slot.stoppedThroughPipelineId)||slot.stoppedThroughPipelineId<stopped.pipelineId)throw Error();
+        state.validRequest(stopped);
+        phase='receipt-drift';
+        if(fs.readFileSync(file,'utf8')!==text)throw Error();
+        if(input.source){
+          phase='sidecar-drift';
+          if(fs.readFileSync(bindingFile,'utf8')!==bindingText)throw Error();
+        }
+        const sha=value=>crypto.createHash('sha256').update(value).digest('hex');
+        return {projectId:receipt.repository.id,operation:environment.operation,receiptSha256:sha(JSON.stringify(receipt)),settingsSha256:sha(JSON.stringify(environment.settings))};
+      }catch(error){
+        if(error?.code==='ENOENT'&&(phase==='receipt-unreadable'||phase==='sidecar-unreadable'))phase=phase.replace('unreadable','missing');
+        throw Error('Guided binding proof failure '+phase);
+      }
+    },{source},{failureCodes:guidedBindingFailureCodes});
+  }catch(error){
+    if(['canceled-or-overall-timeout','candidate-overall-timeout','candidate-cleanup-timeout'].includes(error?.message))throw error;
+    if(error instanceof SyntaxError)throw Error('guided-binding-result-invalid');
+    throw stageCommandFailure(error,'proof',guidedBindingReason,guidedBindingFailureCodes);
+  }
+  requireValue(Number.isSafeInteger(result?.projectId)&&result.projectId>0&&
+    typeof result.operation==='string'&&/^[a-f0-9]{48}$/.test(result.operation)&&
+    ['receiptSha256','settingsSha256'].every(key=>typeof result[key]==='string'&&/^[a-f0-9]{64}$/.test(result[key]))&&
+    Object.keys(result).length===4,'guided-binding-result-invalid');
+  return result;
 }
 async function configureRunner(candidate){
   settings(candidate);

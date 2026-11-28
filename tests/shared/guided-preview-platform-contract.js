@@ -242,10 +242,11 @@ test('additional ACME SANs stay within the disposable DNS namespace',()=>{
   assert(acme.issuanceDomains(['gitlab.candidate.test','wizard.candidate.test']).includes('gitlab.candidate.test'));
   for(const domains of [['live.example.com'],['*.candidate.test'],['127.0.0.1'],['https://gitlab.candidate.test']])assert.throws(()=>acme.issuanceDomains(domains),/owned-certificate-domains/);
 });
-for(const sourceLayout of ['system-monorepo-v1','system-monorepo-v2']) test('binding proof validates '+sourceLayout+' and stopped Beta identity without configuration disclosure',async t=>{
+function boundReceipt(sourceLayout){
   const state=require('../../apps/bootstrapper/dist/modules/project-lifecycle/state'),binding=require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaBinding');
-  const operation='a'.repeat(48),source='b'.repeat(40),image='sha256:'+'c'.repeat(64),hash=value=>require('crypto').createHash('sha256').update(value).digest('hex');
-  const settings={review:{enabled:false},beta:{enabled:true,host:'beta.candidate.test'}};
+  const operation='a'.repeat(48),source='b'.repeat(40),image='sha256:'+'c'.repeat(64);
+  const settings={review:{enabled:false,host:'',domainMode:2,ssl:'',sslKey:''},
+    beta:{enabled:true,host:'beta.candidate.test',domainMode:2,ssl:'/ssl/private.pem',sslKey:'/ssl/private.key'}};
   const stopped={...state.record({action:'deploy',kind:'beta',delivery:'system',projectId:7,pipelineId:20,jobId:40,sourceCommit:source,mrIid:0,operation},settings.beta.host,'registry.candidate.test/root/wizard@'+image),state:'stopped'};
   const environment={phase:'ready',managementMode:'system-monorepo',operation,controller:'system_bootstrapper_1',settings,systemSource:{id:7,path:'root/wizard',namespaceId:4,defaultBranch:'main'},deployments:{beta:{tombstone:stopped,lastPipelineId:20,stoppedThroughPipelineId:20}}};
   const receipt={repository:{id:7,namespaceId:4,path:'root/wizard',defaultBranch:'main'},wizardWorkflow:{environments:environment}};
@@ -255,22 +256,171 @@ for(const sourceLayout of ['system-monorepo-v1','system-monorepo-v2']) test('bin
     Object.assign(environment.systemSource,spec);
   }
   const selected={version:2,sourceLayout,mrIid:0,operation,projectId:7,projectPath:'root/wizard',namespaceId:4,defaultBranch:'main',pipelineId:20,candidateJobId:30,sourceCommit:source,wizardSourceTree:'d'.repeat(40),helperImage:image,wizardImageId:image,wizardImageRef:'registry.candidate.test/root/wizard@'+image,wizardProjectId:7,wizardProjectPath:'root/wizard',wizardDefaultBranch:'main',environmentHash:binding.environmentHash(environment)};
-  let current=receipt;
+  return {repositoryReceipt:receipt,environment,spec,sidecar:selected};
+}
+test('guided binding proof attributes missing restored state through the serialized Docker boundary',async t=>{
+  const {Candidate,recover}=require('./disposable-candidate');
+  const workflow=require('../../apps/bootstrapper/dist/modules/project-workflow/projectWorkflow');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'candidate-binding-proof-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const bin=path.join(directory,'bin'),original=path.join(directory,'original'),restored=path.join(directory,'restored');
+  for(const dir of [bin,original,restored])fs.mkdirSync(dir,{mode:0o700});
+  const {repositoryReceipt,environment,spec,sidecar}=boundReceipt('system-monorepo-v2');
+  const receiptFile='.wizard.env',sidecarFile=receiptFile+'.system-beta.json';
+  const privateMarker='private-token-and-operator-path';
+  const runtime=path.resolve(__dirname,'../../apps/bootstrapper/dist');
+  const saved=path.join(original,receiptFile);
+  workflow.writeReceipt(saved,'PRIVATE='+privateMarker,repositoryReceipt);
+  fs.writeFileSync(path.join(original,sidecarFile),JSON.stringify(sidecar),{mode:0o600});
+  fs.copyFileSync(saved,path.join(restored,receiptFile));
+  const proofDocker=function(runtime){
+    const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+    const argv=process.argv.slice(2);
+    if(argv.length!==10||argv.slice(3,-1).join(' ')!=='docker exec -i system_bootstrapper_1 node -e')process.exit(99);
+    const {root,mode}=JSON.parse(fs.readFileSync(path.join(__dirname,'scenario.json'),'utf8'));
+    const marker='Guided binding proof failure sidecar-missing';
+    if(mode==='corrupt-result'){
+      process.stdout.write('{"private-reply-payload":invalid');
+      return;
+    }
+    if(['near-marker','wrong-exit','signaled'].includes(mode)){
+      process.stderr.write((mode==='near-marker'?'prefix '+marker+' private-output':marker)+'\n');
+      if(mode==='signaled')process.kill(process.pid,'SIGTERM');
+      else process.exitCode=mode==='wrong-exit'?7:1;
+      return;
+    }
+    const counts=new Map();
+    vm.runInNewContext(argv.at(-1),{process,console,require(name){
+      if(name==='/system/dist/modules/project-workflow/projectWorkflow'&&mode==='runtime')throw Error('private-runtime');
+      if(name.startsWith('/system/dist/'))return require(path.join(runtime,name.slice('/system/dist/'.length)));
+      if(name==='fs')return {readFileSync(file,encoding){
+        const key=path.basename(file),count=(counts.get(key)||0)+1;
+        counts.set(key,count);
+        if(mode==='unreadable:'+key)throw Object.assign(Error('private-read-failure'),{code:'EACCES'});
+        const content=fs.readFileSync(path.join(root,key),encoding);
+        return count>1&&mode===key?content+'\n':content;
+      }};
+      return require(name);
+    }});
+  };
+  fs.writeFileSync(path.join(bin,'docker'),'#!'+process.execPath+'\n('+proofDocker.toString()+')('+JSON.stringify(runtime)+');',{mode:0o700});
+  const oldPath=process.env.PATH;
+  process.env.PATH=bin+path.delimiter+oldPath;
+  try{
+    const f=platform(),events=[],calls=[];
+    let transportFailure;
+    const driver=new Candidate({...f.candidate.spec,...spec,example:fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8'),images:Object.fromEntries(
+      ['candidate','wizard','gitlab','runner','nginx'].map(role=>[role,{id:'sha256:'+'2'.repeat(64),archive:path.join(directory,role)}])),
+    daemonImage:'docker:dind@sha256:'+'1'.repeat(64)});
+    const candidate=new Candidate(driver.spec,{now:()=>0,progress:event=>events.push(event),docker(args,options){
+      calls.push(options.timeout);
+      if(transportFailure)throw transportFailure;
+      return driver.exec(args,options);
+    }});
+    candidate.daemon='b'.repeat(64);
+    candidate.deadline=123456;
+    const run=(root,mode)=> {
+      fs.writeFileSync(path.join(bin,'scenario.json'),JSON.stringify({root,mode}),{mode:0o600});
+      return candidate.stage('recovery-guided-source-binding',()=>fixture.bindingProof(candidate));
+    };
+    const originalProof=await run(original);
+    const hash=value=>require('node:crypto').createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    assert.deepEqual(originalProof,{projectId:7,operation:environment.operation,receiptSha256:hash(repositoryReceipt),settingsSha256:hash(environment.settings)});
+
+    const reject=async(reason,mode,details={},assertion=()=>{})=>{
+      await assert.rejects(()=>run(restored,mode),error=>{
+        assert.equal(error.message,reason);
+        for(const [key,value]of Object.entries(details))assert.equal(error[key],value);
+        assert(!String(error.stack).includes(privateMarker));
+        assertion(error);
+        return true;
+      });
+      const result={name:'recovery-guided-source-binding',status:'failed',milliseconds:0,reason,...details};
+      assert.deepEqual(events.at(-1),result);
+    };
+    await reject('guided-binding-sidecar-missing',undefined,{exitCode:1});
+    fs.copyFileSync(path.join(original,sidecarFile),path.join(restored,sidecarFile));
+    assert.deepEqual(await run(restored),originalProof);
+    const verifyRestore=require('../e2e/recovery').verifyRestore;
+    candidate.stage=(name,action)=>name==='recovery-guided-source-binding'
+      ?Candidate.prototype.stage.call(candidate,name,action):undefined;
+    for(const guidedBinding of [undefined,{...originalProof,receiptSha256:'a'.repeat(64)}]){
+      await assert.rejects(()=>verifyRestore(candidate,{expected:{guidedBinding}}),{message:'restored-guided-source-binding-changed'});
+      assert.equal(candidate.guidedBindingRestored,undefined);
+      assert.equal(events.at(-1).reason,'restored-guided-source-binding-changed');
+    }
+    await verifyRestore(candidate,{expected:{guidedBinding:originalProof}});
+    assert.equal(candidate.guidedBindingRestored,true);
+
+    const restoredReceipt=path.join(restored,receiptFile),restoredSidecar=path.join(restored,sidecarFile);
+    fs.unlinkSync(restoredReceipt);
+    await reject('guided-binding-receipt-missing',undefined,{exitCode:1});
+    fs.writeFileSync(restoredReceipt,'PRIVATE='+privateMarker+'\n# BOOTSTRAPPER_PROJECT=@@\n');
+    await reject('guided-binding-receipt-invalid',undefined,{exitCode:1});
+    fs.copyFileSync(saved,restoredReceipt);
+
+    for(const [reason,mode]of [
+      ['runtime-unavailable','runtime'],['receipt-unreadable','unreadable:'+receiptFile],
+      ['sidecar-unreadable','unreadable:'+sidecarFile],['receipt-drift',receiptFile],['sidecar-drift',sidecarFile],
+    ])await reject('guided-binding-'+reason,mode,{exitCode:1});
+
+    fs.writeFileSync(restoredSidecar,'{invalid:'+privateMarker);
+    await reject('guided-binding-sidecar-invalid',undefined,{exitCode:1});
+    fs.writeFileSync(restoredSidecar,JSON.stringify({...sidecar,projectId:405}));
+    await reject('guided-binding-sidecar-invalid',undefined,{exitCode:1});
+    fs.writeFileSync(restoredSidecar,JSON.stringify({...sidecar,wizardSourceTree:'f'.repeat(40)}));
+    await reject('guided-binding-source-mismatch',undefined,{exitCode:1});
+    fs.copyFileSync(path.join(original,sidecarFile),restoredSidecar);
+
+    for(const [reason,mutate]of [
+      ['receipt-not-ready',value=>{value.phase='pending';}],
+      ['tombstone-invalid',value=>{value.deployments.beta.pending={};}],
+      ['tombstone-invalid',value=>{value.deployments.beta.tombstone.operation='f'.repeat(48);}],
+      ['tombstone-invalid',value=>{value.deployments.beta.lastPipelineId=0;}],
+      ['tombstone-invalid',value=>{value.deployments.beta.tombstone=null;}],
+    ]){
+      const changed=structuredClone(repositoryReceipt);
+      mutate(changed.wizardWorkflow.environments);
+      workflow.writeReceipt(restoredReceipt,'PRIVATE='+privateMarker,changed);
+      await reject('guided-binding-'+reason,undefined,{exitCode:1});
+    }
+    fs.copyFileSync(saved,restoredReceipt);
+    for(const [reason,mode,details]of [
+      ['unrecognized-exit','near-marker',{exitCode:1}],['unrecognized-exit','wrong-exit',{exitCode:7}],
+      ['transport-failed','signaled'],['result-invalid','corrupt-result'],
+    ])await reject('guided-binding-'+reason,mode,details);
+    transportFailure=Object.assign(Error('private-uncertain-output'),{exitCode:1,systemCode:'ENOBUFS',uncertain:true,noRetry:true});
+    await reject('guided-binding-transport-failed',undefined,{systemCode:'ENOBUFS'},error=>{
+      assert.equal(error.uncertain,true);assert.equal(error.noRetry,true);assert.equal(error.exitCode,undefined);
+    });
+    transportFailure=Object.assign(Error('private-timeout'),{systemCode:'ETIMEDOUT'});
+    await reject('candidate-overall-timeout',undefined,{systemCode:'ETIMEDOUT'},error=>assert.equal(error.noRetry,true));
+    transportFailure=undefined;
+
+    candidate.canceled=true;
+    const beforeCancel=calls.length;
+    await reject('canceled-or-overall-timeout');
+    assert.equal(calls.length,beforeCancel);
+    candidate.report(directory);
+    const raw=fs.readFileSync(path.join(directory,'results.json'),'utf8');
+    assert.deepEqual(recover(JSON.parse(raw)).results,candidate.results);
+    for(const privateValue of [privateMarker,directory,'private-runtime','private-read-failure',
+      'private-reply-payload','private-output','private-uncertain-output','private-timeout'])
+      assert(!raw.includes(privateValue));
+    assert(calls.every(timeout=>timeout===candidate.deadline),'read-only proof retains the shared outer deadline');
+  }finally{process.env.PATH=oldPath;}
+});
+test('guided binding proof preserves the historical v1 receipt without using the v2 sidecar',async()=>{
+  const {repositoryReceipt,spec}=boundReceipt('system-monorepo-v1');
+  const state=require('../../apps/bootstrapper/dist/modules/project-lifecycle/state');
   const execute=async(_candidate,action,input)=>vm.runInNewContext('('+action.toString()+')',{require(name){
-    if(name==='/system/dist/modules/project-workflow/projectWorkflow')return {readReceipt:()=>current};
-    if(name==='/system/dist/modules/project-lifecycle/systemBetaBinding')return binding;
+    if(name==='/system/dist/modules/project-workflow/projectWorkflow')return {readReceipt:()=>repositoryReceipt};
     if(name==='/system/dist/modules/project-lifecycle/state')return state;
-    if(name==='fs')return {readFileSync:file=>file.endsWith('.system-beta.json')?JSON.stringify(selected):'retained configuration'};return require(name);
+    if(name==='fs')return {readFileSync:file=>{assert.equal(file,'/state/.projects.env/.wizard.env');return 'retained configuration';}};
+    return require(name);
   }})(input);
-  const result=await fixture.bindingProof({spec}, {node:execute});assert.equal(result.projectId,7);assert.equal(result.receiptSha256,hash(JSON.stringify(receipt)));
-  for(const mutate of [r=>r.wizardWorkflow.environments.deployments.beta.pending={},r=>r.wizardWorkflow.environments.deployments.beta.tombstone.operation='f'.repeat(48),r=>r.wizardWorkflow.environments.settings.review.enabled=true,r=>r.wizardWorkflow.environments.deployments.beta.lastPipelineId=0]){
-    current=JSON.parse(JSON.stringify(receipt));mutate(current);await assert.rejects(()=>fixture.bindingProof({spec}, {node:execute}));
-  }
-  if(sourceLayout==='system-monorepo-v2'){
-    current=receipt;
-    selected.wizardSourceTree='f'.repeat(40);
-    await assert.rejects(()=>fixture.bindingProof({spec}, {node:execute}));
-  }
+  const proof=await fixture.bindingProof({spec},{node:execute});
+  assert.equal(proof.projectId,7);
 });
 
 test('v2 installation verifies its packaged Wizard tree before recording the source',async()=>{

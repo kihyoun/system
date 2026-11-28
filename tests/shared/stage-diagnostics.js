@@ -89,6 +89,12 @@ const restoreGuardReasons = [
   'storage-restore-nonempty-identity-unverified',
   'storage-restore-isolated-identity-unverified',
 ];
+const guidedBindingReason = (_operation, failure) => 'guided-binding-' + failure;
+const guidedBindingFailureCodes = Object.freeze(Object.fromEntries([
+  'runtime-unavailable', 'receipt-missing', 'receipt-unreadable', 'receipt-invalid', 'receipt-not-ready',
+  'sidecar-missing', 'sidecar-unreadable', 'sidecar-invalid', 'source-mismatch', 'tombstone-invalid',
+  'receipt-drift', 'sidecar-drift',
+].map(phase => ['Guided binding proof failure ' + phase, guidedBindingReason(undefined, phase)])));
 const REASONS = new Set([
   'candidate-build-metadata-required',
   'routed-controller-version-mismatch',
@@ -295,6 +301,12 @@ const REASONS = new Set([
   'candidate-artifact-mismatch',
   'candidate-jobs-not-successful',
   'candidate-pipeline-failed',
+  ...Object.values(guidedBindingFailureCodes),
+  'guided-binding-result-invalid',
+  'restored-guided-source-binding-changed',
+  'guided-binding-unrecognized-exit',
+  'guided-binding-transport-failed',
+  'guided-preview-source-identities-required',
   'guided-preview-native-check-failed',
   'guided-preview-real-runner-jobs-required',
   'guided-preview-setup-job-failed',
@@ -510,4 +522,5 @@ function fixtureCleanupDetails(value,stage) {
 }
 module.exports={failureReason,stageCommandFailure,fixtureCleanupDetails,operationalCliTransportReasons,
   firewallWebPhases,firewallWebReason,firewallWebMarkers,seedPairReason,seedPairFailureCodes,seedPairFailureReasons,
-  selectedRestoreReason,selectedRestoreFailureCodes,seedRestoreFailureCodes,restoreGuardReason};
+  selectedRestoreReason,selectedRestoreFailureCodes,seedRestoreFailureCodes,restoreGuardReason,
+  guidedBindingReason,guidedBindingFailureCodes};
