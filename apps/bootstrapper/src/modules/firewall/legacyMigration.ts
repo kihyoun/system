@@ -517,10 +517,18 @@ export class FirewallLegacyMigration {
 
         if (attemptedJails.length) {
           const running = this.runningJails();
-          for (const name of attemptedJails) {
-            if (!running.includes(name)) {
-              this.f2b(['reload', name]);
-            }
+          const missing = attemptedJails.filter((name) => !running.includes(name));
+          for (const name of missing) {
+            // A stopped jail is absent from Fail2Ban's running registry.
+            this.f2b(['reload', '--if-exists', name]);
+          }
+
+          if (missing.length) {
+            const restored = this.runningJails();
+            firewallRequire(
+              attemptedJails.every((name) => restored.includes(name)),
+              'legacy-firewall-jail-restore-unconfirmed',
+            );
           }
         }
 

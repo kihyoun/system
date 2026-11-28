@@ -94,11 +94,13 @@ function migrationFixture({kernel,network,rules,legacyJail=false}={}) {
       } else if(args[2]==='get'){
         assert.deepEqual(args.slice(2),['get','portguard','banip','--with-time']);
         stdout='[]';
+      } else if(args[2]==='stop') {
+        assert.deepEqual(args.slice(2),['stop','portguard']);
+        methods.jailActive=false;
+        if(methods.lostCommand==='stop-jail')throw Error('fixture-lost-stop-jail');
       } else {
-        assert.equal(args[3],'portguard');
-        assert(['stop','reload'].includes(args[2]));
-        methods.jailActive=args[2]==='reload';
-        if(methods.lostCommand==='stop-jail'&&args[2]==='stop')throw Error('fixture-lost-stop-jail');
+        assert.deepEqual(args.slice(2),['reload','--if-exists','portguard']);
+        methods.jailActive=!methods.reloadWithoutJail;
       }
     } else {
       throw Error('Unsupported fixture command');
@@ -116,8 +118,8 @@ function migrationFixture({kernel,network,rules,legacyJail=false}={}) {
 }
 
 function run() {
-  for(const outcome of ['changed','rollback','lost-activation','disable','stop','stop-jail','competing-owner','post-provision','uncertain-provision','success']){
-    const fixture=migrationFixture({legacyJail:outcome==='stop-jail'});
+  for(const outcome of ['changed','rollback','lost-activation','disable','stop','stop-jail','jail-readback','competing-owner','post-provision','uncertain-provision','success']){
+    const fixture=migrationFixture({legacyJail:['stop-jail','jail-readback'].includes(outcome)});
     try {
       const {source,adapter,service,methods,transactions}=fixture;
       const plan=adapter.plan(service.now());
@@ -146,6 +148,13 @@ function run() {
         assert.equal(methods.jailActive,outcome==='stop-jail');
         assert(fs.existsSync(source));
         assert.equal(transactions.length,2);
+      } else if(outcome==='jail-readback'){
+        methods.lostCommand='stop-jail';
+        methods.reloadWithoutJail=true;
+        assert.throws(()=>adapter.apply(plan,service,{}),error=>error instanceof AggregateError&&
+          error.cause.message==='fixture-lost-stop-jail'&&
+          error.errors.some(item=>item.message==='legacy-firewall-jail-restore-unconfirmed'));
+        assert(!methods.jailActive);
       } else if(outcome==='competing-owner'){
         const refused=Error('fixture-provision-failed');
         assert.throws(()=>adapter.apply(plan,service,{},()=>{
