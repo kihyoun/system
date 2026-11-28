@@ -75,6 +75,8 @@ const selectedRestoreFailureCodes = Object.fromEntries([
 const seedRestoreFailureCodes = Object.freeze(Object.fromEntries([
   'unsafe-configuration-backup-entry', 'invalid-configuration-backup', 'configuration-restore-failed',
   'seed-copy-failed', 'seed-image-identity-mismatch', 'seed-payload-invalid', 'incomplete-seed-generation',
+  'configuration-backup-changed', 'configuration-backup-system-beta-binding-mismatch', 'configuration-changed-during-backup',
+  'invalid-system-beta-backup-binding', 'restore-system-beta-binding-conflict', 'unsafe-system-beta-binding',
   'seed-target-unavailable', 'restore-target-not-empty', 'seed-helper-operation-failed',
 ].map(code => ['Seed operation failed: ' + code + '.', code])));
 const restoreGuardReason = (phase, failure) => 'storage-restore-' + phase + '-' + failure;

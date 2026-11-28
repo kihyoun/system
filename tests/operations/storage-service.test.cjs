@@ -415,6 +415,23 @@ test('manifest refusal codes distinguish incomplete and corrupt backups while re
   assert.throws(()=>manifest.verify(root),error=>error.code==='incomplete-seed-generation'&&error.cause.code==='ENOENT');
   fs.mkdirSync(file);assert.throws(()=>manifest.verify(root),error=>error.code==='seed-payload-invalid');
 });
+test('native storage helpers forward confirmed paired configuration and binding failures', () => {
+  const failures = [
+    'configuration-backup-changed', 'configuration-backup-system-beta-binding-mismatch',
+    'configuration-changed-during-backup', 'invalid-system-beta-backup-binding',
+    'restore-system-beta-binding-conflict', 'unsafe-system-beta-binding',
+  ];
+  for (const reason of failures) {
+    const marker = 'Seed operation failed: ' + reason + '.';
+    assert.equal(require('../e2e/public-upgrade-diagnostics.json').storageErrors[reason], reason);
+    const run = dockerRun({ run(_binary, _args, options) {
+      assert.equal(options.controlledFailureCodes[marker], reason);
+      throw new ProcessFailure('docker', 1, null, false, reason);
+    } });
+    assert.throws(() => run(['start', '--attach', 'f'.repeat(64)]), {code: reason});
+  }
+});
+
 test('storage refuses generic, uncertain or unbound process errors without accepting them as semantic refusals',()=>{
   const validate=['run','--rm','image','/system/dist/cli/main.js','storage','validate'];
   for(const error of [new ProcessFailure('docker',1,null,false),new ProcessFailure('docker',1,null,true,'seed-target-unavailable'),

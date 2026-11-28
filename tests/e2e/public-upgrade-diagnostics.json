@@ -392,7 +392,9 @@
     "certificate-lease-owner-changed": "certificate-lease-owner-changed",
     "certificate-lease-unavailable": "certificate-lease-unavailable",
     "certificate-operation-busy": "certificate-operation-busy",
+    "configuration-backup-changed": "configuration-backup-changed",
     "configuration-backup-is-too-large": "configuration-backup-is-too-large",
+    "configuration-backup-system-beta-binding-mismatch": "configuration-backup-system-beta-binding-mismatch",
     "configuration-changed-during-backup": "configuration-changed-during-backup",
     "configuration-cube-mismatch": "configuration-cube-mismatch",
     "configuration-export-failed": "configuration-export-failed",
@@ -435,6 +437,7 @@
     "invalid-storage-path": "invalid-storage-path",
     "invalid-storage-selector": "invalid-storage-selector",
     "invalid-storage-spec": "invalid-storage-spec",
+    "invalid-system-beta-backup-binding": "invalid-system-beta-backup-binding",
     "legacy-seed-incomplete": "legacy-seed-incomplete",
     "live-target-insufficient-space": "live-target-insufficient-space",
     "live-volume-unavailable": "live-volume-unavailable",
@@ -448,6 +451,7 @@
     "restore-cleanup-failed": "restore-cleanup-failed",
     "restore-configuration-already-exists": "restore-configuration-already-exists",
     "restore-incomplete": "restore-incomplete",
+    "restore-system-beta-binding-conflict": "restore-system-beta-binding-conflict",
     "restore-target-not-empty": "restore-target-not-empty",
     "seed-copy-failed": "seed-copy-failed",
     "seed-helper-command-failed": "seed-helper-command-failed",
@@ -475,6 +479,7 @@
     "unsafe-existing-configuration": "unsafe-existing-configuration",
     "unsafe-live-storage-path": "unsafe-live-storage-path",
     "unsafe-preview-setup-input": "unsafe-preview-setup-input",
-    "unsafe-seed-generation": "unsafe-seed-generation"
+    "unsafe-seed-generation": "unsafe-seed-generation",
+    "unsafe-system-beta-binding": "unsafe-system-beta-binding"
   }
 }
