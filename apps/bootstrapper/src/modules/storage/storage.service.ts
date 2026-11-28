@@ -2,8 +2,11 @@ import { Inject, Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { ProcessRunner } from '../../common/runtime/process';
+import { ConfigurationBackupArchive } from '../../common/runtime/configurationBackupArchive';
 import { uncertainFailure } from '../../common/runtime/operationError';
+import { canonicalWizardEntry } from '../project-lifecycle/canonicalWizardReceipt';
 import { StorageSpec, preserveStorageFailure, requireValue } from './types';
 import { StorageCommandDto } from './storageCommand.dto';
 import * as validation from './validation';
@@ -14,7 +17,13 @@ import * as helper from './helper';
 import * as coordinated from './coordinatedBackup';
 import { harvest, restore, nativeCopyRuntime } from './copy';
 import { eligiblePairedSeeds, pairedSeedForRestore, readBackupPair } from './backupPair';
-import { backupInterrupted, readBackupStatus, type BackupStatus } from './backupRecord';
+import {
+  backupInterrupted,
+  readBackupStatus,
+  readRecordFile,
+  sha256,
+  type BackupStatus,
+} from './backupRecord';
 import { applySeedRetention, seedRetention } from './retention';
 export const storageProcessRunner = Symbol('STORAGE_PROCESS_RUNNER');
 export const storagePreviewNormalizer = Symbol('STORAGE_PREVIEW_NORMALIZER');
@@ -297,6 +306,8 @@ export class StorageService {
 
     const archive = '/system/bootstrapper.zip';
     let association: ReturnType<typeof pairedSeedForRestore>;
+    let archiveSha256: string | undefined;
+    let selectedMain: Buffer | undefined;
     let restoreSeed: ReturnType<typeof manifest.inspectGeneration> | undefined;
     requireValue(
       !spec.backup || spec.operation === 'restore',
@@ -307,8 +318,24 @@ export class StorageService {
       validation.restoreEmpty();
 
       if (spec.backup) {
-        config.validateBackup(archive, this.runner);
-        association = pairedSeedForRestore(archive, '/seed');
+        const bytes = readRecordFile(archive, 50 * 1024 ** 2, false);
+        archiveSha256 = sha256(bytes);
+        const names = config.validateBackup(archive, this.runner);
+        requireValue(
+          sha256(readRecordFile(archive, 50 * 1024 ** 2, false)) === archiveSha256,
+          'configuration-backup-changed',
+        );
+        const selected = new ConfigurationBackupArchive(bytes);
+        association = pairedSeedForRestore(selected, '/seed');
+        selectedMain = selected.read('.docker.env', 5_000_000);
+        config.assertRestoreSystemBetaBinding(
+          state,
+          names.includes(canonicalWizardEntry)
+            ? selected.read(canonicalWizardEntry, 5_000_000)
+            : undefined,
+          names.some((name) => name.startsWith('.projects.env/')),
+          association?.systemBetaBinding,
+        );
       }
 
       restoreSeed = manifest.inspectGeneration('/seed', association?.generation, true);
@@ -318,7 +345,12 @@ export class StorageService {
       );
     }
 
-    const image = helper.configurationImage(spec, this.runner, restoreSeed?.identity.gitlabImage);
+    const image = helper.configurationImage(
+      spec,
+      this.runner,
+      restoreSeed?.identity.gitlabImage,
+      selectedMain,
+    );
     process.env.GITLAB_IMAGE = image;
     helper.gitlabOwnership(spec, image, run);
 
@@ -385,14 +417,18 @@ export class StorageService {
       }
 
       const configure = () => {
-        if (spec.backup) {
-          const stillSelected = pairedSeedForRestore(archive, '/seed');
+        if (archiveSha256) {
+          const rechecked = readRecordFile(archive, 50 * 1024 ** 2, false);
+          requireValue(sha256(rechecked) === archiveSha256, 'configuration-backup-changed');
+          const stillSelected = pairedSeedForRestore(rechecked, '/seed');
           requireValue(
-            stillSelected?.generation === association?.generation &&
-              stillSelected?.manifestSha256 === association?.manifestSha256,
+            isDeepStrictEqual(stillSelected, association),
             'seed-manifest-checksum-mismatch',
           );
-          config.importFreshConfiguration(archive, state, this.runner);
+          config.importFreshConfiguration(archive, state, this.runner, {
+            archiveSha256,
+            systemBetaBinding: stillSelected?.systemBetaBinding,
+          });
         }
 
         const main = path.join(state, '.docker.env');

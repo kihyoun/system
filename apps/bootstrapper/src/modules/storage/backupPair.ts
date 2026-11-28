@@ -2,8 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { ConfigurationBackupArchive } from '../../common/runtime/configurationBackupArchive';
+import { canonicalWizardEntry } from '../project-lifecycle/canonicalWizardReceipt';
 import { seedGenerationIdentity, verifiedGeneration } from './manifest';
 import { requireValue } from './types';
+import {
+  verifySystemBetaBackupBinding,
+  type SystemBetaBackupBinding,
+} from './systemBetaBackupBinding';
 import {
   backupDirectory,
   object,
@@ -84,15 +89,23 @@ export function verifyBackupZip(
   id: string,
   seed: CompletedSeed,
   expectedFiles?: { filename: string; sha256: string }[],
+  expected?: { systemBetaBinding?: SystemBetaBackupBinding },
 ) {
-  return verifyArchive(new ConfigurationBackupArchive(bytes), id, seed, expectedFiles);
+  return verifyBackupArchive(
+    new ConfigurationBackupArchive(bytes),
+    id,
+    seed,
+    expectedFiles,
+    expected,
+  ).files;
 }
 
-function verifyArchive(
+export function verifyBackupArchive(
   archive: ConfigurationBackupArchive,
   id: string,
   seed: CompletedSeed,
   expectedFiles?: { filename: string; sha256: string }[],
+  expected?: { systemBetaBinding?: SystemBetaBackupBinding },
 ) {
   const recovery = object(JSON.parse(archive.read('recovery.json', 2 * 1024 ** 2).toString()));
   const config = object(JSON.parse(archive.read('bootstrapper.json', archiveLimit).toString()));
@@ -140,12 +153,24 @@ function verifyArchive(
     'configuration-backup-file-set-mismatch',
   );
   let remaining = 50_000_000;
+  let wizard: Buffer | undefined;
   for (const file of files) {
     const payload = archive.read(file.filename, Math.min(remaining, 5_000_000));
     remaining -= payload.length;
     requireValue(sha256(payload) === file.sha256, 'configuration-backup-entry-checksum-mismatch');
+
+    if (file.filename === canonicalWizardEntry) {
+      wizard = payload;
+    }
   }
-  return files;
+  const systemBetaBinding = Object.hasOwn(association, 'systemBetaBinding')
+    ? verifySystemBetaBackupBinding(association.systemBetaBinding, wizard).binding
+    : undefined;
+  requireValue(
+    !expected || isDeepStrictEqual(systemBetaBinding, expected.systemBetaBinding),
+    'configuration-backup-system-beta-binding-mismatch',
+  );
+  return { files, systemBetaBinding };
 }
 
 function artifactsReady(status: BackupStatus): boolean {
@@ -263,15 +288,21 @@ export function verifyBackupSeed(seedRoot: string, seed: CompletedSeed): string 
 }
 
 export function pairedSeedForRestore(
-  filename: string,
+  source: string | ConfigurationBackupArchive | Buffer,
   seedRoot: string,
 ):
   | {
       generation: string;
       manifestSha256: string;
+      systemBetaBinding?: SystemBetaBackupBinding;
     }
   | undefined {
-  const archive = new ConfigurationBackupArchive(readRecordFile(filename, archiveLimit, false));
+  const archive =
+    source instanceof ConfigurationBackupArchive
+      ? source
+      : new ConfigurationBackupArchive(
+          typeof source === 'string' ? readRecordFile(source, archiveLimit, false) : source,
+        );
   const names = archive.names();
   const metadata = (name: string) =>
     names.includes(name)
@@ -304,9 +335,13 @@ export function pairedSeedForRestore(
     'configuration-seed-pair-mismatch',
   );
   const identity = seedIdentity(portable);
-  verifyArchive(archive, portable.operation, identity);
+  const { systemBetaBinding } = verifyBackupArchive(archive, portable.operation, identity);
   assertManifestMatch(identity, seedGenerationIdentity(seedRoot, identity.generation));
-  return { generation: identity.generation, manifestSha256: identity.manifestSha256 };
+  return {
+    generation: identity.generation,
+    manifestSha256: identity.manifestSha256,
+    ...(systemBetaBinding && { systemBetaBinding }),
+  };
 }
 
 export function eligiblePairedSeeds(

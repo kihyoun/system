@@ -3,8 +3,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { ProcessRunner, nativeProcess } from '../../common/runtime/process';
-import { StorageSpec, requireValue } from './types';
+import {
+  canonicalWizardEntry,
+  systemBetaBindingEntry,
+} from '../project-lifecycle/canonicalWizardReceipt';
+import { managed } from '../projects-routing/managedProject';
+import { readRecordFile, sha256 } from './backupRecord';
+import {
+  readSystemBetaBackupBinding,
+  verifySystemBetaBackupBinding,
+  type SystemBetaBackupBinding,
+} from './systemBetaBackupBinding';
+import { StorageError, StorageSpec, requireValue } from './types';
 import { durableDirectory } from './manifest';
 
 const fields = [
@@ -113,22 +125,49 @@ export function validateBackup(filename: string, runner: ProcessRunner = nativeP
   requireValue(Number.isFinite(total) && total <= 50000000, 'configuration-backup-is-too-large');
   return listed;
 }
-function managed(data: string): boolean {
+function priorWizard(state: string): Buffer | undefined {
   try {
-    const line = data.split('\n').find((value) => value.startsWith('# BOOTSTRAPPER_PROJECT='));
-
-    if (!line) {
-      return false;
+    return readRecordFile(path.join(state, canonicalWizardEntry), 5_000_000, false);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return undefined;
     }
 
-    const value = JSON.parse(
-      Buffer.from(line.slice('# BOOTSTRAPPER_PROJECT='.length), 'base64').toString('utf8'),
-    );
-    return value.defaultProject === true && value.template === 'wizard';
-  } catch {
-    return false;
+    throw new StorageError('unsafe-existing-configuration', false, { cause: error });
   }
 }
+
+export interface RestoreConfigurationSelection {
+  archiveSha256: string;
+  systemBetaBinding?: SystemBetaBackupBinding;
+}
+
+export function assertRestoreSystemBetaBinding(
+  state: string,
+  incomingWizard: Buffer | undefined,
+  replaceProjects: boolean,
+  selected?: SystemBetaBackupBinding,
+) {
+  const existing = readSystemBetaBackupBinding(state);
+  const prior = priorWizard(state);
+  const preserveWizard = prior !== undefined && managed(prior.toString('utf8'));
+  const effectiveWizard = preserveWizard || !replaceProjects ? prior : incomingWizard;
+  const conflict = 'restore-system-beta-binding-conflict';
+
+  if (selected || existing) {
+    const incoming = selected && verifySystemBetaBackupBinding(selected, incomingWizard);
+    requireValue(!incoming || !existing || isDeepStrictEqual(selected, existing), conflict);
+    try {
+      const effective = verifySystemBetaBackupBinding(selected ?? existing, effectiveWizard);
+      requireValue(!incoming || isDeepStrictEqual(incoming.receipt, effective.receipt), conflict);
+    } catch (cause) {
+      throw new StorageError(conflict, false, { cause });
+    }
+  }
+
+  return { preserveWizard, existing };
+}
+
 function writePrivate(filename: string, bytes: Buffer) {
   const next = filename + '.' + crypto.randomBytes(8).toString('hex');
   try {
@@ -147,15 +186,27 @@ export function importFreshConfiguration(
   archive: string,
   state: string,
   runner: ProcessRunner = nativeProcess,
+  selection?: RestoreConfigurationSelection,
 ): void {
   requireValue(
-    !fs.existsSync(path.join(state, '.docker.env')),
+    !fs.lstatSync(path.join(state, '.docker.env'), { throwIfNoEntry: false }),
     'restore-configuration-already-exists',
   );
-  const names = validateBackup(archive, runner),
-    stage = fs.mkdtempSync(path.join(os.tmpdir(), 'system-restore-config-'));
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'system-restore-config-'));
   try {
-    runner.run('unzip', ['-q', archive, '-d', stage], { timeout: 10000 });
+    let source = archive;
+
+    if (selection) {
+      const bytes = readRecordFile(archive, 50 * 1024 ** 2, false);
+      requireValue(sha256(bytes) === selection.archiveSha256, 'configuration-backup-changed');
+      // Use the bytes verified above for extraction even if the bind source changes.
+      source = path.join(temporary, 'selected.zip');
+      fs.writeFileSync(source, bytes, { mode: 0o600, flag: 'wx' });
+    }
+
+    const names = validateBackup(source, runner);
+    const stage = path.join(temporary, 'configuration');
+    runner.run('unzip', ['-q', source, '-d', stage], { timeout: 10000 });
     for (const name of names) {
       const stat = fs.lstatSync(path.join(stage, name));
       requireValue(
@@ -165,39 +216,49 @@ export function importFreshConfiguration(
     }
     const main = fs.readFileSync(path.join(stage, '.docker.env'));
     cube(main);
+    const stagedProjects = path.join(stage, '.projects.env');
+    const replaceProjects = fs.existsSync(stagedProjects);
+    const importWizard = names.includes(canonicalWizardEntry)
+      ? fs.readFileSync(path.join(stage, canonicalWizardEntry))
+      : undefined;
+    const binding = selection?.systemBetaBinding;
+    const { preserveWizard, existing } = assertRestoreSystemBetaBinding(
+      state,
+      importWizard,
+      replaceProjects,
+      binding,
+    );
     const projects = path.join(state, '.projects.env');
     fs.mkdirSync(projects, { recursive: true, mode: 0o700 });
-    const wizard = path.join(projects, '.wizard.env');
-    const prior = fs.existsSync(wizard) ? fs.readFileSync(wizard, 'utf8') : '';
 
-    if (fs.existsSync(path.join(stage, '.projects.env'))) {
-      for (const name of fs.readdirSync(projects)) {
-        if (name === '.wizard.env.environments.lock') {
-          continue;
-        }
-
+    if (replaceProjects) {
+      const wizard = path.basename(canonicalWizardEntry);
+      const retained = fs.readdirSync(stagedProjects);
+      const existingEnvs = fs.readdirSync(projects).filter((name) => name.endsWith('.env'));
+      for (const name of existingEnvs) {
         const selected = path.join(projects, name);
-        requireValue(
-          fs.lstatSync(selected).isFile() && !fs.lstatSync(selected).isSymbolicLink(),
-          'unsafe-existing-configuration',
-        );
-        fs.unlinkSync(selected);
+        requireValue(fs.lstatSync(selected).isFile(), 'unsafe-existing-configuration');
       }
-      for (const name of fs.readdirSync(path.join(stage, '.projects.env'))) {
-        writePrivate(
-          path.join(projects, name),
-          fs.readFileSync(path.join(stage, '.projects.env', name)),
-        );
+      for (const name of retained) {
+        if (name !== wizard || !preserveWizard) {
+          writePrivate(path.join(projects, name), fs.readFileSync(path.join(stagedProjects, name)));
+        }
       }
+      for (const name of existingEnvs) {
+        if (!retained.includes(name) && (name !== wizard || !preserveWizard)) {
+          fs.unlinkSync(path.join(projects, name));
+        }
+      }
+      durableDirectory(projects);
+    }
 
-      if (managed(prior)) {
-        writePrivate(wizard, Buffer.from(prior));
-      }
+    if (binding && !existing) {
+      writePrivate(path.join(state, systemBetaBindingEntry), Buffer.from(binding.content));
     }
 
     // Publish main last: absence remains the retry signal for an interrupted import.
     writePrivate(path.join(state, '.docker.env'), main);
   } finally {
-    fs.rmSync(stage, { recursive: true, force: true });
+    fs.rmSync(temporary, { recursive: true, force: true });
   }
 }

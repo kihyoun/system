@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { ProcessRunner, nativeProcess } from '../../common/runtime/process';
 import { uncertainFailure } from '../../common/runtime/operationError';
+import { canonicalWizardEntry } from '../project-lifecycle/canonicalWizardReceipt';
 import { StorageError, preserveStorageFailure, requireValue } from './types';
 import {
   directory,
@@ -17,16 +19,31 @@ import {
 } from './backupRecord';
 import { seedIdentity, verifyBackupZip } from './backupPair';
 import { seedGenerationIdentity } from './manifest';
+import {
+  readSystemBetaBackupBinding,
+  verifySystemBetaBackupBinding,
+  type SystemBetaBackupBinding,
+} from './systemBetaBackupBinding';
 
 export { directory, writeStatus } from './backupRecord';
 export type { CompletedSeed, BackupStatus } from './backupRecord';
 import { helperLeaseReleased } from './lease';
 export type PreviewNormalizer = (input: unknown) => unknown;
+interface SeedAssociation extends CompletedSeed {
+  format: 'system-backup-pair-v1';
+  status: 'matched-completed-seed';
+  verified: true;
+  operation: string;
+  capturedAt: string;
+  configurationFiles: { filename: string; sha256: string }[];
+  systemBetaBinding?: SystemBetaBackupBinding;
+}
+
 export interface ConfigurationCapture {
   main: { data: string };
   projects: { filename: string; data: string }[];
   previewSetup?: unknown;
-  seedAssociation?: Record<string, unknown>;
+  systemBetaBinding?: SystemBetaBackupBinding;
 }
 export interface BackupWorkflowOptions {
   state: string;
@@ -40,6 +57,7 @@ export interface BackupWorkflowOptions {
   now?: () => string;
 }
 export function capture(state: string, normalizePreview: PreviewNormalizer) {
+  const systemBetaBinding = readSystemBetaBackupBinding(state);
   const names = fs
     .readdirSync(path.join(state, '.projects.env'))
     .filter((name) => /^\.[A-Za-z0-9_.-]+\.env$/.test(name))
@@ -68,6 +86,17 @@ export function capture(state: string, normalizePreview: PreviewNormalizer) {
     'configuration-backup-is-too-large',
   );
   const captured: ConfigurationCapture = { main: { data: main }, projects };
+
+  if (systemBetaBinding) {
+    const wizard = projects.find(
+      ({ filename }) => filename === path.basename(canonicalWizardEntry),
+    );
+    captured.systemBetaBinding = verifySystemBetaBackupBinding(
+      systemBetaBinding,
+      wizard && Buffer.from(wizard.data),
+    ).binding;
+  }
+
   const intentFile = path.join(state, 'preview-setup.json');
 
   if (fs.existsSync(intentFile)) {
@@ -157,9 +186,9 @@ export function runWorkflow({
       flush: true,
     });
     update({});
-    const input = capture(state, normalizePreview),
-      capturedAt = now(),
-      files = checksums(input);
+    const { systemBetaBinding, ...captured } = capture(state, normalizePreview);
+    const capturedAt = now(),
+      files = checksums(captured);
     update({ phase: 'harvesting' });
     harvest(token);
     const snapshot = completed(seed);
@@ -174,11 +203,12 @@ export function runWorkflow({
     });
     const finalCapture = capture(state, normalizePreview);
     requireValue(
-      JSON.stringify(files) === JSON.stringify(checksums(finalCapture)) &&
-        JSON.stringify(input.previewSetup) === JSON.stringify(finalCapture.previewSetup),
+      isDeepStrictEqual(files, checksums(finalCapture)) &&
+        isDeepStrictEqual(captured.previewSetup, finalCapture.previewSetup) &&
+        isDeepStrictEqual(systemBetaBinding, finalCapture.systemBetaBinding),
       'configuration-changed-during-backup',
     );
-    input.seedAssociation = {
+    const seedAssociation: SeedAssociation = {
       format: 'system-backup-pair-v1',
       status: 'matched-completed-seed',
       verified: true,
@@ -186,10 +216,15 @@ export function runWorkflow({
       ...snapshot,
       capturedAt,
       configurationFiles: files,
+      ...(systemBetaBinding && { systemBetaBinding }),
     };
     const inputPath = path.join(root, 'configuration-input.json'),
       output = path.join(root, 'bootstrapper.zip');
-    fs.writeFileSync(inputPath, JSON.stringify(input), { mode: 0o600, flag: 'wx', flush: true });
+    fs.writeFileSync(inputPath, JSON.stringify({ ...captured, seedAssociation }), {
+      mode: 0o600,
+      flag: 'wx',
+      flush: true,
+    });
     let exportFailure: unknown;
     try {
       exporter(inputPath, output);
@@ -208,7 +243,7 @@ export function runWorkflow({
 
     const bytes = readRecordFile(output, 50 * 1024 ** 2);
     update({ phase: 'verifying-pair' });
-    verifyBackupZip(bytes, id, snapshot, files);
+    verifyBackupZip(bytes, id, snapshot, files, { systemBetaBinding });
     const verifiedAt = now();
     update({
       state: 'ready',

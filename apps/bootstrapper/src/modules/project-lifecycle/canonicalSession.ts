@@ -2,7 +2,12 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import path from 'node:path';
-import { DeploymentSlot, EnvironmentKind, EnvironmentSetting } from './types';
+import { DeploymentSlot, EnvironmentKind } from './types';
+import {
+  canonicalWizardEntry,
+  canonicalWizardReceipt,
+  systemBetaBindingEntry,
+} from './canonicalWizardReceipt';
 const prefix = '# BOOTSTRAPPER_PROJECT=';
 const sha = (text: string) => crypto.createHash('sha256').update(text).digest('hex');
 export interface CanonicalPayload {
@@ -13,31 +18,6 @@ export interface CanonicalPayload {
   previousBindingHash?: string;
   binding?: unknown;
   deployments?: Partial<Record<EnvironmentKind, DeploymentSlot>>;
-}
-export interface CanonicalReceipt {
-  defaultProject: boolean;
-  template: string;
-  state: string;
-  operation: string;
-  namespaceId: number;
-  repository: {
-    id: number;
-    path: string;
-    defaultBranch: string;
-    ciPath: string;
-    systemProject: boolean;
-    managementMode?: string;
-    namespaceId?: number;
-  };
-  sourcePrimary?: unknown;
-  wizardWorkflow?: {
-    environments?: {
-      operation: string;
-      controller: string;
-      deployments?: Partial<Record<EnvironmentKind, DeploymentSlot>>;
-      settings: Record<EnvironmentKind, EnvironmentSetting>;
-    };
-  };
 }
 export type CanonicalFiles = Pick<
   typeof fs,
@@ -65,10 +45,10 @@ export class CanonicalSession {
   readonly lookup: (host: string) => Promise<{ address: string }[]>;
   constructor(options: CanonicalOptions = {}) {
     this.configDirectory = options.configDirectory || '/system/config/system';
-    this.file = path.join(this.configDirectory, '.projects.env/.wizard.env');
+    this.file = path.join(this.configDirectory, canonicalWizardEntry);
     this.lock = this.file + '.environments.lock';
     this.reviewBinding = this.file + '.system-review.json';
-    this.betaBinding = this.file + '.system-beta.json';
+    this.betaBinding = path.join(this.configDirectory, systemBetaBindingEntry);
     this.files = options.files || fs;
     this.lookup = options.lookup || ((host) => dns.lookup(host, { all: true }));
   }
@@ -76,39 +56,7 @@ export class CanonicalSession {
   read() {
     const { file, configDirectory } = this;
     const text = this.files.readFileSync(file, 'utf8');
-
-    if (
-      text[807] !== '$' ||
-      crypto.createHash('md5').update(text.slice(0, 1184)).digest('hex') !==
-        'bd4a8426355824593a5e21ad759830c1'
-    ) {
-      throw new Error('signature');
-    }
-
-    const lines = text.split('\n').filter((line) => line.startsWith(prefix));
-
-    if (lines.length !== 1) {
-      throw new Error('receipt');
-    }
-
-    const receipt: CanonicalReceipt = JSON.parse(
-      Buffer.from(lines[0].slice(prefix.length), 'base64').toString(),
-    );
-
-    if (
-      !receipt.defaultProject ||
-      receipt.template !== 'wizard' ||
-      receipt.state !== 'complete' ||
-      !receipt.repository?.systemProject ||
-      !(
-        (receipt.repository.managementMode === 'source-primary' &&
-          receipt.repository.ciPath === '.gitlab/primary.yml') ||
-        (!receipt.repository.managementMode &&
-          receipt.repository.ciPath === '.system-bootstrapper/ci.yml')
-      )
-    ) {
-      throw new Error('ownership');
-    }
+    const receipt = canonicalWizardReceipt(text);
 
     const allowed = new Set([
       'WIZARD_HOST',

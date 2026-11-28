@@ -3,7 +3,7 @@ import {
   type MonorepoSourceLayout,
 } from '../../common/runtime/sourceLayout';
 import crypto from 'node:crypto';
-import { RuntimeContext } from './environmentTypes';
+import type { CanonicalReceipt } from './canonicalWizardReceipt';
 import { DeploymentRequest } from './types';
 import { EnvironmentReservation } from './upgradeTypes';
 export interface BetaBinding extends Record<string, unknown> {
@@ -27,6 +27,17 @@ export interface BetaBinding extends Record<string, unknown> {
   wizardImageId: string;
   wizardImageRef: string;
 }
+
+interface BindingContext {
+  receipt: {
+    repository: Pick<
+      CanonicalReceipt['repository'],
+      'id' | 'path' | 'defaultBranch' | 'namespaceId'
+    >;
+    wizardWorkflow?: CanonicalReceipt['wizardWorkflow'];
+  };
+}
+
 export const sha = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
 export function environmentHash(environment: EnvironmentReservation) {
   const value = { ...environment };
@@ -36,7 +47,7 @@ export function environmentHash(environment: EnvironmentReservation) {
 }
 export function validate(
   input: unknown,
-  context: RuntimeContext,
+  context: BindingContext,
   request?: DeploymentRequest,
 ): BetaBinding {
   const value = input as BetaBinding;

@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ConfigurationBackupArchive } from '../../common/runtime/configurationBackupArchive';
+import { systemBetaBindingEntry } from '../project-lifecycle/canonicalWizardReceipt';
 import { signature } from '../projects-routing/wizardAliases';
-import { parseBackupPair, verifyBackupZip } from './backupPair';
+import { parseBackupPair, verifyBackupArchive } from './backupPair';
 import { readRecordFile, sha256 } from './backupRecord';
 import { inspectGeneration } from './manifest';
 import { absolute, disjoint } from './validation';
@@ -56,8 +57,8 @@ export function selectRehearsal(input: RehearsalInput) {
     sha256(archiveBytes) === pair.configuration.sha256,
     'configuration-backup-checksum-mismatch',
   );
-  const files = verifyBackupZip(archiveBytes, pair.operation, pair.seed);
   const archive = new ConfigurationBackupArchive(archiveBytes);
+  const { files, systemBetaBinding } = verifyBackupArchive(archive, pair.operation, pair.seed);
   for (const file of files) {
     signature(archive.read(file.filename).toString('utf8'));
   }
@@ -75,7 +76,7 @@ export function selectRehearsal(input: RehearsalInput) {
     disk.bavail * disk.bsize >= needed + 2n * 1024n ** 3n,
     'restore-rehearsal-capacity-insufficient',
   );
-  return { pair, archive, files };
+  return { pair, archive, files, systemBetaBinding };
 }
 
 export function restoreRehearsalConfiguration(
@@ -96,5 +97,15 @@ export function restoreRehearsalConfiguration(
       sha256(readRecordFile(name, 5_000_000)) === file.sha256,
       'restore-rehearsal-configuration-changed',
     );
+  }
+
+  const binding = selected.systemBetaBinding;
+
+  if (binding) {
+    fs.writeFileSync(path.join(state, systemBetaBindingEntry), binding.content, {
+      flag: 'wx',
+      mode: 0o600,
+      flush: true,
+    });
   }
 }

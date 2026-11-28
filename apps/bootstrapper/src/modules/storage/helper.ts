@@ -289,10 +289,13 @@ export function configurationImage(
   spec: StorageSpec,
   runner: ProcessRunner = nativeProcess,
   restoredImage?: string,
+  selectedMain?: Buffer,
 ) {
   let raw;
 
-  if (spec.backup) {
+  if (selectedMain) {
+    raw = selectedMain;
+  } else if (spec.backup) {
     const extracted = runner.run('unzip', ['-p', '/system/bootstrapper.zip', '.docker.env'], {
       maxBuffer: 5000000,
     });
