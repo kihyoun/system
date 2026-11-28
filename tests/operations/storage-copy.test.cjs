@@ -37,6 +37,7 @@ if(settings.proofFailure&&process.argv[2]==='status'||settings.restartFailure&&p
     calls.push([binary,...args]);let stdout='';
     if(binary==='rsync') {
       assert.equal(opts.timeout,0,'the native copy does not have a parent wall clock');
+      if (args[0] === '-dt') settings.onFinalizeDirectory?.(args);
       if(settings.copyFailure && (settings.copyFailure===true||args.at(-1).includes('/'+settings.copyFailure+'/')))
         throw new ProcessFailure('rsync',settings.uncertainCopy?null:12,settings.uncertainCopy?'SIGTERM':null,!!settings.uncertainCopy);
       if(settings.slowCopy&&args.at(-1).includes('/srv/'))return nativeProcess.run(binary,['--bwlimit=128',...args],opts);
@@ -237,6 +238,172 @@ test('restore refuses absent authority, corruption, live writers and TLS leases 
     assert(!fs.existsSync(path.join(f.paths.srv,'gitlab/data/.system-bootstrapper-restore-incomplete')));
   }
 });
+test('managed restore returns exact directory nanoseconds after removing both barriers', t => {
+  const f = fixture(t);
+  const roots = { srv: f.paths.srv, ssl: f.paths.ssl, letsencrypt: f.paths.certbot };
+  const directories = [path.join(f.paths.srv, 'gitlab/data'), f.paths.certbot];
+  for (const directory of directories) {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const child = path.join(directory, 'timestamp-fixture');
+      fs.writeFileSync(child, '');
+      fs.unlinkSync(child);
+      if (fs.statSync(directory, { bigint: true }).mtimeNs % 1000n !== 0n) break;
+    }
+    assert.notEqual(fs.statSync(directory, { bigint: true }).mtimeNs % 1000n, 0n);
+  }
+  const snapshot = harvest(f.paths, f.runtime);
+  const record = manifest.verify(snapshot.root);
+  const selected = ['srv/gitlab/data', 'letsencrypt'];
+  const expected = selected.map(relative => {
+    const index = record.entries.findIndex(entry => entry.path === relative);
+    const time = record.publication.mtimeNs[index];
+    assert.notEqual(BigInt(time) % 1000n, 0n);
+    return time;
+  });
+  for (const root of Object.values(roots)) fs.rmSync(root, { recursive: true });
+  restore(f.paths, f.runtime, snapshot);
+  assert.deepEqual(directories.map(directory => fs.statSync(directory, { bigint: true }).mtimeNs.toString()), expected);
+  assert.doesNotThrow(() => manifest.verifyRestoredPayload(record, roots));
+  assert(!fs.existsSync(f.certificate));
+  assert(!fs.existsSync(f.lock));
+  assert(!fs.existsSync(path.join(directories[0], '.system-bootstrapper-restore-incomplete')));
+});
+
+test('historical Seed restore is verified without the managed timestamp finalization', t => {
+  const f = fixture(t);
+  const snapshot = harvest(f.paths, f.runtime);
+  const legacy = path.join(f.paths.seed, 'snapshots/legacy');
+  fs.cpSync(snapshot.root, legacy, { recursive: true });
+  const filename = path.join(legacy, 'manifest.json');
+  const record = JSON.parse(fs.readFileSync(filename, 'utf8'));
+  delete record.publication;
+  fs.writeFileSync(filename, JSON.stringify(record));
+  f.calls.length = 0;
+  restore(f.paths, f.runtime, manifest.verifiedGeneration(f.paths.seed, 'legacy'));
+  assert.doesNotThrow(() => manifest.verifyRestoredPayload(record, {
+    srv: f.paths.srv, ssl: f.paths.ssl, letsencrypt: f.paths.certbot,
+  }));
+  assert.deepEqual(f.calls.filter(([program]) => program === 'rsync').map(([, args]) => args),
+    ['-aAX', '-aAX', '-aAX']);
+  assert(!fs.existsSync(f.certificate) && !fs.existsSync(f.lock));
+});
+
+test('partial directory finalization retains Seed ownership and reestablishes the durable restore barrier', t => {
+  for (const failingOperation of ['certificate-time', 'restore-time', 'restore-fsync', 'uncertain-time']) {
+    const f = fixture(t);
+    const snapshot = harvest(f.paths, f.runtime);
+    const directory = path.join(f.paths.srv, 'gitlab/data');
+    const marker = path.join(directory, '.system-bootstrapper-restore-incomplete');
+    const uncertain = failingOperation === 'uncertain-time';
+    const failure = new ProcessFailure('rsync', uncertain ? null : 12, uncertain ? 'SIGTERM' : null, uncertain);
+    const fsyncSync = fs.fsyncSync;
+    let attempts = 0;
+    let failDataSync = false;
+    const rollbackSync = [];
+    f.settings.onFinalizeDirectory = args => {
+      attempts++;
+      assert.deepEqual(args.slice(0, 4), ['-dt', '--modify-window=-1', '--exclude=*', '--']);
+      assert(args.slice(4).every(file => /^\/proc\/\d+\/fd\/\d+\/$/.test(file)));
+      assert(fs.existsSync(f.lock));
+      assert(!fs.existsSync(f.certificate));
+      assert.equal(fs.existsSync(marker), attempts === 1);
+      if ((failingOperation === 'certificate-time' && attempts === 1) ||
+          (['restore-time', 'uncertain-time'].includes(failingOperation) && attempts === 2)) throw failure;
+      if (failingOperation === 'restore-fsync' && attempts === 2) failDataSync = true;
+    };
+    fs.fsyncSync = descriptor => {
+      const filename = fs.readlinkSync('/proc/self/fd/' + descriptor);
+      if (failDataSync && filename === directory) {
+        failDataSync = false;
+        throw failure;
+      }
+      if (attempts === 2 && [directory, marker].includes(filename)) rollbackSync.push(filename);
+      return fsyncSync(descriptor);
+    };
+    try {
+      assert.throws(() => restore(f.paths, f.runtime, snapshot), error =>
+        error.uncertain && (uncertain ? error === failure : error.exitCode === 12 && error.cause === failure));
+    } finally {
+      fs.fsyncSync = fsyncSync;
+    }
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'system-bootstrapper-restore-incomplete\n');
+    assert.equal(fs.statSync(marker).mode & 0o777, 0o600);
+    assert(!fs.existsSync(f.certificate));
+    assert(fs.existsSync(f.lock));
+    assert(!f.logs.some(message => /^Ready\./.test(message)));
+    if (failingOperation === 'certificate-time') assert.deepEqual(rollbackSync, []);
+    else assert.deepEqual(rollbackSync, [marker, directory]);
+  }
+});
+
+test('managed restore keeps a replacement certificate lease and refuses to report the payload ready', t => {
+  const f = fixture(t);
+  const snapshot = harvest(f.paths, f.runtime);
+  const foreignOwner = path.join(f.certificate, 'fixture-owner');
+  const marker = path.join(f.paths.srv, 'gitlab/data/.system-bootstrapper-restore-incomplete');
+  let attempts = 0;
+  f.settings.onFinalizeDirectory = () => {
+    if (++attempts === 2) {
+      fs.mkdirSync(f.certificate, { mode: 0o700 });
+      fs.writeFileSync(foreignOwner, 'different holder');
+    }
+  };
+  assert.throws(() => restore(f.paths, f.runtime, snapshot), error =>
+    error.uncertain && error.code === 'restore-barrier-ownership-changed');
+  assert(fs.existsSync(marker));
+  assert(fs.existsSync(f.lock));
+  assert.equal(fs.readFileSync(foreignOwner, 'utf8'), 'different holder');
+  assert.throws(() => restore(f.paths, f.runtime, snapshot), /seed-operation-busy/);
+  assert.equal(fs.readFileSync(foreignOwner, 'utf8'), 'different holder');
+});
+
+test('marker replacement during finalization preserves the primary failure and foreign ownership', t => {
+  const f = fixture(t);
+  const snapshot = harvest(f.paths, f.runtime);
+  const marker = path.join(f.paths.srv, 'gitlab/data/.system-bootstrapper-restore-incomplete');
+  const failure = new ProcessFailure('rsync', 12, null, false);
+  let attempts = 0;
+  f.settings.onFinalizeDirectory = () => {
+    if (++attempts === 2) {
+      fs.writeFileSync(marker, 'different holder', { mode: 0o600, flag: 'wx' });
+      throw failure;
+    }
+  };
+  assert.throws(() => restore(f.paths, f.runtime, snapshot), error =>
+    error.uncertain && error.exitCode === 12 && error.cause === failure &&
+    error.secondaryFailure.code === 'restore-marker-reestablishment-failed' &&
+    error.secondaryFailure.cause.code === 'EEXIST');
+  assert(fs.existsSync(f.lock));
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'different holder');
+});
+
+test('directory retime stays on the opened inode when the live path becomes a symlink', t => {
+  const f = fixture(t);
+  const snapshot = harvest(f.paths, f.runtime);
+  const data = path.join(f.paths.srv, 'gitlab/data');
+  const displaced = path.join(f.root, 'displaced');
+  const foreign = path.join(f.root, 'foreign');
+  const markerName = '.system-bootstrapper-restore-incomplete';
+  fs.mkdirSync(foreign);
+  fs.writeFileSync(path.join(foreign, 'sentinel'), 'not restore data');
+  const before = fs.statSync(foreign, { bigint: true });
+  let attempts = 0;
+  f.settings.onFinalizeDirectory = () => {
+    if (++attempts === 2) {
+      fs.renameSync(data, displaced);
+      fs.symlinkSync(foreign, data);
+    }
+  };
+  assert.throws(() => restore(f.paths, f.runtime, snapshot), error => error.uncertain &&
+    error.code === 'unsafe-seed-generation');
+  assert(fs.existsSync(f.lock));
+  assert.equal(fs.readlinkSync(data), foreign);
+  assert.deepEqual(fs.readdirSync(foreign), ['sentinel']);
+  assert.equal(fs.statSync(foreign, { bigint: true }).mtimeNs, before.mtimeNs);
+  assert.equal(fs.readFileSync(path.join(displaced, markerName), 'utf8'),
+    'system-bootstrapper-restore-incomplete\n');
+});
+
 test('interrupted restore retains startup guards and permits only settled failure retry',t=>{
   for(const uncertainCopy of [false,true]){
     const f=fixture(t);harvest(f.paths,f.runtime);Object.assign(f.settings,{copyFailure:'ssl',uncertainCopy});

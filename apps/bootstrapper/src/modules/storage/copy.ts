@@ -13,6 +13,8 @@ import * as manifest from './manifest';
 import { covering, mountRows } from './validation';
 import { ensureSeedRepository, holdSeedMedium, reusableSeed } from './retention';
 
+const certificateLockName = '.system-bootstrapper-certificate-lock';
+
 export interface CopyPaths {
   seed: string;
   srv: string;
@@ -85,12 +87,12 @@ export function harvest(
     requireValue(fs.lstatSync(directory).isDirectory(), 'harvest-source-missing');
   }
   requireValue(
-    !fs.existsSync(path.join(srv, 'gitlab/data/.system-bootstrapper-restore-incomplete')),
+    !fs.existsSync(path.join(srv, 'gitlab/data', manifest.restoreMarker)),
     'restore-incomplete',
   );
   // The outer storage preflight must have validated an existing backup filesystem.
   const releaseMedium = holdSeedMedium(seed),
-    certificateLock = path.join(certbot, '.system-bootstrapper-certificate-lock');
+    certificateLock = path.join(certbot, certificateLockName);
   let stage = '',
     resume = false,
     touched = false,
@@ -202,7 +204,7 @@ export function harvest(
     copy(runtime, ssl, path.join(stage, 'ssl'), { reuse: previous && path.join(previous, 'ssl') });
     phase = 'certbot-copy';
     copy(runtime, certbot, path.join(stage, 'letsencrypt'), {
-      exclude: '.system-bootstrapper-certificate-lock',
+      exclude: certificateLockName,
       reuse: previous && path.join(previous, 'letsencrypt'),
     });
     phase = 'manifest-create';
@@ -292,6 +294,162 @@ export function harvest(
   runtime.log('Harvest completed and the replacement snapshot verified.');
   return published;
 }
+function sameInode(expected: fs.BigIntStats, actual: fs.BigIntStats) {
+  return expected.dev === actual.dev && expected.ino === actual.ino;
+}
+
+function assertRestoreOwner(filename: string, owner: fs.BigIntStats) {
+  const current = fs.lstatSync(filename, { bigint: true, throwIfNoEntry: false });
+  requireValue(
+    current && sameInode(owner, current) && owner.ctimeNs === current.ctimeNs,
+    'restore-barrier-ownership-changed',
+  );
+}
+
+function withRestoreDirectory(
+  directory: string,
+  action: (descriptor: number, pinned: string, assertCurrent: () => void) => void,
+  owner = manifest.seedDirectory(directory),
+) {
+  const assertCurrent = () =>
+    requireValue(
+      sameInode(owner, manifest.seedDirectory(directory)),
+      'restore-directory-ownership-changed',
+    );
+  assertCurrent();
+  const descriptor = fs.openSync(
+    directory,
+    fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
+  );
+  try {
+    requireValue(
+      sameInode(owner, fs.fstatSync(descriptor, { bigint: true })),
+      'restore-directory-ownership-changed',
+    );
+    assertCurrent();
+    action(descriptor, '/proc/' + process.pid + '/fd/' + descriptor, assertCurrent);
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
+function directoryMtime(descriptor: number, expected: string) {
+  requireValue(
+    fs.fstatSync(descriptor, { bigint: true }).mtimeNs.toString() === expected,
+    'restore-directory-time-mismatch',
+  );
+}
+
+function setRestoreDirectoryMtime(
+  source: string,
+  destination: string,
+  descriptor: number,
+  expected: string,
+  runtime: CopyRuntime,
+) {
+  withRestoreDirectory(source, (sourceDescriptor, pinned, assertSource) => {
+    directoryMtime(sourceDescriptor, expected);
+    // Copy only the directory's mtime at native nanosecond precision. The
+    // pinned descriptors keep the operation on the exact verified inodes.
+    runtime.process.run(
+      'rsync',
+      ['-dt', '--modify-window=-1', '--exclude=*', '--', pinned + '/', destination + '/'],
+      { timeout: 0 },
+    );
+    assertSource();
+    directoryMtime(sourceDescriptor, expected);
+  });
+  fs.fsyncSync(descriptor);
+  directoryMtime(descriptor, expected);
+}
+
+function finishManagedRestore(
+  source: string,
+  roots: manifest.SeedPayloadPaths,
+  record: manifest.SeedManifest,
+  publication: NonNullable<manifest.SeedManifest['publication']>,
+  runtime: CopyRuntime,
+  owners: { certificate: fs.BigIntStats; data: fs.BigIntStats; marker: fs.BigIntStats },
+  releaseCertificate: (parent: string) => void,
+) {
+  manifest.syncRestoredDirectories(record, roots);
+  const time = (relative: string) => {
+    const index = record.entries.findIndex(
+      (entry) => entry.path === relative && entry.type === 'directory',
+    );
+    requireValue(index >= 0, 'seed-payload-invalid');
+    return publication.mtimeNs[index];
+  };
+  const certificateTime = time('letsencrypt');
+  const dataTime = time('srv/gitlab/data');
+  withRestoreDirectory(
+    roots.letsencrypt,
+    (certificateFd, certificateParent, assertCertificate) => {
+      withRestoreDirectory(
+        path.join(roots.srv, 'gitlab/data'),
+        (dataFd, dataParent, assertData) => {
+          const marker = path.join(dataParent, manifest.restoreMarker);
+          const assertCertificateReleased = () => {
+            assertCertificate();
+            requireValue(
+              !fs.lstatSync(path.join(certificateParent, certificateLockName), {
+                throwIfNoEntry: false,
+              }),
+              'restore-barrier-ownership-changed',
+            );
+          };
+          assertRestoreOwner(marker, owners.marker);
+          releaseCertificate(certificateParent);
+          assertCertificateReleased();
+          setRestoreDirectoryMtime(
+            path.join(source, 'letsencrypt'),
+            certificateParent,
+            certificateFd,
+            certificateTime,
+            runtime,
+          );
+          assertCertificateReleased();
+          assertData();
+          assertRestoreOwner(marker, owners.marker);
+          fs.unlinkSync(marker);
+          try {
+            setRestoreDirectoryMtime(
+              path.join(source, 'srv/gitlab/data'),
+              dataParent,
+              dataFd,
+              dataTime,
+              runtime,
+            );
+            assertData();
+            assertCertificateReleased();
+            directoryMtime(certificateFd, certificateTime);
+            requireValue(
+              !fs.lstatSync(marker, { throwIfNoEntry: false }),
+              'restore-barrier-ownership-changed',
+            );
+          } catch (error) {
+            try {
+              manifest.writeRestoreMarker(dataParent, fs, true);
+            } catch (rollback) {
+              throw preserveStorageFailure(
+                error,
+                new StorageError('restore-marker-reestablishment-failed', true, {
+                  cause: rollback,
+                }),
+                true,
+              );
+            }
+
+            throw error;
+          }
+        },
+        owners.data,
+      );
+    },
+    owners.certificate,
+  );
+}
+
 export function restore(
   paths: CopyPaths = copyPaths(),
   runtime: CopyRuntime = nativeCopyRuntime,
@@ -318,9 +476,18 @@ export function restore(
       'ro',
     );
   const releaseMedium = readOnly ? undefined : holdSeedMedium(seed),
-    certificateLock = path.join(certbot, '.system-bootstrapper-certificate-lock');
-  let held = false,
+    certificateLock = path.join(certbot, certificateLockName);
+  let certificateOwner: fs.BigIntStats | undefined,
+    finalizing = false,
     failure: unknown;
+  const releaseCertificate = (parent: string) => {
+    if (certificateOwner) {
+      const lock = path.join(parent, certificateLockName);
+      assertRestoreOwner(lock, certificateOwner);
+      fs.rmdirSync(lock);
+      certificateOwner = undefined;
+    }
+  };
   const run = (args: string[]) => runtime.process.run('docker', args).stdout.trim();
   try {
     run(['info']);
@@ -348,28 +515,57 @@ export function restore(
       'seed-image-identity-mismatch',
     );
     fs.mkdirSync(certbot, { recursive: true, mode: 0o700 });
+    const certificateDirectory = manifest.seedDirectory(certbot);
     fs.mkdirSync(certificateLock, { mode: 0o700 });
-    held = true;
+    try {
+      certificateOwner = manifest.seedDirectory(certificateLock, certificateDirectory.dev);
+      requireValue(
+        sameInode(certificateDirectory, manifest.seedDirectory(certbot)),
+        'restore-directory-ownership-changed',
+      );
+    } catch (error) {
+      throw new StorageError('restore-barrier-ownership-changed', true, { cause: error });
+    }
     beforeCopy?.();
     fs.mkdirSync(path.join(srv, 'gitlab/data'), { recursive: true, mode: 0o700 });
     fs.mkdirSync(ssl, { recursive: true, mode: 0o700 });
-    manifest.markRestore(srv);
+    const dataDirectory = manifest.seedDirectory(path.join(srv, 'gitlab/data'));
+    const markerOwner = manifest.markRestore(srv);
     copy(runtime, path.join(source, 'srv'), srv, {
-      exclude: '.system-bootstrapper-restore-incomplete',
+      exclude: manifest.restoreMarker,
     });
     copy(runtime, path.join(source, 'ssl'), ssl);
     copy(runtime, path.join(source, 'letsencrypt'), certbot, {
-      exclude: '.system-bootstrapper-certificate-lock',
+      exclude: certificateLockName,
     });
-    manifest.verifyRestoredPayload(record, { srv, ssl, letsencrypt: certbot });
-    manifest.finishRestore(source, srv, ssl, certbot, fs, record);
+    const roots = { srv, ssl, letsencrypt: certbot };
+    manifest.verifyRestoredPayload(record, roots);
+
+    if (record.publication) {
+      finalizing = true;
+      finishManagedRestore(
+        source,
+        roots,
+        record,
+        record.publication,
+        runtime,
+        { certificate: certificateDirectory, data: dataDirectory, marker: markerOwner },
+        releaseCertificate,
+      );
+    } else {
+      manifest.finishRestore(source, srv, ssl, certbot, fs, record);
+    }
   } catch (error) {
-    failure = error;
+    failure =
+      finalizing && !uncertainFailure(error)
+        ? preserveStorageFailure(error, undefined, true)
+        : error;
   } finally {
     if (!uncertainFailure(failure)) {
       try {
-        if (held) {
-          fs.rmdirSync(certificateLock);
+        if (certificateOwner) {
+          manifest.seedDirectory(certbot);
+          releaseCertificate(certbot);
         }
 
         releaseMedium?.();

@@ -11,7 +11,7 @@ const managedName = /^g-[a-f0-9]{32}-[A-Za-z0-9]{6}$/;
 const sha256 = /^[a-f0-9]{64}$/;
 const repositoryName = /^[a-f0-9]{32}$/;
 const imageRef = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/;
-const restoreMarker = '.system-bootstrapper-restore-incomplete';
+export const restoreMarker = '.system-bootstrapper-restore-incomplete';
 const certificateLock = '.system-bootstrapper-certificate-lock';
 const noFollowRead = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
 
@@ -575,22 +575,28 @@ export function current(seed: string, verifyImage = true): string {
   return identity.root;
 }
 export function markRestore(srv: string, io = fs) {
-  const directory = path.join(srv, 'gitlab/data');
-  const marker = path.join(directory, '.system-bootstrapper-restore-incomplete');
+  return writeRestoreMarker(path.join(srv, 'gitlab/data'), io);
+}
+
+export function writeRestoreMarker(directory: string, io = fs, exclusive = false) {
+  const marker = path.join(directory, restoreMarker);
   const descriptor = io.openSync(
     marker,
     fs.constants.O_WRONLY |
       fs.constants.O_CREAT |
       fs.constants.O_NOFOLLOW |
-      fs.constants.O_NONBLOCK,
+      fs.constants.O_NONBLOCK |
+      (exclusive ? fs.constants.O_EXCL : 0),
     0o600,
   );
+  let owner;
   try {
     const stat = io.fstatSync(descriptor);
     requireValue(stat.isFile() && stat.nlink === 1, 'unsafe-restore-marker');
     io.ftruncateSync(descriptor, 0);
     io.writeFileSync(descriptor, 'system-bootstrapper-restore-incomplete\n');
     io.fsyncSync(descriptor);
+    owner = io.fstatSync(descriptor, { bigint: true });
   } finally {
     io.closeSync(descriptor);
   }
@@ -600,21 +606,13 @@ export function markRestore(srv: string, io = fs) {
   } finally {
     io.closeSync(parent);
   }
+  return owner;
 }
-export function finishRestore(
-  source: string,
-  srv: string,
-  ssl: string,
-  certbot: string,
-  io = fs,
-  verified?: SeedManifest,
-) {
-  const manifest: SeedManifest =
-    verified ?? JSON.parse(io.readFileSync(path.join(source, 'manifest.json'), 'utf8'));
-  const roots: Record<string, string> = { srv, ssl, letsencrypt: certbot };
+
+export function syncRestoredDirectories(expected: SeedManifest, roots: SeedPayloadPaths, io = fs) {
   // rsync --fsync persists file bytes; persist destination directory entries,
   // including symlinks and removals, before clearing the restore barrier.
-  for (const entry of manifest.entries.filter((entry) => entry.type === 'directory').reverse()) {
+  for (const entry of expected.entries.filter((entry) => entry.type === 'directory').reverse()) {
     const [root, ...relative] = entry.path.split('/');
 
     if (
@@ -625,7 +623,7 @@ export function finishRestore(
     }
 
     const descriptor = io.openSync(
-      path.join(roots[root], ...relative),
+      path.join(roots[root as keyof SeedPayloadPaths], ...relative),
       fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
     );
     try {
@@ -634,8 +632,21 @@ export function finishRestore(
       io.closeSync(descriptor);
     }
   }
+}
+
+export function finishRestore(
+  source: string,
+  srv: string,
+  ssl: string,
+  certbot: string,
+  io = fs,
+  verified?: SeedManifest,
+) {
+  const expected: SeedManifest =
+    verified ?? JSON.parse(io.readFileSync(path.join(source, 'manifest.json'), 'utf8'));
+  syncRestoredDirectories(expected, { srv, ssl, letsencrypt: certbot }, io);
   const directory = path.join(srv, 'gitlab/data');
-  io.unlinkSync(path.join(directory, '.system-bootstrapper-restore-incomplete'));
+  io.unlinkSync(path.join(directory, restoreMarker));
   const descriptor = io.openSync(directory, 'r');
   try {
     io.fsyncSync(descriptor);
