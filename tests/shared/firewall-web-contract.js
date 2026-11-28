@@ -492,11 +492,13 @@ test('native namespace receipts classify only exact refusal lines from confirmed
   }
 });
 
+const guestBootReceipt = { format: 'system-firewall-host-reboot-v1', freshSshGuard: true, nativeUfw: true, nativeFail2Ban: true,
+  successorRuntime: true, rejectedRuntimeRolledBack: true, restarted: true, rebooted: true, originalBanExpiry: true,
+  whitelistPreserved: true, permittedHealth: true, timerContention: true };
+
 test('guest boot result requires a completed QEMU process and fully verified receipt', () => {
   const { bootProof } = require('../firewall/systemd-guest');
-  const proof = { format: 'system-firewall-host-reboot-v1', freshSshGuard: true, nativeUfw: true, nativeFail2Ban: true,
-    successorRuntime: true, rejectedRuntimeRolledBack: true, restarted: true, rebooted: true, originalBanExpiry: true,
-    whitelistPreserved: true, permittedHealth: true, timerContention: true };
+  const proof = guestBootReceipt;
   const privateText = 'private-serial-console-output';
   const valid = JSON.stringify({ ...proof, unused: privateText });
   const rebooting = 'firewall-systemd-guest-rebooting\r\n';
@@ -567,4 +569,113 @@ test('native host boot diagnostics survive confirmed Docker exits and candidate 
   } finally {
     process.env.PATH = previousPath;
   }
+});
+
+function runBootFixture(phase, program, options, args = []) {
+  const { runBootProcess } = require('../firewall/systemd-guest');
+  return runBootProcess(phase, process.execPath, ['-e', program, ...args], {
+    cwd: __dirname, env: process.env, ...options,
+  });
+}
+
+test('forward guest milestones sustain a slow boot across serial chunks', async () => {
+  const idleMs = 2000;
+  const started = performance.now();
+  const program = String.raw`
+    const { setTimeout: delay } = require('node:timers/promises');
+    (async () => {
+      process.stdout.write('firewall-guest first-boot-started at 1.00s\r\n');
+      await delay(800);
+      process.stdout.write('firewall-guest offline-packages-');
+      await delay(250);
+      process.stdout.write('installed at 2.00s\r\n');
+      await delay(1550);
+      process.stdout.write('firewall-guest initial-runtime-ready at 3.00s\r\n');
+      await delay(400);
+      process.stdout.write('firewall-systemd-guest-rebooting\r\n');
+    })().catch(() => { process.exitCode = 97; });
+  `;
+  assert.equal(await runBootFixture('first', program, { deadline: started + 10_000, idleMs }), undefined);
+  assert(performance.now() - started > idleMs);
+});
+
+test('guest noise cannot sustain an idle boot and the timed-out child is reaped', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'firewall-guest-idle-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const pidFile = path.join(directory, 'fixture.pid');
+  const program = String.raw`
+    const fs = require('node:fs');
+    fs.writeFileSync(process.argv[1], String(process.pid));
+    process.on('SIGTERM', () => process.exit(0));
+    process.stdout.write('firewall-guest first-boot-started at 1.00s\n');
+    process.stdout.write('firewall-guest offline-packages-installed at 2.00s\n');
+    setInterval(() => {
+      process.stdout.write('untrusted heartbeat\n');
+      process.stdout.write('firewall-guest offline-packages-installed at 3.00s\n');
+      process.stdout.write('firewall-guest first-boot-started at 4.00s\n');
+      process.stdout.write('firewall-guest second-boot-started at 5.00s\n');
+      process.stdout.write('firewall-guest initial-runtime-ready at 6.00s near-match\n');
+      process.stderr.write('firewall-guest native-ban-readback at 7.00s\n');
+      process.stdout.write('firewall-guest accepted-successor-ready at 8.00s');
+    }, 200);
+    setTimeout(() => process.exit(98), 9000);
+  `;
+  await assert.rejects(runBootFixture('first', program, {
+    deadline: performance.now() + 7000, idleMs: 1700,
+  }, [pidFile]), { message: 'firewall-native-host-first-boot-timeout-after-offline-packages-installed', exitCode: 1 });
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  assert(Number.isSafeInteger(pid) && pid > 1);
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
+
+test('both guest boots consume the same absolute deadline', async () => {
+  const deadline = performance.now() + 4300;
+  const idleMs = 3000;
+  const first = String.raw`
+    process.stdout.write('firewall-guest first-boot-started at 1.00s\r\n');
+    setTimeout(() => process.stdout.write('firewall-systemd-guest-rebooting\r\n'), 2200);
+  `;
+  const second = String.raw`
+    process.stdout.write('firewall-guest second-boot-started at 1.00s\r\n');
+    setTimeout(() => process.stdout.write('firewall-guest reboot-services-ready at 2.00s\r\n'), 800);
+    setTimeout(() => process.stdout.write(${JSON.stringify(JSON.stringify(guestBootReceipt) + '\n')}), 2600);
+  `;
+  assert.equal(await runBootFixture('first', first, { deadline, idleMs }), undefined);
+  await assert.rejects(runBootFixture('second', second, { deadline, idleMs }), {
+    message: 'firewall-native-host-second-boot-budget-exhausted-after-reboot-services-ready', exitCode: 1,
+  });
+});
+
+test('guest process failures before valid proof retain exit and signal status', async () => {
+  const marker = 'firewall-guest second-boot-started at 1.00s\r\n';
+  const receipt = JSON.stringify(guestBootReceipt);
+  const success = 'process.stdout.write(' + JSON.stringify(marker + receipt + '\n') + ');';
+  assert.equal(await runBootFixture('second', success, {
+    deadline: performance.now() + 7000, idleMs: 2400,
+  }), receipt);
+  for (const [exit, expected] of [
+    ['process.exit(23)', 23],
+    ["process.kill(process.pid, 'SIGTERM')", 128 + os.constants.signals.SIGTERM],
+    ['process.exit(0)', 1],
+  ]) {
+    const program = 'process.stderr.write("private-child-stderr\\n"); process.stdout.write(' +
+      JSON.stringify(marker + '{"format":"system-firewall-host-reboot-v1","private":"private-child-stdout"}\n') +
+      ', () => { ' + exit + '; });';
+    await assert.rejects(runBootFixture('second', program, {
+      deadline: performance.now() + 7000, idleMs: 2400,
+    }), error => {
+      assert.equal(error.message, 'firewall-native-host-second-boot-failed-after-second-boot-started');
+      assert.equal(error.exitCode, expected);
+      assert(!String(error.stack).includes('private-child-'));
+      assert(!JSON.stringify(error).includes('private-child-'));
+      return true;
+    });
+  }
+});
+
+test('external boot cancellation remains distinct from idle and total deadlines', async () => {
+  const program = 'setTimeout(() => process.exit(98), 5000);';
+  await assert.rejects(runBootFixture('first', program, {
+    deadline: performance.now() + 7000, idleMs: 3500, signal: AbortSignal.timeout(1200),
+  }), { message: 'firewall-native-host-first-boot-canceled-after-no-milestone', exitCode: 1 });
 });
