@@ -16,7 +16,8 @@ COPY infrastructure ./infrastructure
 COPY templates ./templates
 COPY apps/wizard/LICENSE apps/wizard/README.md ./apps/wizard/
 RUN npm --prefix apps/bootstrapper run build
-RUN mv apps/bootstrapper/dist /system/dist && mv apps/bootstrapper/node_modules /system/node_modules \
+RUN cp apps/bootstrapper/package.json /system/package.json \
+ && mv apps/bootstrapper/dist /system/dist && mv apps/bootstrapper/node_modules /system/node_modules \
  && mv apps/bootstrapper/containers /system/containers && mv apps/bootstrapper/assets /system/assets \
  && mv infrastructure config && ln -s config infrastructure && ln -s apps/wizard wizard \
  && node dist/cli/main.js ci image-compatibility /system

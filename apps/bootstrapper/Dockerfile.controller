@@ -32,6 +32,7 @@ RUN rm -rf /system/infrastructure /system/config /system/wizard /system/apps \
     /system/dist /system/node_modules /system/containers
 COPY . .
 # These installed entry points are also consumed by retained upgrade and project profiles.
+COPY --from=runtime-build /source/apps/bootstrapper/package.json ./package.json
 COPY --from=runtime-build /source/apps/bootstrapper/dist ./dist
 COPY --from=runtime-build /source/apps/bootstrapper/node_modules ./node_modules
 COPY --from=runtime-build /source/apps/bootstrapper/containers ./containers

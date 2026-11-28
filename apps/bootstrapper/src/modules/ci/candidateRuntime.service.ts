@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { checkoutResource } from '../../common/runtime/checkoutLayout';
 import { sourceBootstrapperRoot } from '../../common/runtime/installationPaths';
@@ -10,6 +11,15 @@ export class CandidateRuntimeService {
   constructor(private readonly process: LifecycleProcess = new ManagedChildProcess()) {}
 
   async check(root: string, environment: NodeJS.ProcessEnv, signal?: AbortSignal) {
+    const installed = path.join(root, 'package.json');
+
+    if (
+      !fs.lstatSync(installed, { throwIfNoEntry: false })?.isFile() ||
+      !fs.readFileSync(installed).equals(fs.readFileSync(checkoutResource(root, 'package.json')))
+    ) {
+      throw Error('candidate-runtime-package-mismatch');
+    }
+
     const run = (binary: string, args: string[], cwd = root, inherit = true) =>
       this.process.run(binary, args, { cwd, env: environment, signal, timeout: null, inherit });
     for (const script of ['format:check', 'lint', 'check']) {

@@ -9,6 +9,7 @@ const { LifecycleService } = require('../../apps/bootstrapper/dist/modules/lifec
 const { ProjectsRoutingService } = require('../../apps/bootstrapper/dist/modules/projects-routing/projectsRouting.service');
 const { LiteralConfiguration } = require('../../apps/bootstrapper/dist/modules/projects-routing/ports');
 const { PublicUpgradeRuntimeService } = require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeRuntime.service');
+const { CandidateRuntimeService } = require('../../apps/bootstrapper/dist/modules/ci/candidateRuntime.service');
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-checkout-'));
@@ -73,4 +74,26 @@ test('public-upgrade fixture copies a nested app into the stable flat runtime', 
   }
   assert.equal(fs.readFileSync(path.join(runtime, 'config/gitlab/security-release.json'), 'utf8'), 'security');
   assert(!fs.existsSync(path.join(runtime, 'apps')));
+});
+
+test('candidate image checks the installed package manifest against this build before running tools', async (t) => {
+  const { root, write } = fixture(t);
+  const manifest = '{"name":"@systembootstrapper/cli","version":"2.1.0"}\n';
+  write('apps/bootstrapper/package.json', manifest);
+  const calls = [];
+  const service = new CandidateRuntimeService({
+    async run(binary, args) {
+      calls.push(binary);
+      if (args[0] === '--version') return binary === 'npm' ? '11.19.1' : 'v24.22.0';
+      return '';
+    },
+  });
+  const check = () => service.check(root, {});
+  await assert.rejects(check, /candidate-runtime-package-mismatch/);
+  write('package.json', '{"name":"@systembootstrapper/cli","version":"2.0.1"}\n');
+  await assert.rejects(check, /candidate-runtime-package-mismatch/);
+  assert.deepEqual(calls, []);
+  write('package.json', manifest);
+  await check();
+  assert(calls.includes('npm') && calls.includes('docker'));
 });

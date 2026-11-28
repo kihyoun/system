@@ -285,7 +285,8 @@ once the daemon is reachable. Never replace this with global Docker pruning.
 and the validated Wizard snapshot, using `.candidate-context/`. Both context
 packagers support GNU and BusyBox tar. The complete image installs pinned Sync
 dependencies and compiles Sync. A socket-free, network-disabled child checks
-runtime/lint/compiler/Compose and snapshot contracts; artifacts record source,
+that the manifest beside the compiled runtime matches the source package byte
+for byte. It also checks lint, compiler, Compose and snapshot contracts. Artifacts record source,
 exact image identity and JUnit results.
 
 Reproduce packaging and construction after preparing the Wizard snapshot:
