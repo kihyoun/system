@@ -21,8 +21,41 @@ const ownerLabel = 'org.system-bootstrapper.quickstart-owner';
 const imageId = value => /^sha256:[a-f0-9]{64}$/.test(value || '');
 const dockerId = value => /^[a-f0-9]{64}$/.test(value || '');
 const phases = ['boundary', 'manifest', 'package', 'install', 'register-command', 'running-images', 'http'];
-const failureCodes = Object.fromEntries(phases.map(phase =>
-  ['Fresh Quickstart phase failed: ' + phase, 'fresh-quickstart-' + phase + '-failed']));
+// Exact stable errors from the installed Quickstart and HostInstall services.
+const installErrors = {
+  'Accepted same-source CLI and monorepo release required.': 'accepted-release',
+  'private-file-must-be-regular': 'private-file-validation',
+  'private-file-must-be-root-owned-mode-0600': 'private-file-validation',
+  'checkout-runtime-artifact-verification-failed': 'artifact-verification',
+  'Fresh absolute checkout required.': 'source-checkout',
+  'Exact absolute checkout required.': 'source-checkout',
+  'Accepted source tree mismatch.': 'source-checkout',
+  'Owner-controlled Git directory required.': 'source-checkout',
+  'checkout-runtime-clean-checkout-required': 'source-checkout',
+  'checkout-runtime-checkout-package-mismatch': 'source-checkout',
+  'checkout-runtime-shared-filesystem-and-ownership-required': 'checkout-runtime',
+  'checkout-runtime-compiled-directory-required': 'checkout-runtime',
+  'checkout-runtime-destination-conflict': 'checkout-runtime',
+  'checkout-runtime-destination-changed': 'checkout-runtime',
+  'storage-selector-must-not-be-symlink': 'storage-selection',
+  'unsafe-live-data-path': 'storage-selection',
+  'unsafe-storage-selector-directory': 'storage-selection',
+  'release-pulled-repository-digest-mismatch': 'image-identity',
+  'release-image-source-mismatch': 'image-identity',
+  'wizard-release-system-source-mismatch': 'image-identity',
+  'pulled-images-differ-from-accepted-public-attempt': 'image-identity',
+  'Wizard/Sync readiness timed out; preserve installed state and inspect native Docker logs.': 'first-access-readiness',
+};
+const installCommands = {
+  docker: {'container ls': 'existing-services', 'volume ls': 'existing-services',
+    pull: 'pull-image', 'image inspect': 'inspect-image'},
+  node: {persistence: 'prepare-storage', start: 'start-platform'},
+};
+const installOperations = new Set(Object.values(installCommands).flatMap(commands => Object.values(commands)));
+const installPhases = [...new Set([...Object.values(installErrors), ...installOperations])].map(operation => 'install-' + operation);
+const failureLine = phase => 'Fresh Quickstart phase failed: ' + phase;
+const failureCodes = Object.fromEntries([...phases, ...installPhases].map(phase =>
+  [failureLine(phase), 'fresh-quickstart-' + phase + '-failed']));
 const outerFailureCodes = Object.freeze([
   'owner-validation', 'setup-inputs', 'workspace-setup', 'source-extraction', 'runtime-preparation',
   'image-inspection', 'registry-start', 'registry-readiness', 'controller-push', 'wizard-push',
@@ -75,6 +108,19 @@ async function tagOwned(candidate, journal, ref, id, pushRepository) {
   // also add a local repo digest before returning the manifest descriptor.
   journal.push({ref, id, pushRepository});
   await candidate.inner(['image', 'tag', id, ref]);
+}
+
+function installFailurePhase(error, failedCommand) {
+  // Follow the primary cause only, without recursing into cleanup errors.
+  for (let depth = 0; error instanceof Error && depth < 4; depth++, error = error.cause) {
+    if (Object.hasOwn(installErrors, error.message)) return 'install-' + installErrors[error.message];
+    if (failedCommand && Object.hasOwn(installCommands, failedCommand.name) &&
+        Object.values(installCommands[failedCommand.name]).includes(failedCommand.operation) &&
+        error.message === 'command-failed:' + failedCommand.name) {
+      return 'install-' + failedCommand.operation;
+    }
+  }
+  return 'install';
 }
 
 function stageFailure(primary, cleanup, phase) {
@@ -462,6 +508,7 @@ async function nativeInstall(id, phase) {
   // The carrier has no booted systemd or APT provisioning. Only these Ubuntu
   // operations are substituted, in this process and without a production switch.
   const substrate = [];
+  let failedCommand;
   const runner = {run(binary, args, options) {
     if (binary === process.execPath && args[1] === 'firewall') {
       assert.equal(args[0], cli + '/dist/cli/main.js');
@@ -470,7 +517,23 @@ async function nativeInstall(id, phase) {
       substrate.push('firewall');
       return {stdout: ''};
     }
-    return nativeProcess.run(binary, args, options);
+    try {
+      return nativeProcess.run(binary, args, options);
+    } catch (error) {
+      // HostInstallService reduces native failures to command-failed:<binary>.
+      // Remember only fixed verbs from this invocation of its real runner.
+      const name = binary === process.execPath ? 'node' : binary === 'docker' ? 'docker' : undefined;
+      let operation;
+      if (name === 'docker' && args[0] === '--host=unix:///var/run/docker.sock') {
+        const [, verb, subcommand] = args;
+        const command = verb === 'pull' ? verb : verb + ' ' + subcommand;
+        operation = installCommands.docker[command];
+      } else if (name === 'node') {
+        operation = installCommands.node[args[1]];
+      }
+      failedCommand = installOperations.has(operation) ? {name, operation} : undefined;
+      throw error;
+    }
   }};
   const substitutions = new Map([
     [HostInstallService, new HostInstallService(runner)],
@@ -492,7 +555,12 @@ async function nativeInstall(id, phase) {
   const {main} = compiled('cli/main');
   const retainedArchive = bootstrapRuntime + '/accepted-cli.tgz';
   const retainedMetadata = bootstrapRuntime + '/accepted-release.json';
-  await main(['host-bootstrap', 'quickstart', '--checkout', checkout, '--metadata', metadata, '--artifact', retainedArchive]);
+  try {
+    await main(['host-bootstrap', 'quickstart', '--checkout', checkout, '--metadata', metadata, '--artifact', retainedArchive]);
+  } catch (error) {
+    phase(installFailurePhase(error, failedCommand));
+    throw error;
+  }
   assert.deepEqual(substrate, ['preflight', 'ubuntu', 'firewall']);
   phase('register-command');
   await main(['cli-install', '--runtime', bootstrapRuntime, '--release-metadata', retainedMetadata,
@@ -576,10 +644,11 @@ function sanitize(value) {
   return Object.fromEntries(keys.map(key => [key, value[key]]));
 }
 
-module.exports = {mirror, selected, run, sanitize, failureCodes, outerFailureCodes, cleanup, paths, tagOwned, stageFailure};
+module.exports = {mirror, selected, run, sanitize, failureCodes, outerFailureCodes, cleanup, paths, tagOwned, stageFailure,
+  installFailurePhase};
 if (require.main === module) {
   let active = 'boundary';
-  const fail = () => { console.error('Fresh Quickstart phase failed: ' + active); process.exitCode = 1; };
+  const fail = () => { console.error(failureLine(active)); process.exitCode = 1; };
   if (process.argv[2] !== 'private-fresh-quickstart' || process.argv.length !== 4) fail();
   else nativeInstall(process.argv[3], phase => { active = phase; }).then(value => console.log(JSON.stringify(value)), fail);
 }

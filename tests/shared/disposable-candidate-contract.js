@@ -11,6 +11,27 @@ let example=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.do
 try {signature(example);} catch {
   example=require('child_process').execFileSync('git',['-c','core.autocrlf=false','show','HEAD:system/.docker.env.example'],{cwd:path.join(__dirname,'../..'),encoding:'utf8'});
 }
+const installArtifact='Fresh Quickstart phase failed: install-artifact-verification';
+const installStartup='Fresh Quickstart phase failed: install-start-platform';
+const privateInstall='private-quickstart-install-operand';
+const artifactFailure=Error('checkout-runtime-artifact-verification-failed',{cause:Error(privateInstall)});
+const startupFailure=Error('command-failed:node');
+for(const [error,command,line] of [
+  [artifactFailure,undefined,installArtifact],
+  [new AggregateError([artifactFailure,Error(privateInstall)],'cleanup failed',{cause:artifactFailure}),undefined,installArtifact],
+  [new AggregateError([Error(privateInstall),artifactFailure],'cleanup failed',{cause:Error(privateInstall)}),undefined,
+    'Fresh Quickstart phase failed: install'],
+  [startupFailure,{name:'node',operation:'start-platform'},installStartup],
+  [startupFailure,{name:'docker',operation:'start-platform'},'Fresh Quickstart phase failed: install'],
+  [startupFailure,{name:'node',operation:privateInstall},'Fresh Quickstart phase failed: install'],
+  [Error('checkout-runtime-artifact-verification-failed '+privateInstall),undefined,'Fresh Quickstart phase failed: install'],
+  [undefined,undefined,'Fresh Quickstart phase failed: install'],
+]) {
+  const diagnostic='Fresh Quickstart phase failed: '+fresh.installFailurePhase(error,command);
+  assert.equal(diagnostic,line);
+  assert(Object.hasOwn(fresh.failureCodes,diagnostic));
+  assert(!diagnostic.includes(privateInstall));
+}
 const hash='a'.repeat(64);
 const freshRunId='c'.repeat(24);
 const freshSpec={fullAcceptance:true,sourceLayout:'system-monorepo-v2'};
@@ -292,9 +313,10 @@ function freshDiagnosticFixture(source, stopAt, failure, cleanupFailure) {
       ['runtime-preparation','candidate-overall-timeout',{systemCode:'ETIMEDOUT'}],
       ['carrier-invocation','fresh-quickstart-carrier-invocation-failed',{exitCode:7}],
       ['carrier-invocation','fresh-quickstart-http-failed',{exitCode:7}],
+      ['carrier-invocation','fresh-quickstart-install-artifact-verification-failed',{exitCode:1},true],
       ['final-evidence','fresh-quickstart-final-evidence-failed',{}],
     ]) {
-      const failure=Object.assign(Error(reason==='fresh-quickstart-http-failed'?reason:'private-fresh-fixture-output'),
+      const failure=Object.assign(Error(operation==='carrier-invocation'&&Object.values(fresh.failureCodes).includes(reason)?reason:'private-fresh-fixture-output'),
         details,{stderr:'private-fresh-fixture-output',args:['private-fresh-fixture-output']});
       const {instance,observed,cleanupStarted}=freshDiagnosticFixture(source,operation,failure,
         failCleanup?Error('private-fresh-cleanup-output'):undefined);
@@ -366,6 +388,19 @@ function freshDiagnosticFixture(source, stopAt, failure, cleanupFailure) {
     for(const failureCodes of [{'Fixed fixture failure':'secret-fixture-token'},{'fixture failure':'configuration-round-trip-mismatch'}]) {
       assert.throws(()=>streamed.exec(['exec'],{failureCodes,timeout:2000}),error=>error.message==='docker-exec-failed'&&error.exitCode===7);
     }
+    fs.writeFileSync(path.join(streams,'docker'),
+      '#!/bin/sh\nprintf "%s\\n" "'+installArtifact+'" "'+privateInstall+'" >&2\nexit 7\n',{mode:0o755});
+    assert.throws(()=>streamed.exec(['exec'],{failureCodes:fresh.failureCodes,timeout:2000}),error=>{
+      assert.equal(error.message,'fresh-quickstart-install-artifact-verification-failed');
+      assert.equal(error.exitCode,7);
+      assert(!String(error.stack).includes(privateInstall));
+      assert(!JSON.stringify(error).includes(privateInstall));
+      return true;
+    });
+    fs.writeFileSync(path.join(streams,'docker'),
+      '#!/bin/sh\nprintf "%s\\n" "'+installArtifact+' '+privateInstall+'" >&2\nexit 7\n',{mode:0o755});
+    assert.throws(()=>streamed.exec(['exec'],{failureCodes:fresh.failureCodes,timeout:2000}),
+      error=>error.message==='docker-exec-failed'&&error.exitCode===7);
     fs.writeFileSync(path.join(streams,'docker'),'#!/bin/sh\nprintf "%s\\n" "Seed operation failed: storage-operation-busy." >&2\nexec sleep 2\n',{mode:0o755});
     assert.throws(()=>streamed.exec(['exec'],{timeout:100,failureCodes:{'Seed operation failed: storage-operation-busy.':'storage-operation-busy'}}),
       error=>error.message==='docker-exec-failed'&&error.systemCode==='ETIMEDOUT'&&error.exitCode===undefined);
