@@ -18,6 +18,17 @@ const rehearsalProcess = Symbol('RESTORE_REHEARSAL_PROCESS');
 const label = 'org.system-bootstrapper.restore-rehearsal';
 const dockerHost = 'unix:///var/run/docker.sock';
 const platformPaths = { config: '/etc/gitlab', log: '/var/log/gitlab', data: '/var/opt/gitlab' };
+type RehearsalPhase =
+  | 'verify-pair'
+  | 'restore-files'
+  | 'start-isolated-gitlab'
+  | 'wait-gitlab-readiness'
+  | 'verify-restored-gitlab-data';
+
+function failedAt(phase: RehearsalPhase, cause: unknown) {
+  return new Error('restore-rehearsal-failed-at-' + phase, { cause });
+}
+
 const readyProbe = [
   'exec',
   '/opt/gitlab/embedded/bin/curl',
@@ -75,14 +86,18 @@ function bindingsSafe(bindings: unknown, directory: string) {
 
 function privateWorkspace(root: string, name: string) {
   const directory = path.join(root, name);
-  fs.mkdirSync(directory, { mode: 0o700 });
-  fs.writeFileSync(path.join(directory, 'owner'), name + '\n', {
-    flag: 'wx',
-    mode: 0o600,
-    flush: true,
-  });
-  durableDirectory(root);
-  return { directory, stat: seedDirectory(directory) };
+  try {
+    fs.mkdirSync(directory, { mode: 0o700 });
+    fs.writeFileSync(path.join(directory, 'owner'), name + '\n', {
+      flag: 'wx',
+      mode: 0o600,
+      flush: true,
+    });
+    durableDirectory(root);
+    return { directory, stat: seedDirectory(directory) };
+  } catch (error) {
+    throw failedAt('restore-files', error);
+  }
 }
 
 @Injectable()
@@ -91,7 +106,18 @@ export class RestoreRehearsalService {
 
   async verify(input: RehearsalInput, signal?: AbortSignal, progress?: (phase: string) => void) {
     progress?.('verify-pair');
-    const selected = selectRehearsal(input);
+    let selected: ReturnType<typeof selectRehearsal>;
+    try {
+      selected = selectRehearsal(input);
+    } catch (error) {
+      // Keep the validation codes already exposed by the CLI. OS and parser
+      // exceptions may contain private paths or input values.
+      if (error instanceof Error && /^[a-z][a-z0-9-]+$/.test(error.message)) {
+        throw error;
+      }
+
+      throw failedAt('verify-pair', error);
+    }
     const { pair } = selected;
     const name = 'system-restore-check-' + randomBytes(16).toString('hex');
     const env = {
@@ -128,8 +154,8 @@ export class RestoreRehearsalService {
     requireValue(imageId === pair.seed.gitlabImageId, 'seed-image-identity-mismatch');
     const { directory, stat } = privateWorkspace(input.work, name);
     let id: string | undefined;
-    let stage = 'restore-files';
-    const announce = (next: string) => {
+    let stage: RehearsalPhase = 'restore-files';
+    const announce = (next: RehearsalPhase) => {
       stage = next;
       progress?.(stage);
     };
@@ -186,6 +212,7 @@ export class RestoreRehearsalService {
       | undefined;
     try {
       announce(stage);
+      progress?.('restore-rehearsal-workspace ' + name);
       restoreRehearsalConfiguration(directory, selected);
       await execute(
         process.execPath,
@@ -337,10 +364,7 @@ export class RestoreRehearsalService {
     }
 
     if (failure) {
-      throw Error(
-        'restore-rehearsal-failed-at-' + stage + '; private working directory ' + directory,
-        { cause: failure },
-      );
+      throw failedAt(stage, failure);
     }
 
     requireValue(data, 'restore-rehearsal-data-unverified');

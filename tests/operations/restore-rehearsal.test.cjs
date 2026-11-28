@@ -8,6 +8,7 @@ const {
   RestoreRehearsalService,
 } = require('../../apps/bootstrapper/dist/modules/storage/restoreRehearsal.service');
 const { resolveHostArguments } = require('../../apps/bootstrapper/dist/cli/main');
+const { ManagedChildFailure } = require('../../apps/bootstrapper/dist/common/runtime/managedChild');
 const { restore, nativeCopyRuntime } = require('../../apps/bootstrapper/dist/modules/storage/copy');
 const { create } = require('../../apps/bootstrapper/dist/modules/storage/manifest');
 const { readyFixture, pairedZip, checksum } = require('../shared/coordinated-backup-fixture');
@@ -73,12 +74,20 @@ function fixture(t, mode) {
     name,
     directory,
     removed = false;
+  const cancel = new AbortController();
+  const nativeFailure =
+    mode === 'uncertain-readiness'
+      ? new ManagedChildFailure('docker', null, null, true, undefined, 'cancelled', [
+          'leader-exit-unconfirmed',
+        ])
+      : Error('private native detail in ' + root);
   const worker = new RestoreRehearsalService({
     async run(binary, args, opts) {
       if (binary === process.execPath) {
         const [, source, stage, owned, gen, hash] = args;
         assert.equal(source, seed);
         directory = stage;
+        if (mode === 'copy') throw nativeFailure;
         // Run the actual native restore and rsync, replacing only the disposable Docker identity checks.
         const processPort = {
           run(bin, argv, options) {
@@ -149,8 +158,18 @@ function fixture(t, mode) {
           })),
         });
       }
-      if (argv[1] === 'start') return id;
-      if (argv[0] === 'exec' && argv[1] === id) return '200';
+      if (argv[1] === 'start') {
+        if (mode === 'start') throw nativeFailure;
+        return id;
+      }
+      if (argv[0] === 'exec' && argv[1] === id) {
+        if (mode === 'uncertain-readiness') {
+          cancel.abort();
+          assert.equal(opts.signal, cancel.signal);
+          throw nativeFailure;
+        }
+        return '200';
+      }
       if (argv[0] === 'exec' && argv[1] === '-i') {
         assert.equal(argv[2], id);
         assert.equal(argv[3], 'gitlab-rails');
@@ -158,7 +177,7 @@ function fixture(t, mode) {
           project: 'fixture/app',
           commit: 'e'.repeat(40),
         });
-        if (mode === 'data') throw Error('restored-project-missing');
+        if (mode === 'data' || mode === 'data-and-cleanup') throw nativeFailure;
         return JSON.stringify({
           users: 2,
           projects: 3,
@@ -174,7 +193,7 @@ function fixture(t, mode) {
       }
       if (argv[1] === 'ls') {
         assert(removed);
-        return '';
+        return mode === 'data-and-cleanup' ? id : '';
       }
       assert.fail('unexpected native request');
     },
@@ -185,6 +204,8 @@ function fixture(t, mode) {
     work,
     snap,
     configuration,
+    nativeFailure,
+    signal: cancel.signal,
     options: {
       seed,
       work,
@@ -210,25 +231,103 @@ test('selected recovery uses independent destinations, verifies physical bytes a
   assert(f.commands.includes('container rm'));
 });
 
-test('isolated recovery rejects unsafe bindings, failed application data checks and mismatched archive before starting a writer', async (t) => {
+test('isolated recovery rejects unsafe bindings and mismatched archive before starting a writer', async (t) => {
   if (process.getuid() !== 0) {
     t.skip('requires namespace root and numeric ownership');
     return;
   }
   const unsafe = fixture(t, 'isolation');
-  await assert.rejects(unsafe.worker.verify(unsafe.options), /cleanup-unconfirmed/);
+  await assert.rejects(unsafe.worker.verify(unsafe.options), (error) => {
+    assert(error instanceof AggregateError);
+    assert.equal(error.message, 'restore-rehearsal-cleanup-unconfirmed');
+    assert.equal(error.errors.length, 2);
+    assert.equal(error.cause, error.errors[0]);
+    assert(
+      error.errors.every((failure) => failure.message === 'restore-rehearsal-isolation-mismatch'),
+    );
+    return true;
+  });
   assert(!unsafe.commands.includes('container start'));
   assert(!unsafe.commands.includes('container rm'));
   assert.equal(fs.readdirSync(unsafe.work).length, 1);
-  const missing = fixture(t, 'data');
-  await assert.rejects(missing.worker.verify(missing.options), /verify-restored-gitlab-data/);
-  assert(missing.commands.includes('container rm'));
-  assert.equal(fs.readdirSync(missing.work).length, 1);
   const corrupt = fixture(t);
   fs.appendFileSync(corrupt.configuration, 'mismatch');
   await assert.rejects(corrupt.worker.verify(corrupt.options), /checksum-mismatch/);
   assert.deepEqual(corrupt.commands, []);
   assert.deepEqual(fs.readdirSync(corrupt.work), []);
+});
+
+test('missing pair descriptor identifies verify-pair and preserves the native cause', async (t) => {
+  if (process.getuid() !== 0) {
+    t.skip('requires namespace root and numeric ownership');
+    return;
+  }
+  const f = fixture(t);
+  fs.unlinkSync(f.options.descriptor);
+  await assert.rejects(f.worker.verify(f.options), (error) => {
+    assert.equal(error.message, 'restore-rehearsal-failed-at-verify-pair');
+    assert.equal(error.cause.code, 'ENOENT');
+    assert.equal(error.cause.path, f.options.descriptor);
+    return true;
+  });
+  assert.deepEqual(f.commands, []);
+  assert.deepEqual(fs.readdirSync(f.work), []);
+});
+
+test('restore rehearsal reports a safe phase and retained workspace for each failed operation', async (t) => {
+  if (process.getuid() !== 0) {
+    t.skip('requires namespace root and numeric ownership');
+    return;
+  }
+  for (const [mode, phase] of [
+    ['copy', 'restore-files'],
+    ['start', 'start-isolated-gitlab'],
+    ['uncertain-readiness', 'wait-gitlab-readiness'],
+    ['data', 'verify-restored-gitlab-data'],
+  ]) {
+    const f = fixture(t, mode);
+    const progress = [];
+    await assert.rejects(
+      f.worker.verify(f.options, f.signal, (report) => progress.push(report)),
+      (error) => {
+        assert.equal(error.message, 'restore-rehearsal-failed-at-' + phase);
+        assert.equal(error.cause, f.nativeFailure);
+        return true;
+      },
+    );
+    assert.equal(f.signal.aborted, mode === 'uncertain-readiness');
+    const entries = fs.readdirSync(f.work);
+    assert.equal(entries.length, 1);
+    const [workspace] = entries;
+    assert.match(workspace, /^system-restore-check-[a-f0-9]{32}$/);
+    assert(progress.includes('restore-rehearsal-workspace ' + workspace));
+    assert(!progress.some((entry) => entry.includes(f.work)));
+    assert.equal(fs.readFileSync(path.join(f.work, workspace, 'owner'), 'utf8'), workspace + '\n');
+    if (mode === 'copy') {
+      assert.deepEqual(f.commands, ['image inspect']);
+    } else {
+      assert(f.commands.includes('container rm'));
+    }
+  }
+});
+
+test('uncertain cleanup retains the workspace and the original restore rehearsal failure', async (t) => {
+  if (process.getuid() !== 0) {
+    t.skip('requires namespace root and numeric ownership');
+    return;
+  }
+  const f = fixture(t, 'data-and-cleanup');
+  await assert.rejects(f.worker.verify(f.options), (error) => {
+    assert(error instanceof AggregateError);
+    assert.equal(error.message, 'restore-rehearsal-cleanup-unconfirmed');
+    assert.equal(error.cause, f.nativeFailure);
+    assert.equal(error.errors[0], f.nativeFailure);
+    assert.equal(error.errors[1].message, 'restore-rehearsal-cleanup-unconfirmed');
+    return true;
+  });
+  assert(f.commands.includes('container rm'));
+  assert(f.commands.includes('container ls'));
+  assert.equal(fs.readdirSync(f.work).length, 1);
 });
 
 test('portable restore rehearsal never resolves installed production selectors', async () => {
