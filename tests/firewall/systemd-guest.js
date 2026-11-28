@@ -14,21 +14,33 @@ const guestState = '/var/lib/system-bootstrapper/firewall-fixture';
 const totalBootBudgetMs = 780_000;
 const bootIdleMs = { first: 240_000, second: 180_000 };
 const rebootMarker = 'firewall-systemd-guest-rebooting';
+const legacyRollbackMilestone = 'offline-packages-installed';
+const legacyOperationPrefix = 'firewall-guest legacy-rollback-operation ';
+const legacyRollbackOperations = [
+  'prepare-host', 'verify-fresh-ssh-guard', 'preflight-legacy-owners', 'stage-legacy-inputs',
+  'start-fail2ban', 'seed-unrelated-jail', 'create-foreign-table', 'start-portguard',
+  'read-ban-deadlines', 'review-migration', 'apply-migration', 'verify-temporary-authority',
+  'wait-for-ban-expiry', 'rollback-migration', 'verify-portguard', 'verify-ban-deadlines',
+  'verify-jail-rollback', 'verify-ownership-rollback', 'cleanup-legacy-rollback',
+];
 const milestones = {
-  first: ['first-boot-started', 'offline-packages-installed', 'legacy-rollback-verified', 'enforcing-while-waiting-for-gitlab-logs',
+  first: ['first-boot-started', legacyRollbackMilestone, 'legacy-rollback-verified', 'enforcing-while-waiting-for-gitlab-logs',
     'initial-runtime-ready', 'native-ban-readback', 'rejected-successor-rolled-back', 'accepted-successor-ready',
     'timer-contention-settled', 'rebooting'],
   second: ['second-boot-started', 'reboot-services-ready', 'reboot-history-and-native-unban-verified'],
 };
 const proofFormat = 'system-firewall-host-reboot-v1';
 
-const failureCode = (phase, outcome, milestone) => 'firewall-native-host-' + phase + '-boot-' + outcome + '-after-' + milestone;
+const failureCode = (phase, outcome, milestone, operation) =>
+  'firewall-native-host-' + phase + '-boot-' + outcome + '-after-' + milestone + (operation ? '-during-' + operation : '');
 const failureLine = code => 'Firewall systemd guest boot failure: ' + code;
-const bootFailureCodes = Object.freeze(Object.fromEntries(Object.entries(milestones).flatMap(([phase, markers]) =>
-  ['timeout', 'budget-exhausted', 'canceled', 'failed', 'termination-unconfirmed'].flatMap(outcome => ['no-milestone', ...markers].map(marker => {
-    const code = failureCode(phase, outcome, marker);
-    return [failureLine(code), code];
-  })))));
+const bootFailureCodes = Object.freeze(Object.fromEntries(
+  ['timeout', 'budget-exhausted', 'canceled', 'failed', 'termination-unconfirmed'].flatMap(outcome => [
+    ...Object.entries(milestones).flatMap(([phase, markers]) =>
+      ['no-milestone', ...markers].map(marker => failureCode(phase, outcome, marker))),
+    ...legacyRollbackOperations.map(operation => failureCode('first', outcome, legacyRollbackMilestone, operation)),
+  ]).map(code => [failureLine(code), code]),
+));
 
 function selected(name, kind = 'file') {
   const value = process.env[name];
@@ -132,10 +144,25 @@ function milestoneIndex(phase, line) {
   return milestones[phase].indexOf(name);
 }
 
+function observeBootLine(phase, progress, line) {
+  const index = milestoneIndex(phase, line);
+  if (index > progress.index) {
+    progress.index = index;
+    progress.operation = undefined;
+    return true;
+  }
+  if (phase === 'first' && milestones.first[progress.index] === legacyRollbackMilestone &&
+      line.startsWith(legacyOperationPrefix)) {
+    const operation = line.slice(legacyOperationPrefix.length);
+    if (legacyRollbackOperations.includes(operation)) progress.operation = operation;
+  }
+  return false;
+}
+
 class BootFailure extends Error {
-  constructor(phase, result, marker) {
+  constructor(phase, result, progress) {
     const outcome = result.outcome ?? (result.error?.code === 'ETIMEDOUT' ? 'timeout' : 'failed');
-    super(failureCode(phase, outcome, marker));
+    super(failureCode(phase, outcome, milestones[phase][progress.index] ?? 'no-milestone', progress.operation));
     this.preserveWorkspace = outcome === 'termination-unconfirmed';
     const signal = os.constants.signals[result.signal];
     // Use the confirmed native exit or conventional signal exit status. A
@@ -163,19 +190,20 @@ function bootProof(phase, result) {
       }
     }
   }
-  const index = output.split(/\r?\n/).slice(0, -1).reduce((last, line) => Math.max(last, milestoneIndex(phase, line)), -1);
-  throw new BootFailure(phase, result, milestones[phase][index] ?? 'no-milestone');
+  const progress = { index: -1 };
+  for (const line of output.split(/\r?\n/).slice(0, -1)) observeBootLine(phase, progress, line);
+  throw new BootFailure(phase, result, progress);
 }
 
 async function runBootProcess(phase, binary, args, { cwd, env, deadline, idleMs, signal, onProgress }) {
   const { ManagedChildProcess } = require('../../apps/bootstrapper/dist/common/runtime/managedChild');
   const remaining = Math.ceil(deadline - performance.now());
-  if (remaining <= 0) throw new BootFailure(phase, { outcome: 'budget-exhausted' }, 'no-milestone');
+  const progress = { index: -1 };
+  if (remaining <= 0) throw new BootFailure(phase, { outcome: 'budget-exhausted' }, progress);
   const idle = new AbortController();
   const idleReason = Symbol('boot-idle');
   const cancellation = signal ? AbortSignal.any([signal, idle.signal]) : idle.signal;
   let timer;
-  let latest = -1;
   let partial = '';
   function arm() {
     clearTimeout(timer);
@@ -187,11 +215,9 @@ async function runBootProcess(phase, binary, args, { cwd, env, deadline, idleMs,
     const lines = (partial + chunk.toString('latin1')).split('\n');
     partial = lines.pop();
     for (const row of lines) {
-      const index = milestoneIndex(phase, row.replace(/\r$/, ''));
-      if (index <= latest) continue;
-      latest = index;
+      if (!observeBootLine(phase, progress, row.replace(/\r$/, ''))) continue;
       arm();
-      onProgress?.(milestones[phase][index]);
+      onProgress?.(milestones[phase][progress.index]);
     }
   }
   let output;
@@ -207,7 +233,7 @@ async function runBootProcess(phase, binary, args, { cwd, env, deadline, idleMs,
     if (typeof cause.terminationConfirmed === 'function' && !cause.terminationConfirmed()) outcome = 'termination-unconfirmed';
     const result = { outcome, status: cause.status, signal: cause.signal };
     if (outcome !== 'failed') result.error = cause;
-    throw new BootFailure(phase, result, milestones[phase][latest] ?? 'no-milestone');
+    throw new BootFailure(phase, result, progress);
   } finally {
     clearTimeout(timer);
   }

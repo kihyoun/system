@@ -26,6 +26,7 @@ const deniedPort = 8070;
 const awaitLimit = 40_000;
 const milestone = name => console.log('\nfirewall-guest ' + name + ' at ' +
   fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0] + 's');
+const legacyOperation = name => console.log('\nfirewall-guest legacy-rollback-operation ' + name);
 
 function run(binary, args, options = {}) {
   return execFileSync(binary, args, { encoding: 'utf8', timeout: 65_000, maxBuffer: 2 * 1024 ** 2, ...options }).trim();
@@ -260,6 +261,7 @@ async function verifyUnban(proof) {
 }
 
 async function verifyLegacyRollback() {
+  legacyOperation('preflight-legacy-owners');
   const runtime = successor + '/apps/bootstrapper/dist/modules/firewall';
   const { FirewallKernel } = require(runtime + '/kernel');
   const { FirewallLegacyMigration } = require(runtime + '/legacyMigration');
@@ -357,18 +359,21 @@ async function verifyLegacyRollback() {
   let foreignHandle;
   let candidateHandle;
   try {
+    legacyOperation('stage-legacy-inputs');
     if (madeRulesDirectory) fs.mkdirSync(rulesDir);
     write(unitPath, unitBytes);
     write(rulesPath, ruleBytes);
     write(filterPath, Buffer.from('[Definition]\nfailregex = ^Fixture denied <HOST>$\n'));
     for (const jail of jailNames) write(localState + '/' + jail + '.log', Buffer.alloc(0));
     write(jailPath, jailBytes);
+    legacyOperation('start-fail2ban');
     startedFail2Ban = true;
     systemctl('start', fail2banUnit);
     await until(() => activeJails(legacyF2b).length === jailNames.length, 'private default-socket Fail2Ban jails');
     assert.deepEqual(activeJails(legacyF2b), jailNames);
     const fail2banPid = property(fail2banUnit, 'MainPID');
     assert(Number(fail2banPid) > 1);
+    legacyOperation('seed-unrelated-jail');
     legacyF2b('set', unrelatedJail, 'maxretry', '7');
     legacyF2b('set', unrelatedJail, 'banip', unrelatedBan);
     const ticket = () => legacyF2b('get', unrelatedJail, 'banip', '--with-time');
@@ -381,21 +386,27 @@ async function verifyLegacyRollback() {
       assert.equal(legacyF2b('get', unrelatedJail, 'maxretry'), '7');
       assert.equal(ticket(), originalTicket);
     };
+    legacyOperation('create-foreign-table');
     run('nft', ['-f', '-'], { input: `create table inet ${foreign} { comment "${fixtureOwner}"; }\nadd counter inet ${foreign} untouched\n` });
     const foreignBefore = tableRows(foreign);
     foreignHandle = foreignBefore.find(row => row.table?.name === foreign).table.handle;
+    legacyOperation('start-portguard');
     systemctl('daemon-reload');
     systemctl('enable', '--now', unit);
     assert.equal(property(unit, 'SubState'), 'exited');
+    legacyOperation('read-ban-deadlines');
     const originalDeadline = deadline(longBan);
     const shortDeadline = deadline(shortBan);
+    legacyOperation('review-migration');
     const plan = migration.plan();
     assert.deepEqual(plan.units, [{ unit, enabled: true, active: true }]);
     assert.deepEqual(plan.files.map(file => file.path), [rulesPath, jailPath, unitPath]);
     assert.deepEqual(plan.tables.map(row => row.name), [legacy]);
     assert.deepEqual(plan.jails, [legacy]);
     const refused = Error('fixture-native-legacy-provision-refused');
+    legacyOperation('apply-migration');
     assert.throws(() => migration.apply(plan, service, {}, () => {
+      legacyOperation('verify-temporary-authority');
       assert(!table(legacy));
       const observed = kernel.inspect();
       assert(observed.present && observed.bans.some(ban => ban.address === shortBan));
@@ -406,25 +417,32 @@ async function verifyLegacyRollback() {
       assert.deepEqual(activeJails(legacyF2b), [unrelatedJail]);
       assertUnrelatedJail();
       // Real nftables time advances while the failing provision step settles.
+      legacyOperation('wait-for-ban-expiry');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, shortDeadline - Date.now()) + 1500);
       assert(!kernel.inspect().bans.some(ban => ban.address === shortBan));
+      legacyOperation('rollback-migration');
       throw refused;
     }), error => error === refused);
+    legacyOperation('verify-portguard');
     assert.equal(property(unit, 'ActiveState'), 'active');
     assert.equal(property(unit, 'SubState'), 'exited');
     assert.equal(property(unit, 'ExecMainStatus'), '0');
     assert.equal(systemctl('is-enabled', unit), 'enabled');
+    legacyOperation('verify-ban-deadlines');
     const drift = deadline(longBan) - originalDeadline;
     assert(Math.abs(drift) <= 2500, 'Legacy rollback changed the original ban deadline by ' + drift + ' ms');
     assert(!banElements().some(row => row.elem?.val === shortBan), 'Legacy startup revived an expired ban');
     assert(!kernel.inspect().present);
     assert(!fs.existsSync(retiredRules));
     assert(!fs.existsSync(retiredJail));
+    legacyOperation('verify-jail-rollback');
     assert.deepEqual(activeJails(legacyF2b), jailNames);
     assertUnrelatedJail();
+    legacyOperation('verify-ownership-rollback');
     for (const [filename, bytes] of ownedFiles) assert(sameFile(filename, bytes), filename);
     assert.deepEqual(tableRows(foreign), foreignBefore);
     assert.deepEqual(JSON.parse(fs.readFileSync(store.filename, 'utf8')), emptyState);
+    legacyOperation('cleanup-legacy-rollback');
   } finally {
     if (startedFail2Ban) systemctl('stop', fail2banUnit);
     if (sameFile(unitPath, unitBytes) && ownedFiles.has(unitPath)) systemctl('disable', '--now', unit);
@@ -457,11 +475,13 @@ async function firstBoot() {
     env: { ...process.env, DEBIAN_FRONTEND: 'noninteractive' },
   });
   milestone('offline-packages-installed');
+  legacyOperation('prepare-host');
   systemctl('disable', '--now', 'fail2ban.service');
   fs.mkdirSync(state, { recursive: true, mode: 0o700 });
   fs.writeFileSync(persistence, 'PERSISTENCE_MODE=local\nPERSISTENT_MOUNT=/\nPERSISTENT_DIR=' + live + '\n', { mode: 0o600 });
   addLink();
   run('ufw', ['allow', deniedPort + '/tcp', 'comment', 'original-fixture-rule']);
+  legacyOperation('verify-fresh-ssh-guard');
   assert.throws(() => cli(previous, ['install'], {
     env: { ...process.env, SSH_CONNECTION: `${peer} 53000 ${device} 22` },
   }), /firewall-would-lock-out-ssh/);

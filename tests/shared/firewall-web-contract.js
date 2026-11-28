@@ -536,14 +536,45 @@ test('guest boot result requires a completed QEMU process and fully verified rec
   }
 });
 
+test('guest failure preserves only the in-scope legacy operation on complete serial lines', () => {
+  const { bootProof, bootFailureCodes } = require('../firewall/systemd-guest');
+  const offline = 'firewall-guest offline-packages-installed at 20.00s\r\n';
+  const operation = name => 'firewall-guest legacy-rollback-operation ' + name;
+  const failed = 'firewall-native-host-first-boot-failed-after-';
+  const privateText = 'private-serial-marker';
+  const duringMigration = failed + 'offline-packages-installed-during-apply-migration';
+  assert.equal(bootFailureCodes['Firewall systemd guest boot failure: ' + duringMigration], duringMigration);
+  for (const [phase, stdout, expected] of [
+    ['first', offline + operation('start-fail2ban') + '\r\n' +
+      operation('apply-migration') + '\r\n' + operation('verify-portguard ' + privateText) + '\r\n' +
+      operation(privateText) + '\n' + operation('rollback-migration'), duringMigration],
+    ['first', operation('apply-migration') + '\r\n' + offline, failed + 'offline-packages-installed'],
+    ['first', offline + operation('apply-migration') + '\n' +
+      'firewall-guest legacy-rollback-verified at 30.00s\n' + operation('verify-portguard') + '\n',
+    failed + 'legacy-rollback-verified'],
+    ['second', 'firewall-guest second-boot-started at 1.00s\n' + offline + operation('apply-migration') + '\n',
+      'firewall-native-host-second-boot-failed-after-second-boot-started'],
+  ]) {
+    assert.throws(() => bootProof(phase, { status: 0, stdout }), error => {
+      assert.equal(error.message, expected);
+      assert.equal(error.exitCode, 1);
+      assert(!String(error.stack).includes(privateText));
+      assert(!JSON.stringify(error).includes(privateText));
+      return true;
+    });
+  }
+});
+
 test('native host boot diagnostics survive confirmed Docker exits and candidate receipt replay', async t => {
   const first = 'firewall-native-host-first-boot-timeout-after-no-milestone';
+  const duringMigration = 'firewall-native-host-first-boot-failed-after-offline-packages-installed-during-apply-migration';
   const second = 'firewall-native-host-second-boot-failed-after-reboot-services-ready';
   const previousPath = process.env.PATH;
   const secret = 'private-guest-transport-stderr';
   try {
     for (const [message, outcome, reason, exit] of [
       [first, 'exit 1', first, { exitCode: 1 }],
+      [duringMigration, 'exit 1', duringMigration, { exitCode: 1 }],
       [second, 'exit 143', second, { exitCode: 143 }],
       [second + ' ' + secret, 'exit 7', 'firewall-native-host-reboot-failed', { exitCode: 7 }],
       [first, 'exec sleep 2', 'firewall-native-host-reboot-failed', { systemCode: 'ETIMEDOUT' }],
@@ -611,8 +642,11 @@ test('guest noise cannot sustain an idle boot and the timed-out child is reaped'
     process.on('SIGTERM', () => process.exit(0));
     process.stdout.write('firewall-guest first-boot-started at 1.00s\n');
     process.stdout.write('firewall-guest offline-packages-installed at 2.00s\n');
+    process.stdout.write('firewall-guest legacy-rollback-');
+    setTimeout(() => process.stdout.write('operation start-fail2ban\r\n'), 50);
     setInterval(() => {
       process.stdout.write('untrusted heartbeat\n');
+      process.stdout.write('firewall-guest legacy-rollback-operation start-fail2ban\n');
       process.stdout.write('firewall-guest offline-packages-installed at 3.00s\n');
       process.stdout.write('firewall-guest first-boot-started at 4.00s\n');
       process.stdout.write('firewall-guest second-boot-started at 5.00s\n');
@@ -622,9 +656,13 @@ test('guest noise cannot sustain an idle boot and the timed-out child is reaped'
     }, 200);
     setTimeout(() => process.exit(98), 9000);
   `;
+  const progress = [];
   await assert.rejects(runBootFixture('first', program, {
-    deadline: performance.now() + 7000, idleMs: 1700,
-  }, [pidFile]), { message: 'firewall-native-host-first-boot-timeout-after-offline-packages-installed', exitCode: 1 });
+    deadline: performance.now() + 7000, idleMs: 1700, onProgress: name => progress.push(name),
+  }, [pidFile]), {
+    message: 'firewall-native-host-first-boot-timeout-after-offline-packages-installed-during-start-fail2ban', exitCode: 1,
+  });
+  assert.deepEqual(progress, ['first-boot-started', 'offline-packages-installed']);
   const pid = Number(fs.readFileSync(pidFile, 'utf8'));
   assert(Number.isSafeInteger(pid) && pid > 1);
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
