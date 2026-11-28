@@ -880,7 +880,14 @@ async function verifyRegistryBlob(candidate,input) {
       const manager=jobs[0].runner_manager?.system_id;
       if(typeof manager!=='string'||!/^[rs]_[A-Za-z0-9]{1,128}$/.test(manager)||
         crypto.createHash('sha256').update(manager).digest('hex')!==current.manager)throw Error('recovery-runner-job-manager-mismatch');
-      candidate.evidence.recovery={originalProjectId:expected.projectId,originalRegistryPreserved:true,pipelineId:pipeline.id,jobId:jobs[0].id,syntheticTlsVerified:!input.expected.acme,acmeRenewalVerified:false,privateWizardPinVerified:candidate.privateWizardPinVerified===true,mergeRequestRecoveryVerified:candidate.mergeRequestRecoveryVerified===true,guidedBindingRestored:candidate.guidedBindingRestored===true};
+      // The later registry jobs do not re-observe the restored TLS mode or renewal.
+      const restoredTls=phase==='restored'
+        ? {syntheticTlsVerified:!expected.acme,acmeRenewalVerified:false}
+        : {syntheticTlsVerified:candidate.evidence.recovery?.syntheticTlsVerified,
+          acmeRenewalVerified:candidate.evidence.recovery?.acmeRenewalVerified};
+      candidate.evidence.recovery={originalProjectId:expected.projectId,originalRegistryPreserved:true,pipelineId:pipeline.id,jobId:jobs[0].id,
+        ...restoredTls,privateWizardPinVerified:candidate.privateWizardPinVerified===true,
+        mergeRequestRecoveryVerified:candidate.mergeRequestRecoveryVerified===true,guidedBindingRestored:candidate.guidedBindingRestored===true};
     } finally {await revoke(candidate,auth.token);}
   });
 }

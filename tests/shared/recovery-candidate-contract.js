@@ -1244,13 +1244,15 @@ test('restored runner probe rejects changed registration, credential, image and 
 });
 test('existing recovery phase jobs prove the current manager and commit changed CI after cold rollback',async t=>{
   const cases=[
-    [{},undefined],
+    [{},undefined,'renewed'],
+    [{},undefined,'unrenewed'],
+    [{},undefined,'synthetic'],
     [{runner_manager:{system_id:'s_oldmanager'}},'recovery-runner-job-manager-mismatch'],
     [{runner_manager:{system_id:'private invalid manager'}},'recovery-runner-job-manager-mismatch'],
     [{runner_manager:null},'recovery-runner-job-manager-mismatch'],
     [{runner:{id:57}},'restored-registry-job-not-successful'],
   ];
-  for(const [index,[change,code]]of cases.entries())await t.test(String(index),async t=>{
+  for(const [index,[change,code,tls]]of cases.entries())await t.test(tls||String(index),async t=>{
     const f=runnerFixture(t),current=await recovery.runnerIdentity(f.candidate),requests=[];
     f.candidate.restoredRunnerIdentity=current;f.candidate.evidence={projectId:12,pipelineId:34};
     const expected={...f.candidate.spec.restore.expected,runnerIdentity:{...current,manager:'c'.repeat(64)},branch:'main',imageCommit:'e'.repeat(40)};
@@ -1271,10 +1273,24 @@ test('existing recovery phase jobs prove the current manager and commit changed 
     const run=()=>recovery.verifyRegistryBlob(f.candidate,{expected});
     if(code){await assert.rejects(run,{message:code});assert.equal(f.candidate.evidence.recovery,undefined);assert.equal(require('./stage-diagnostics').failureReason(code),code);}
     else {
-      await run();assert.equal(f.candidate.evidence.recovery.jobId,45);assert.equal(f.candidate.evidence.recovery.pipelineId,35);
+      const synthetic=tls==='synthetic',renewed=tls==='renewed';
+      await recovery.verifyRegistryBlob(f.candidate,{expected:synthetic?expected:{...expected,acme:{verified:true}}});
+      assert.equal(f.candidate.evidence.recovery.jobId,45);assert.equal(f.candidate.evidence.recovery.pipelineId,35);
+      assert.equal(f.candidate.evidence.recovery.syntheticTlsVerified,synthetic);
+      assert.equal(f.candidate.evidence.recovery.acmeRenewalVerified,false);
+      // Renewal records these facts before the migration and rollback jobs.
+      if(renewed){
+        f.candidate.acmeRenewalVerified=true;
+        f.candidate.evidence.recovery.acmeRenewalVerified=true;
+      }
       await recovery.verifyRegistryBlob(f.candidate,{expected,phase:'upgraded'});
+      assert.equal(f.candidate.evidence.recovery.jobId,46);assert.equal(f.candidate.evidence.recovery.pipelineId,36);
+      assert.equal(f.candidate.evidence.recovery.syntheticTlsVerified,synthetic);
+      assert.equal(f.candidate.evidence.recovery.acmeRenewalVerified,renewed);
       content=writes[0]; // The database checkpoint restores the earlier CI file.
       await recovery.verifyRegistryBlob(f.candidate,{expected,phase:'rollback'});
+      assert.equal(f.candidate.evidence.recovery.syntheticTlsVerified,synthetic);
+      assert.equal(f.candidate.evidence.recovery.acmeRenewalVerified,renewed);
       assert.deepEqual(writes.map(value=>value.split('\n')[0]),['# Recovery Registry proof: restored','# Recovery Registry proof: upgraded','# Recovery Registry proof: rollback']);
       for(const value of writes)assert(value.includes('$CI_REGISTRY_IMAGE/probe:'+expected.imageCommit));
       assert.equal(f.candidate.evidence.recovery.jobId,47);assert.equal(f.candidate.evidence.recovery.pipelineId,37);
@@ -1377,5 +1393,39 @@ test('restored registry proof permits only declared phase image transitions and 
     f.candidate.api=async()=>{called=true;throw Error('must not mutate GitLab');};
     await assert.rejects(()=>recovery.verifyRegistryBlob(f.candidate,{phase}),{message:'restored-registry-job-not-successful'});
     assert.equal(called,false);
+  }
+});
+
+test('after-script cleanup keeps typed recovery evidence identically to the frozen receipt',t=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'candidate-recovery-receipt-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const {recover}=require('./disposable-candidate');
+  const {cleanupAll}=require('../e2e/candidate');
+  const frozenRecovery={
+    originalProjectId:12,originalRegistryPreserved:true,pipelineId:35,jobId:45,
+    syntheticTlsVerified:false,acmeRenewalVerified:true,privateWizardPinVerified:false,
+    mergeRequestRecoveryVerified:true,guidedBindingRestored:true,
+  };
+  const summaryRecovery={
+    runId:'a'.repeat(24),backupOnly:true,originalHostRemoved:true,localLiveVerified:true,
+    externalSeedRestored:true,backupDetached:false,applicationAliasesVerified:true,
+  };
+  for(const [runId,recovery] of [['a'.repeat(24),frozenRecovery],['b'.repeat(24),summaryRecovery]]){
+    const report=path.join(directory,runId);
+    fs.mkdirSync(report);
+    fs.writeFileSync(path.join(report,'results.json'),JSON.stringify({runId,resources:[],results:[],
+      evidence:{recovery:{...recovery,private:'private-fixture-value'}}}));
+  }
+  assert(cleanupAll(directory,{recover:receipt=>recover(receipt,()=>assert.fail('unexpected owned transport'))}));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory,'a'.repeat(24),'results.json'))).evidence.recovery,frozenRecovery);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory,'b'.repeat(24),'results.json'))).evidence.recovery,summaryRecovery);
+
+  const read=recovery=>recover({runId:'a'.repeat(24),resources:[],evidence:{recovery}}).evidence?.recovery;
+  assert.deepEqual(read({acmeRenewalVerified:false}),{acmeRenewalVerified:false});
+  assert.equal(read(undefined),undefined);
+  for(const value of [0,-1,1.4,Number.MAX_SAFE_INTEGER+1,'1','private',{},null]){
+    assert.deepEqual(read({originalProjectId:value,pipelineId:value,jobId:value,originalRegistryPreserved:'true',
+      externalSeedRestored:1,localLiveVerified:'private',backupDetached:{},applicationAliasesVerified:null,
+      acmeRenewalVerified:true}),{acmeRenewalVerified:true});
   }
 });

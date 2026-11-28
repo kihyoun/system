@@ -694,8 +694,16 @@ function recover(report,exec=docker) {
       ...(Number.isFinite(job.queuedSeconds)?{queuedSeconds:job.queuedSeconds}:{}),
       ...(jobDiagnostics.sanitize(job.diagnostics)?{diagnostics:jobDiagnostics.sanitize(job.diagnostics)}:{})}));
   if(report.evidence?.recovery) {
-    const recovery={};if(/^[a-f0-9]{24}$/.test(report.evidence.recovery.runId||''))recovery.runId=report.evidence.recovery.runId;
-    for(const key of ['backupOnly','originalHostRemoved','syntheticTlsVerified','acmeRenewalVerified','privateWizardPinVerified','mergeRequestRecoveryVerified','guidedBindingRestored'])if(typeof report.evidence.recovery[key]==='boolean')recovery[key]=report.evidence.recovery[key];
+    const source=report.evidence.recovery,recovery={};
+    if(typeof source.runId==='string'&&/^[a-f0-9]{24}$/.test(source.runId))recovery.runId=source.runId;
+    for(const key of ['originalProjectId','pipelineId','jobId']) {
+      if(Number.isSafeInteger(source[key])&&source[key]>0)recovery[key]=source[key];
+    }
+    for(const key of ['backupOnly','originalHostRemoved','originalRegistryPreserved','syntheticTlsVerified','acmeRenewalVerified',
+      'privateWizardPinVerified','mergeRequestRecoveryVerified','guidedBindingRestored','localLiveVerified',
+      'externalSeedRestored','backupDetached','applicationAliasesVerified']) {
+      if(typeof source[key]==='boolean')recovery[key]=source[key];
+    }
     if(Object.keys(recovery).length)evidence.recovery=recovery;
   }
   if(report.evidence?.selectedRestore){
