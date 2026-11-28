@@ -5,6 +5,8 @@ const recovery=require('./recovery');
 const {migrationWorkload,representativeEvidence:sanitize}=require('../../apps/bootstrapper/dist/modules/release/storageMigrationEvidence');
 const {objects,objectBytes,maxKiBps,interruptedKiBps,interruptionMilliseconds,boundedTransferMilliseconds,format}=migrationWorkload;
 const totalBytes=objects*objectBytes, requiredFreeBytes=16*1024**3, requestMilliseconds=180000;
+const invalidPackage='representative-migration-package-identity-invalid';
+const unverifiedCapacity='representative-migration-capacity-unverified';
 
 function owned(candidate){
   if(candidate.spec.representativeMigration!==true||candidate.spec.gitlabUpgradeAcceptance!==true||
@@ -80,10 +82,21 @@ async function packageTransfer(input,emit=value=>process.stdout.write(JSON.strin
   return proof;
 }
 
+function decodeReply(raw,reason){
+  if(typeof raw!=='string'||Buffer.byteLength(raw)>1024)throw Error(reason);
+  let value;
+  try{value=JSON.parse(raw);}catch{throw Error(reason);}
+  if(!value||typeof value!=='object'||Array.isArray(value))throw Error(reason);
+  return value;
+}
+
+function validObservation(row){
+  return row?.bytes===objectBytes&&typeof row.sha256==='string'&&/^[a-f0-9]{64}$/.test(row.sha256);
+}
+
 function validateObservations(rows){
-  if(!Array.isArray(rows)||rows.length!==objects||
-    rows.some(row=>!row||row.bytes!==objectBytes||!/^[a-f0-9]{64}$/.test(row.sha256||''))||
-    new Set(rows.map(row=>row.sha256)).size!==objects)throw Error('representative-migration-package-identity-invalid');
+  if(!Array.isArray(rows)||rows.length!==objects||!rows.every(validObservation)||
+    new Set(rows.map(row=>row.sha256)).size!==objects)throw Error(invalidPackage);
   return rows.map(({bytes,sha256})=>({bytes,sha256}));
 }
 
@@ -131,7 +144,9 @@ async function data(candidate,expected,method,ports={}){
           timeout:requestMilliseconds+10000,boundedTransport:true}).catch(error=>{
           throw transportFailure(error,outcome=>'representative-migration-package-'+direction+'-'+outcome);
         });
-      rows.push(JSON.parse(raw));
+      const observation=decodeReply(raw,invalidPackage);
+      if(!validObservation(observation))throw Error(invalidPackage);
+      rows.push(observation);
     }
     return validateObservations(rows);
   }catch(error){
@@ -152,10 +167,12 @@ async function data(candidate,expected,method,ports={}){
 async function prepare(candidate,expected,ports={}){
   owned(candidate);
   const node=ports.node||recovery.node;
-  const capacity=JSON.parse(await node(candidate,admission,{required:requiredFreeBytes},{timeout:10000,boundedTransport:true}).catch(error=>{
-    throw transportFailure(error,()=> 'representative-migration-capacity-unverified');
-  }));
-  if(capacity.admitted!==true)throw Error('representative-migration-capacity-below-floor');
+  const raw=await node(candidate,admission,{required:requiredFreeBytes},{timeout:10000,boundedTransport:true}).catch(error=>{
+    throw transportFailure(error,()=>unverifiedCapacity);
+  });
+  const {admitted}=decodeReply(raw,unverifiedCapacity);
+  if(typeof admitted!=='boolean')throw Error(unverifiedCapacity);
+  if(!admitted)throw Error('representative-migration-capacity-below-floor');
   return data(candidate,expected,'PUT',ports);
 }
 

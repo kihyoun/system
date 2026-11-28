@@ -239,6 +239,40 @@ test('representative preflight keeps status and cancellation survives failed rev
     reason:'candidate-overall-timeout',systemCode:'ETIMEDOUT',fixtureCleanup:'unverified'});
 });
 
+test('representative adapter rejects malformed private output before exposing it to callers or receipts',async()=>{
+  const {workload,dataset}=representativeFixture(),name='gitlab-upgrade-representative-data';
+  const marker='private-adapter-reply',expected={projectId:1};
+  const failure=(candidate,action,reason,details={})=>assert.rejects(candidate.stage(name,action),error=>{
+    assert.equal(error.message,reason);
+    assert(![error.stack,error.cause?.stack,JSON.stringify(error)].some(text=>text?.includes(marker.slice(0,10))));
+    assert.deepEqual(candidate.results,[{name,status:'failed',milliseconds:0,reason,...details}]);
+    return true;
+  });
+  for(const raw of [marker,'{"admitted":"false"}','null',JSON.stringify({admitted:true,pad:marker.repeat(100)})]){
+    const candidate=transportCandidate();
+    await failure(candidate,()=>workload.prepare(candidate,expected,{
+      node:async()=>raw,rootToken:async()=>assert.fail('unverified capacity must block credentials'),
+      revoke:async()=>assert.fail('no token was acquired')
+    }),'representative-migration-capacity-unverified');
+  }
+  for(const raw of [marker,JSON.stringify({...dataset[0],sha256:[dataset[0].sha256]}),
+    JSON.stringify({...dataset[0],pad:marker.repeat(100)})]){
+    const candidate=transportCandidate();
+    let transfers=0,revoked=0;
+    candidate.exec=args=>{
+      const identity=ownedTransport(candidate,args);
+      if(identity)return identity;
+      transfers++;
+      return raw;
+    };
+    await failure(candidate,()=>workload.verify(candidate,expected,dataset,{
+      rootToken:async()=>({token:'fixture-token'}),revoke:async()=>{revoked++;throw Error(marker);}
+    }),'representative-migration-package-identity-invalid',{fixtureCleanup:'unverified'});
+    assert.equal(transfers,1);
+    assert.equal(revoked,1);
+  }
+});
+
 test('representative bytes are checked around native interruption, migration and cold rollback',async()=>{
   const {candidate,dependencies}=fixture(), {dataset,transfer,interruption}=representativeFixture();
   candidate.spec.representativeMigration=true;
