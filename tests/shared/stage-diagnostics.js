@@ -51,6 +51,7 @@ const cleanupStages = new Set([
   'gitlab-upgrade-representative-interrupted-checkpoint',
   'gitlab-upgrade-migrated-data',
   'gitlab-upgrade-restored-checkpoint',
+  'selected-pair-isolated-restore',
 ]);
 const seedPairReason = (operation, failure) => 'recovery-seed-pair-' + operation + '-' + failure;
 const seedPairFailureCodes = Object.fromEntries([
@@ -63,6 +64,12 @@ const seedPairFailureReasons = [
   ...['snapshot-inventory', 'manifest-identity', 'download', 'descriptor', 'archive-digest']
     .map(operation => seedPairReason(operation, 'proof-invalid')),
 ];
+const selectedRestoreReason = (operation, failure) => 'selected-restore-rehearsal-' + operation + '-' + failure;
+const selectedRestoreFailureCodes = Object.fromEntries([
+  ...['verify-pair', 'restore-files', 'start-isolated-gitlab', 'wait-gitlab-readiness', 'verify-restored-gitlab-data']
+    .map(phase => 'restore-rehearsal-failed-at-' + phase),
+  'restore-rehearsal-cleanup-unconfirmed',
+].map(reason => ['System Bootstrapper: ' + reason, reason]));
 const REASONS = new Set([
   'candidate-build-metadata-required',
   'routed-controller-version-mismatch',
@@ -445,6 +452,12 @@ const REASONS = new Set([
   'recovery-seed-pair-failed',
   ...seedPairFailureReasons,
   'recovery-seed-archive-failed',
+  'selected-restore-rehearsal-input-invalid',
+  'selected-recovery-data-unverified',
+  'selected-recovery-image-mismatch',
+  ...Object.values(selectedRestoreFailureCodes),
+  ...['input-staging', 'verify', 'input-cleanup'].flatMap(operation =>
+    ['transport-failed', 'unrecognized-exit'].map(failure => selectedRestoreReason(operation, failure))),
   'harvest-missing-source',
   'harvest-incomplete-restore',
   'harvest-operation-locked',
@@ -484,4 +497,5 @@ function fixtureCleanupDetails(value,stage) {
   return value==='unverified'&&cleanupStages.has(stage)?{fixtureCleanup:'unverified'}:{};
 }
 module.exports={failureReason,stageCommandFailure,fixtureCleanupDetails,operationalCliTransportReasons,
-  firewallWebPhases,firewallWebReason,firewallWebMarkers,seedPairReason,seedPairFailureCodes,seedPairFailureReasons};
+  firewallWebPhases,firewallWebReason,firewallWebMarkers,seedPairReason,seedPairFailureCodes,seedPairFailureReasons,
+  selectedRestoreReason,selectedRestoreFailureCodes};

@@ -7,7 +7,8 @@ const os=require('os');
 const crypto=require('crypto');
 const {isDeepStrictEqual}=require('node:util');
 const {signature,configurationValues}=require('../shared/disposable-candidate');
-const {stageCommandFailure,seedPairReason,seedPairFailureCodes,seedPairFailureReasons}=require('../shared/stage-diagnostics');
+const {stageCommandFailure,seedPairReason,seedPairFailureCodes,seedPairFailureReasons,
+  selectedRestoreReason,selectedRestoreFailureCodes}=require('../shared/stage-diagnostics');
 const BASE='/recovered-data/platform';
 const storage=require('./local-storage');
 const SEED=storage.SEED;
@@ -495,28 +496,53 @@ async function selectedRestore(candidate,input) {
   if (!/^[a-f0-9]{24}$/.test(candidate.id) || !input.pairDescriptor || !/^[a-f0-9]{40}$/.test(input.expected?.head || '')) throw Error('selected-restore-rehearsal-input-invalid');
   const stage='/candidate-restore-check-'+candidate.id;
   const call=(...args)=>candidate.call(['exec',candidate.daemon,...args]);
-  await call('mkdir','-m','700',stage);
-  await call('mkdir','-m','700',stage+'/inputs',stage+'/scratch');
+  const command=async(operation,action,codes)=>{
+    try{return await action();}catch(error){
+      if(deadlineFailures.includes(error?.message))throw error;
+      throw stageCommandFailure(error,operation,selectedRestoreReason,codes);
+    }
+  };
+  await command('input-staging',async()=>{
+    await call('mkdir','-m','700',stage);
+    await call('mkdir','-m','700',stage+'/inputs',stage+'/scratch');
+  });
+  let primary;
   try {
-    await candidate.call(['exec','-i',candidate.daemon,'tee',stage+'/inputs/pair.json'],{input:JSON.stringify(input.pairDescriptor),maxBuffer:16384});
-    await candidate.call(['exec','-i',candidate.daemon,'dd','of='+stage+'/inputs/backup.zip'],{inputFile:input.configArchive});
-    await call('chmod','600',stage+'/inputs/pair.json',stage+'/inputs/backup.zip');
-    const result=JSON.parse(await candidate.inner(['run','--rm','--network','none','--read-only','--tmpfs','/tmp',
+    await command('input-staging',async()=>{
+      await candidate.call(['exec','-i',candidate.daemon,'tee',stage+'/inputs/pair.json'],{input:JSON.stringify(input.pairDescriptor),maxBuffer:16384});
+      await candidate.call(['exec','-i',candidate.daemon,'dd','of='+stage+'/inputs/backup.zip'],{inputFile:input.configArchive});
+      await call('chmod','600',stage+'/inputs/pair.json',stage+'/inputs/backup.zip');
+    });
+    const output=await command('verify',()=>candidate.inner(['run','--rm','--network','none','--read-only','--tmpfs','/tmp',
       '--mount','type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock',
       '--mount','type=bind,src='+SEED+',dst=/chosen-seed,readonly',
       '--mount','type=bind,src='+stage+'/inputs,dst=/chosen-inputs,readonly',
       '--mount','type=bind,src='+stage+'/scratch,dst='+stage+'/scratch',
       '--entrypoint','node','system-candidate:under-test','/system/dist/cli/main.js','backup','verify-restore',
       '--descriptor','/chosen-inputs/pair.json','--configuration','/chosen-inputs/backup.zip','--seed','/chosen-seed','--work-dir',stage+'/scratch',
-      '--project',input.expected.path,'--commit',input.expected.head,'--json'],{timeout:candidate.deadline-candidate.now()}));
-    if(result.operation!==input.pairDescriptor.operation || result.configurationSha256!==input.configHash || result.manifestSha256!==input.pairDescriptor.seed.manifestSha256 ||
+      '--project',input.expected.path,'--commit',input.expected.head,'--json'],
+    {timeout:candidate.deadline-candidate.now(),failureCodes:selectedRestoreFailureCodes}),selectedRestoreFailureCodes);
+    let result;
+    try{result=JSON.parse(output);}catch{throw Error('selected-recovery-data-unverified');}
+    if(result?.operation!==input.pairDescriptor.operation || result.configurationSha256!==input.configHash || result.manifestSha256!==input.pairDescriptor.seed.manifestSha256 ||
       result.ready!==true || result.data?.revisionVerified!==true || !(result.data.mergeRequests>0) || !(result.data.runners>0))throw Error('selected-recovery-data-unverified');
     if(result.gitlabImageId!==input.pairDescriptor.seed.gitlabImageId)throw Error('selected-recovery-image-mismatch');
     candidate.evidence.selectedRestore={configurationSha256:result.configurationSha256,manifestSha256:result.manifestSha256,
       gitlabImageId:result.gitlabImageId,ready:true,revisionVerified:true};
+  } catch(error) {
+    primary=error;
+    throw error;
   } finally {
     // The scoped candidate daemon owns both the copy and its workspace. Candidate teardown removes unsuccessful runs.
-    await call('rm','-f',stage+'/inputs/backup.zip',stage+'/inputs/pair.json');
+    try{
+      await command('input-cleanup',()=>call('rm','-f',stage+'/inputs/backup.zip',stage+'/inputs/pair.json'));
+    }catch(cleanup){
+      if(!primary)throw cleanup;
+      throw Object.assign(new AggregateError([primary,cleanup],primary.message,{cause:primary}),{
+        exitCode:primary.exitCode,systemCode:primary.systemCode,noRetry:primary.noRetry,
+        uncertain:primary.uncertain,fixtureCleanup:'unverified'
+      });
+    }
   }
 }
 
@@ -916,4 +942,4 @@ async function run(original,reportDirectory,dependencies={}) {
   }
 }
 module.exports={runnerIdentity,assertRunnerIdentity,capture,bootstrapRestore,verifyRestore,verifyServiceIdentity,verifyPrivateWizard,verifyRegistryBlob,run,exporter,tlsProbe,httpProbe,verifyAliasRouting,verifyAliasLifecycle,syncFetch,hashFile,updateConfiguration,privateWizardDescriptor,recordIdentity,registryTag,verifyConfiguration,readyResponse,captureSeed,HARVEST_FAILURE_CODES,SEED_RESTORE_FAILURE_CODES,BASE,SEED,WIZARD_ALIAS,ALIAS_ROUTE};
-Object.assign(module.exports,{node,rootToken,revoke});
+Object.assign(module.exports,{node,rootToken,revoke,selectedRestore});

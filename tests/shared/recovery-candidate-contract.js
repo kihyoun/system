@@ -15,6 +15,103 @@ function fixture(t) {
   fs.writeFileSync(seedArchive,Buffer.from([17,0,128,33]),{mode:0o600});
   return {directory,configArchive,seedArchive,configHash:recovery.hashFile(configArchive),seedHash:recovery.hashFile(seedArchive),base:recovery.BASE,seed:recovery.SEED,expected:{}};
 }
+function selectedPairFixture(t){
+  const {Candidate}=require('./disposable-candidate');
+  const input=fixture(t),calls=[];
+  const seed={manifestSha256:'b'.repeat(64),gitlabImageId:'sha256:'+'c'.repeat(64)};
+  input.pairDescriptor={operation:'d'.repeat(32),seed};
+  input.expected={path:'root/project',head:'e'.repeat(40)};
+  const result={operation:input.pairDescriptor.operation,configurationSha256:input.configHash,
+    manifestSha256:seed.manifestSha256,gitlabImageId:seed.gitlabImageId,ready:true,
+    data:{revisionVerified:true,mergeRequests:1,runners:1}};
+  const candidate={id:'a'.repeat(24),daemon:'owned-daemon',deadline:200000,now:()=>0,
+    stage:Candidate.prototype.stage,checkpoint(){},results:[],evidence:{},
+    async call(args,options){calls.push({args,options});},
+    async inner(args,options){calls.push({args,options});return JSON.stringify(result);}
+  };
+  const run=()=>candidate.stage('selected-pair-isolated-restore',()=>recovery.selectedRestore(candidate,input));
+  return {input,candidate,calls,result,run};
+}
+
+test('selected restore preserves a confirmed primary rejection when exact input cleanup also fails',async t=>{
+  const {candidate,calls,run}=selectedPairFixture(t);
+  const reason='restore-rehearsal-failed-at-verify-pair',secret='private-selected-restore-cleanup';
+  const original=candidate.call;
+  candidate.call=async(args,options)=>{
+    await original(args,options);
+    if(args[2]==='rm')throw Object.assign(Error(secret),{systemCode:'EACCES'});
+  };
+  candidate.inner=async()=>{throw Object.assign(Error(reason),{exitCode:1});};
+  await assert.rejects(run(),error=>{
+    assert.deepEqual([error.message,error.exitCode,error.fixtureCleanup],[reason,1,'unverified']);
+    assert.equal(error.cause.message,reason);
+    assert.equal(error.errors[1].systemCode,'EACCES');
+    return true;
+  });
+  const target='/candidate-restore-check-'+candidate.id+'/inputs';
+  assert.deepEqual(calls.at(-1).args,['exec',candidate.daemon,'rm','-f',target+'/backup.zip',target+'/pair.json']);
+  assert.deepEqual(candidate.results,[{name:'selected-pair-isolated-restore',status:'failed',milliseconds:0,
+    reason,exitCode:1,fixtureCleanup:'unverified'}]);
+  const {recover}=require('./disposable-candidate');
+  assert.deepEqual(recover({runId:candidate.id,resources:[],results:candidate.results}).results,candidate.results);
+  assert(!JSON.stringify(candidate.results).includes(secret));
+});
+
+test('selected restore records only exact compiled CLI marks on a confirmed exit 1',async t=>{
+  const {Candidate,recover}=require('./disposable-candidate');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'selected-restore-transport-'));
+  const prior=process.env.PATH;
+  t.after(()=>{process.env.PATH=prior;fs.rmSync(directory,{recursive:true,force:true});});
+  process.env.PATH=directory;
+  const digest='sha256:'+'e'.repeat(64),secret='private-restore-output';
+  const execute=new Candidate({daemonImage:'docker:dind@'+digest,
+    example:fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8'),
+    images:Object.fromEntries(['candidate','wizard','gitlab','runner','nginx'].map(role=>[role,{id:digest,archive:path.join(directory,role)}]))}).exec;
+  const phaseReasons=['verify-pair','restore-files','start-isolated-gitlab','wait-gitlab-readiness','verify-restored-gitlab-data']
+    .map(phase=>'restore-rehearsal-failed-at-'+phase);
+  phaseReasons.push('restore-rehearsal-cleanup-unconfirmed');
+  for(const [line,mode,reason,details]of [
+    ...phaseReasons.map(reason=>['System Bootstrapper: '+reason,'1',reason,{exitCode:1}]),
+    ['System Bootstrapper: '+phaseReasons[0],'7','selected-restore-rehearsal-verify-unrecognized-exit',{exitCode:7}],
+    ['System Bootstrapper: '+phaseReasons[0]+' '+secret,'1','selected-restore-rehearsal-verify-unrecognized-exit',{exitCode:1}],
+    ['System Bootstrapper: '+phaseReasons[0],'timeout','selected-restore-rehearsal-verify-transport-failed',{systemCode:'ETIMEDOUT'}],
+    [secret,'0','selected-recovery-data-unverified',{}]
+  ]){
+    const {candidate,run,calls}=selectedPairFixture(t);
+    const instruction=mode==='timeout'?'setInterval(()=>{},1000)':'process.exitCode='+mode;
+    fs.writeFileSync(path.join(directory,'docker'),'#!'+process.execPath+'\n'+
+      'process.stdout.write('+JSON.stringify(secret)+');process.stderr.write('+
+      JSON.stringify(line+'\n'+secret+'\n')+');'+instruction+';\n',{mode:0o700});
+    candidate.inner=(args,options)=>{
+      assert.deepEqual(args.slice(-7),['--work-dir','/candidate-restore-check-'+candidate.id+'/scratch',
+        '--project','root/project','--commit','e'.repeat(40),'--json']);
+      assert.equal(options.timeout,candidate.deadline);
+      return execute(['exec','-i',candidate.daemon,'docker',...args],{...options,timeout:mode==='timeout'?250:5000});
+    };
+    await assert.rejects(run(),error=>{
+      assert.equal(error.message,reason);
+      assert(!String(error.stack).includes(secret));
+      return true;
+    });
+    assert.equal(calls.at(-1).args[2],'rm');
+    const receipt=recover({runId:candidate.id,resources:[],results:candidate.results});
+    assert.deepEqual(receipt.results,[{name:'selected-pair-isolated-restore',status:'failed',milliseconds:0,reason,...details}]);
+    assert(!JSON.stringify(receipt.results).includes(secret));
+  }
+});
+
+test('selected restore keeps existing private mounts, evidence and exact input permissions',async t=>{
+  const {candidate,run,calls,result}=selectedPairFixture(t);
+  await run();
+  const target='/candidate-restore-check-'+candidate.id;
+  const [{args:verify}]=calls.filter(({args})=>args[0]==='run');
+  assert(verify.includes('--read-only')&&verify.includes('type=bind,src='+target+'/inputs,dst=/chosen-inputs,readonly'));
+  assert.deepEqual(calls.find(({args})=>args[2]==='chmod').args,
+    ['exec',candidate.daemon,'chmod','600',target+'/inputs/pair.json',target+'/inputs/backup.zip']);
+  assert.deepEqual(candidate.evidence.selectedRestore,{configurationSha256:result.configurationSha256,
+    manifestSha256:result.manifestSha256,gitlabImageId:result.gitlabImageId,ready:true,revisionVerified:true});
+});
+
 function original() {
   const events=[];
   return {id:'a'.repeat(24),deadline:12345,spec:{images:{}},secrets:{user:'oracle-only',password:'private-oracle'},evidence:{},events,canceled:false,
