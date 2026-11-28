@@ -151,7 +151,7 @@ test('native capture exports validated portable preview intent without server ID
 
 const { environmentHash } = require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaBinding');
 const { record } = require('../../apps/bootstrapper/dist/modules/project-lifecycle/state');
-const { readBackupPair } = require('../../apps/bootstrapper/dist/modules/storage/backupPair');
+const { readBackupConfiguration, readBackupPair } = require('../../apps/bootstrapper/dist/modules/storage/backupPair');
 const { ConfigurationBackupArchive } = require('../../apps/bootstrapper/dist/common/runtime/configurationBackupArchive');
 
 function configureManagedBeta(state) {
@@ -216,5 +216,28 @@ test('a coordinated exporter that omits only the captured binding cannot declare
   assert.equal(status.state, 'partial');
   assert.equal(status.configuration.status, 'unavailable');
   assert.equal(backup.completed(options.seed).generation, 'new');
-  assert(!fs.existsSync(path.join(backup.directory(options.state, options.id), 'bootstrapper.zip')));
+  assert.throws(() => readBackupConfiguration(options.state, options.id), /configuration-backup-unavailable/);
+  assert.throws(() => readBackupPair(options.state, options.id, options.seed), /configuration-backup-unavailable/);
+}));
+
+test('native capture rejects a symlink at the canonical binding path without reading through it', () => fixture(options => {
+  const managed = configureManagedBeta(options.state);
+  const foreign = path.join(options.state, 'foreign-bindings.json');
+  fs.renameSync(managed.filename, foreign);
+  fs.symlinkSync(foreign, managed.filename);
+  const reads = [];
+  const original = fs.openSync;
+  fs.openSync = (filename, flags, ...args) => {
+    if (filename === foreign || filename === managed.filename) reads.push({ filename, flags });
+    return original(filename, flags, ...args);
+  };
+  try {
+    assert.throws(() => backup.capture(options.state), /unsafe-system-beta-binding/);
+  } finally {
+    fs.openSync = original;
+  }
+  assert(reads.every(({ filename, flags }) =>
+    filename === managed.filename && typeof flags === 'number' && flags & fs.constants.O_NOFOLLOW));
+  assert.equal(fs.readlinkSync(managed.filename), foreign);
+  assert.equal(fs.readFileSync(foreign, 'utf8'), managed.bindingText);
 }));

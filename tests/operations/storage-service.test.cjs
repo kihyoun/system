@@ -44,6 +44,7 @@ test('fresh configuration import retains environment lease and rejects overwrite
 const { checksum, pairedZip, readyFixture, managedBetaFixture } = require('../shared/coordinated-backup-fixture');
 const { environmentHash } = require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaBinding');
 const { record } = require('../../apps/bootstrapper/dist/modules/project-lifecycle/state');
+const { readReceipt } = require('../../apps/bootstrapper/dist/modules/project-workflow/projectWorkflow');
 const { verifyBackupZip } = require('../../apps/bootstrapper/dist/modules/storage/backupPair');
 
 function boundConfiguration(t) {
@@ -86,10 +87,15 @@ test('native import preserves the existing binding and refuses a conflicting res
   const ordinary = boundConfiguration(t);
   fs.writeFileSync(path.join(ordinary.projects, '.wizard.env'), ordinary.managed.wizardEnv, { mode: 0o600 });
   fs.writeFileSync(ordinary.bindingFile, ordinary.managed.bindingText, { mode: 0o600 });
+  const unrelated = path.join(ordinary.projects, '.wizard.env.system-review.json');
+  fs.writeFileSync(unrelated, 'unrelated sibling record', { mode: 0o600 });
   const owner = fs.statSync(ordinary.bindingFile);
+  const unrelatedOwner = fs.statSync(unrelated);
   importFreshConfiguration(ordinary.archive, ordinary.state);
   assert.equal(fs.readFileSync(ordinary.bindingFile, 'utf8'), ordinary.managed.bindingText);
   assert.equal(fs.statSync(ordinary.bindingFile).ino, owner.ino);
+  assert.equal(fs.readFileSync(unrelated, 'utf8'), 'unrelated sibling record');
+  assert.equal(fs.statSync(unrelated).ino, unrelatedOwner.ino);
 
   const conflict = boundConfiguration(t);
   fs.writeFileSync(path.join(conflict.projects, '.wizard.env'), conflict.managed.wizardEnv, { mode: 0o600 });
@@ -100,6 +106,27 @@ test('native import preserves the existing binding and refuses a conflicting res
   assert.equal(fs.readFileSync(conflict.bindingFile, 'utf8'), retained);
   assert.equal(fs.readFileSync(path.join(conflict.projects, '.wizard.env'), 'utf8'), conflict.managed.wizardEnv);
   assert(!fs.existsSync(path.join(conflict.state, '.docker.env')));
+});
+
+test('matched import refuses to overwrite a foreign managed Wizard deployment record before publishing main', t => {
+  const bound = boundConfiguration(t);
+  const existing = readReceipt(bound.managed.wizardEnv);
+  const beta = existing.wizardWorkflow.environments.deployments.beta;
+  beta.tombstone = { ...beta.tombstone, pipelineId: 21 };
+  beta.lastPipelineId = 21;
+  beta.stoppedThroughPipelineId = 21;
+  const retained = bound.managed.wizardEnv.replace(/^# BOOTSTRAPPER_PROJECT=.*$/m,
+    '# BOOTSTRAPPER_PROJECT=' + Buffer.from(JSON.stringify(existing)).toString('base64'));
+  const wizard = path.join(bound.projects, '.wizard.env');
+  const unrelated = path.join(bound.projects, '.wizard.env.system-review.json');
+  fs.writeFileSync(wizard, retained, { mode: 0o600 });
+  fs.writeFileSync(unrelated, 'foreign sibling', { mode: 0o600 });
+  assert.throws(() => importFreshConfiguration(bound.archive, bound.state, undefined, bound.selection),
+    /restore-system-beta-binding-conflict/);
+  assert.equal(fs.readFileSync(wizard, 'utf8'), retained);
+  assert.equal(fs.readFileSync(unrelated, 'utf8'), 'foreign sibling');
+  assert(!fs.existsSync(bound.bindingFile));
+  assert(!fs.existsSync(path.join(bound.state, '.docker.env')));
 });
 
 test('pair verification refuses altered binding bytes or unrelated Wizard authority', t => {
