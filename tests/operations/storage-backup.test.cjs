@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const {exportFixture}=require('../shared/coordinated-backup-fixture');
+const {exportFixture,pairedZip,managedBetaFixture,checksum}=require('../shared/coordinated-backup-fixture');
 const {inventory,payloadRoots}=require('../../apps/bootstrapper/dist/modules/storage/manifest');
 const core=require('../../apps/bootstrapper/dist/modules/storage/coordinatedBackup');
 const normalizePreview=require('../../apps/bootstrapper/dist/common/runtime/previewSettings').normalizePreview;
@@ -147,4 +147,74 @@ test('native capture exports validated portable preview intent without server ID
   assert.ok(!JSON.stringify(input).includes('must-not-copy'));
   fs.writeFileSync(path.join(options.state,'preview-setup.json'),JSON.stringify({settings:{...intent,projects:{id:991}}}));
   assert.throws(()=>backup.capture(options.state));
+}));
+
+const { environmentHash } = require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaBinding');
+const { record } = require('../../apps/bootstrapper/dist/modules/project-lifecycle/state');
+const { readBackupPair } = require('../../apps/bootstrapper/dist/modules/storage/backupPair');
+const { ConfigurationBackupArchive } = require('../../apps/bootstrapper/dist/common/runtime/configurationBackupArchive');
+
+function configureManagedBeta(state) {
+  const project = path.join(state, '.projects.env/.wizard.env');
+  const filename = project + '.system-beta.json';
+  const managed = managedBetaFixture(logo, environmentHash, record);
+  fs.writeFileSync(project, managed.wizardEnv);
+  fs.chmodSync(project, 0o600);
+  fs.writeFileSync(filename, managed.bindingText, { mode: 0o600 });
+  return { ...managed, filename };
+}
+
+test('coordinated capture verifies the exact managed Beta authority in both recovery JSON records', () => fixture(options => {
+  const managed = configureManagedBeta(options.state);
+  const status = backup.runWorkflow({
+    ...options, harvest: () => options.publish('new'), exporter: exportFixture,
+  });
+  assert.equal(status.state, 'ready');
+  assert(backup.helperCompleted(options.state, options.id, helperName));
+  const { bytes } = readBackupPair(options.state, options.id, options.seed);
+  const archive = new ConfigurationBackupArchive(bytes);
+  const recovery = JSON.parse(archive.read('recovery.json'));
+  const serialized = JSON.parse(archive.read('bootstrapper.json'));
+  assert.deepEqual(recovery, serialized.recovery);
+  assert.deepEqual(recovery.seed.systemBetaBinding, {
+    content: managed.bindingText, sha256: checksum(managed.bindingText),
+  });
+  assert.equal(archive.read('.projects.env/.wizard.env').toString(), managed.wizardEnv);
+  assert(!archive.names().includes('.projects.env/.wizard.env.system-beta.json'));
+  assert(!recovery.seed.configurationFiles.some(entry => entry.filename.endsWith('.json')));
+}));
+
+test('a valid replacement binding during Harvest withholds the ZIP and retains completed Seed', () => fixture(options => {
+  const managed = configureManagedBeta(options.state);
+  assert.throws(() => backup.runWorkflow({
+    ...options, harvest() {
+      options.publish('new');
+      const next = { ...managed.binding, candidateJobId: managed.binding.candidateJobId + 1 };
+      fs.writeFileSync(managed.filename, JSON.stringify(next) + '\n');
+    },
+    exporter: () => assert.fail('the binding changed during Harvest'),
+  }), /configuration-changed-during-backup/);
+  assert.equal(backup.completed(options.seed).generation, 'new');
+  const status = JSON.parse(fs.readFileSync(path.join(backup.directory(options.state, options.id), 'status.json')));
+  assert.equal(status.configuration.status, 'unavailable');
+}));
+
+test('a coordinated exporter that omits only the captured binding cannot declare a pair ready', () => fixture(options => {
+  configureManagedBeta(options.state);
+  assert.throws(() => backup.runWorkflow({
+    ...options, harvest: () => options.publish('new'),
+    exporter(input, output) {
+      const captured = JSON.parse(fs.readFileSync(input, 'utf8'));
+      delete captured.seedAssociation.systemBetaBinding;
+      const files = [['.docker.env', captured.main.data], ...captured.projects.map(
+        file => ['.projects.env/' + file.filename, file.data],
+      )];
+      fs.writeFileSync(output, pairedZip(captured.seedAssociation, files), { mode: 0o600 });
+    },
+  }), /configuration-backup-system-beta-binding-mismatch/);
+  const status = JSON.parse(fs.readFileSync(path.join(backup.directory(options.state, options.id), 'status.json')));
+  assert.equal(status.state, 'partial');
+  assert.equal(status.configuration.status, 'unavailable');
+  assert.equal(backup.completed(options.seed).generation, 'new');
+  assert(!fs.existsSync(path.join(backup.directory(options.state, options.id), 'bootstrapper.zip')));
 }));

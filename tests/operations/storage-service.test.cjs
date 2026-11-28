@@ -41,6 +41,109 @@ test('fresh configuration import retains environment lease and rejects overwrite
     assert.throws(()=>importFreshConfiguration(zip,state),/restore-configuration-already-exists/);
   } finally {held.release(true);}
 });
+const { checksum, pairedZip, readyFixture, managedBetaFixture } = require('../shared/coordinated-backup-fixture');
+const { environmentHash } = require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaBinding');
+const { record } = require('../../apps/bootstrapper/dist/modules/project-lifecycle/state');
+const { verifyBackupZip } = require('../../apps/bootstrapper/dist/modules/storage/backupPair');
+
+function boundConfiguration(t) {
+  const root = fixture(t), state = path.join(root, 'state'), archive = path.join(root, 'backup.zip');
+  const projects = path.join(state, '.projects.env');
+  fs.mkdirSync(projects, { recursive: true, mode: 0o700 });
+  const logo = fs.readFileSync(path.join(__dirname, '../../infrastructure/system/.docker.env.example'))
+    .subarray(0, 1184).toString();
+  const managed = managedBetaFixture(logo, environmentHash, record);
+  const envs = [['.docker.env', logo + "\nGITLAB_IMAGE='gitlab/test:1'\n"],
+    ['.projects.env/.wizard.env', managed.wizardEnv]];
+  const { association } = readyFixture('a'.repeat(32));
+  association.configurationFiles = envs.map(([filename, bytes]) => ({ filename, sha256: checksum(bytes) }));
+  const systemBetaBinding = { content: managed.bindingText, sha256: checksum(managed.bindingText) };
+  association.systemBetaBinding = systemBetaBinding;
+  const bytes = pairedZip(association, envs);
+  fs.writeFileSync(archive, bytes, { mode: 0o600 });
+  const bindingFile = path.join(projects, '.wizard.env.system-beta.json');
+  const verify = (selected = association, members = envs) =>
+    verifyBackupZip(pairedZip(selected, members), association.operation, association);
+  return { state, projects, archive, bindingFile, association, envs, managed, verify,
+    selection: { archiveSha256: checksum(bytes), systemBetaBinding } };
+}
+
+test('only a matched restore selection installs the exact private Beta binding', t => {
+  const bound = boundConfiguration(t);
+  bound.verify();
+  importFreshConfiguration(bound.archive, bound.state, undefined, bound.selection);
+  assert.equal(fs.readFileSync(bound.bindingFile, 'utf8'), bound.managed.bindingText);
+  assert.equal(fs.statSync(bound.bindingFile).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(path.join(bound.projects, '.wizard.env'), 'utf8'), bound.managed.wizardEnv);
+
+  const ordinary = boundConfiguration(t);
+  importFreshConfiguration(ordinary.archive, ordinary.state);
+  assert(!fs.existsSync(ordinary.bindingFile));
+  assert.equal(fs.readFileSync(path.join(ordinary.projects, '.wizard.env'), 'utf8'), ordinary.managed.wizardEnv);
+});
+
+test('native import preserves the existing binding and refuses a conflicting restore before writing', t => {
+  const ordinary = boundConfiguration(t);
+  fs.writeFileSync(path.join(ordinary.projects, '.wizard.env'), ordinary.managed.wizardEnv, { mode: 0o600 });
+  fs.writeFileSync(ordinary.bindingFile, ordinary.managed.bindingText, { mode: 0o600 });
+  const owner = fs.statSync(ordinary.bindingFile);
+  importFreshConfiguration(ordinary.archive, ordinary.state);
+  assert.equal(fs.readFileSync(ordinary.bindingFile, 'utf8'), ordinary.managed.bindingText);
+  assert.equal(fs.statSync(ordinary.bindingFile).ino, owner.ino);
+
+  const conflict = boundConfiguration(t);
+  fs.writeFileSync(path.join(conflict.projects, '.wizard.env'), conflict.managed.wizardEnv, { mode: 0o600 });
+  const retained = JSON.stringify({ ...conflict.managed.binding, candidateJobId: 31 });
+  fs.writeFileSync(conflict.bindingFile, retained, { mode: 0o600 });
+  assert.throws(() => importFreshConfiguration(conflict.archive, conflict.state, undefined, conflict.selection),
+    /restore-system-beta-binding-conflict/);
+  assert.equal(fs.readFileSync(conflict.bindingFile, 'utf8'), retained);
+  assert.equal(fs.readFileSync(path.join(conflict.projects, '.wizard.env'), 'utf8'), conflict.managed.wizardEnv);
+  assert(!fs.existsSync(path.join(conflict.state, '.docker.env')));
+});
+
+test('pair verification refuses altered binding bytes or unrelated Wizard authority', t => {
+  const bound = boundConfiguration(t);
+  const invalidDigest = { ...bound.association, systemBetaBinding: {
+    ...bound.selection.systemBetaBinding, sha256: '0'.repeat(64),
+  } };
+  assert.throws(() => bound.verify(invalidDigest), /invalid-system-beta-backup-binding/);
+  const unrelatedContent = JSON.stringify({ ...bound.managed.binding, wizardProjectId: 15 });
+  const unrelated = { ...bound.association, systemBetaBinding: {
+    content: unrelatedContent, sha256: checksum(unrelatedContent),
+  } };
+  assert.throws(() => bound.verify(unrelated), /invalid-system-beta-backup-binding/);
+  assert.throws(() => bound.verify(bound.association, [
+    ...bound.envs, ['.projects.env/.wizard.env.system-beta.json', bound.managed.bindingText],
+  ]), /unexpected-configuration-backup-entry/);
+  assert(!fs.existsSync(bound.bindingFile));
+});
+
+test('older coordinated ZIPs without binding metadata still verify and import as configuration only', t => {
+  const bound = boundConfiguration(t);
+  const oldAssociation = { ...bound.association };
+  delete oldAssociation.systemBetaBinding;
+  const oldBytes = pairedZip(oldAssociation, bound.envs);
+  bound.verify(oldAssociation);
+  fs.writeFileSync(bound.archive, oldBytes);
+  importFreshConfiguration(bound.archive, bound.state, undefined, { archiveSha256: checksum(oldBytes) });
+  assert(!fs.existsSync(bound.bindingFile));
+  assert.equal(fs.readFileSync(path.join(bound.projects, '.wizard.env'), 'utf8'), bound.managed.wizardEnv);
+});
+
+test('selected native import refuses changed archive bytes before using its binding', t => {
+  const bound = boundConfiguration(t);
+  const otherMain = bound.envs[0][1] + '\n# unrelated configuration byte change\n';
+  const environment = [['.docker.env', otherMain], bound.envs[1]];
+  const modified = { ...bound.association, configurationFiles:
+    environment.map(([filename, bytes]) => ({ filename, sha256: checksum(bytes) })) };
+  fs.writeFileSync(bound.archive, pairedZip(modified, environment));
+  assert.throws(() => importFreshConfiguration(bound.archive, bound.state, undefined, bound.selection),
+    /configuration-backup-changed/);
+  assert(!fs.existsSync(bound.bindingFile));
+  assert(!fs.existsSync(path.join(bound.state, '.docker.env')));
+});
+
 // This executable models only Docker transport and the child's mount namespace.
 // The compiled entry, storage service, filesystem guards and process runner are real.
 function storageDocker(input){

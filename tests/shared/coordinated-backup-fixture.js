@@ -100,4 +100,50 @@ function readyFixture(id, options = {}) {
   return { status, bytes, association, environment };
 }
 
-module.exports = { checksum, pairedZip, exportFixture, readyFixture };
+function managedBetaFixture(logo, environmentHash, record) {
+  const operation = 'c'.repeat(48);
+  const sourceLayout = 'system-monorepo-v2';
+  const sourceRevision = 'e'.repeat(40);
+  const wizardSourceTree = 'd'.repeat(40);
+  const image = 'sha256:' + '3'.repeat(64);
+  const settings = {
+    version: 2,
+    review: { enabled: false, domainMode: 2, host: '', ssl: '', sslKey: '' },
+    beta: {
+      enabled: true, domainMode: 2, host: 'beta.example.test',
+      ssl: '/ssl/beta/fullchain.pem', sslKey: '/ssl/beta/privkey.pem',
+    },
+  };
+  const source = { id: 7, path: 'root/wizard', namespaceId: 4, defaultBranch: 'main' };
+  const request = {
+    action: 'deploy', kind: 'beta', delivery: 'system', projectId: source.id,
+    pipelineId: 20, jobId: 40, sourceCommit: sourceRevision, mrIid: 0, operation,
+  };
+  const ref = 'registry.example.test/root/wizard@' + image;
+  const tombstone = { ...record(request, settings.beta.host, ref), state: 'stopped' };
+  const environment = {
+    phase: 'ready', managementMode: 'system-monorepo', operation, controller: 'system_bootstrapper_1',
+    settings, sourceLayout,
+    systemSource: { ...source, sourceLayout, sourceRevision, wizardSourceTree },
+    deployments: { beta: { tombstone, lastPipelineId: 20, stoppedThroughPipelineId: 20 } },
+  };
+  const receipt = {
+    defaultProject: true, template: 'wizard', state: 'complete', operation: 'registration',
+    namespaceId: source.namespaceId,
+    repository: { ...source, systemProject: true, ciPath: '.system-bootstrapper/ci.yml' },
+    wizardWorkflow: { environments: environment },
+  };
+  const wizardEnv = logo + "\nPROJECT_NAME='wizard'\nPROJECT_KEY='wizard'\nPROJECT_TEMPLATE='wizard'\n" +
+    '# BOOTSTRAPPER_PROJECT=' + Buffer.from(JSON.stringify(receipt)).toString('base64') + '\n';
+  const binding = {
+    version: 2, sourceLayout, mrIid: 0, operation,
+    projectId: source.id, projectPath: source.path, namespaceId: source.namespaceId,
+    defaultBranch: source.defaultBranch, pipelineId: 20, candidateJobId: 30,
+    sourceCommit: sourceRevision, wizardSourceTree, helperImage: image, wizardImageId: image,
+    wizardImageRef: ref, wizardProjectId: source.id, wizardProjectPath: source.path,
+    wizardDefaultBranch: source.defaultBranch, environmentHash: environmentHash(environment),
+  };
+  return { wizardEnv, binding, bindingText: JSON.stringify(binding, null, 2) + '\n' };
+}
+
+module.exports = { checksum, pairedZip, exportFixture, readyFixture, managedBetaFixture };

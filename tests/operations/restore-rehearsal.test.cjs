@@ -11,7 +11,9 @@ const { resolveHostArguments } = require('../../apps/bootstrapper/dist/cli/main'
 const { ManagedChildFailure } = require('../../apps/bootstrapper/dist/common/runtime/managedChild');
 const { restore, nativeCopyRuntime } = require('../../apps/bootstrapper/dist/modules/storage/copy');
 const { create } = require('../../apps/bootstrapper/dist/modules/storage/manifest');
-const { readyFixture, pairedZip, checksum } = require('../shared/coordinated-backup-fixture');
+const { environmentHash } = require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaBinding');
+const { record } = require('../../apps/bootstrapper/dist/modules/project-lifecycle/state');
+const { readyFixture, pairedZip, checksum, managedBetaFixture } = require('../shared/coordinated-backup-fixture');
 
 function fixture(t, mode) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'restore-rehearsal-')),
@@ -52,7 +54,18 @@ function fixture(t, mode) {
     path.join(__dirname, '../../infrastructure/system/.docker.env.example'),
   );
   association.configurationFiles = [{ filename: '.docker.env', sha256: checksum(settings) }];
-  const bytes = pairedZip(association, [['.docker.env', settings]]);
+  const environment = [['.docker.env', settings]];
+  const managed = mode === 'binding'
+    ? managedBetaFixture(settings.subarray(0, 1184).toString(), environmentHash, record)
+    : undefined;
+  if (managed) {
+    environment.push(['.projects.env/.wizard.env', managed.wizardEnv]);
+    association.configurationFiles.push({
+      filename: '.projects.env/.wizard.env', sha256: checksum(managed.wizardEnv),
+    });
+    association.systemBetaBinding = { content: managed.bindingText, sha256: checksum(managed.bindingText) };
+  }
+  const bytes = pairedZip(association, environment);
   const configuration = path.join(root, 'configuration.zip'),
     descriptor = path.join(root, 'pair.json');
   fs.writeFileSync(configuration, bytes, { mode: 0o600 });
@@ -137,6 +150,13 @@ function fixture(t, mode) {
           ),
           'fixture-secret',
         );
+        if (managed) {
+          const config = path.join(directory, 'configuration/.projects.env/.wizard.env');
+          const sidecar = config + '.system-beta.json';
+          assert.equal(fs.readFileSync(config, 'utf8'), managed.wizardEnv);
+          assert.equal(fs.readFileSync(sidecar, 'utf8'), managed.bindingText);
+          assert.equal(fs.statSync(sidecar).mode & 0o777, 0o600);
+        }
         return id;
       }
       if (argv[1] === 'inspect') {
@@ -232,6 +252,17 @@ test('selected recovery uses independent destinations, verifies physical bytes a
   assert.deepEqual(fs.readdirSync(f.work), []);
   assert(fs.existsSync(f.snap));
   assert(f.commands.includes('container rm'));
+});
+
+test('selected paired rehearsal materializes the exact private Beta binding inside its owned workspace', async t => {
+  if (process.getuid() !== 0) {
+    t.skip('requires namespace root and numeric ownership');
+    return;
+  }
+  const f = fixture(t, 'binding');
+  const result = await f.worker.verify(f.options);
+  assert(result.ready && result.data.revisionVerified);
+  assert.deepEqual(fs.readdirSync(f.work), []);
 });
 
 test('isolated recovery rejects unsafe bindings and mismatched archive before starting a writer', async (t) => {
