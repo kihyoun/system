@@ -24,13 +24,17 @@ const nativeEnvironment = () => {
   }
   return env;
 };
-const label = (key: string) => '{{json (index .Config.Labels "com.docker.compose.' + key + '")}}';
+// Treat missing and empty Compose labels alike when checking ownership.
+const label = (key: string) =>
+  '{{json (or (and $labels (index $labels "com.docker.compose.' + key + '")) "")}}';
 const inspectFormat =
+  '{{$labels := index .Config "Labels"}}' +
   '{{$hasSocket := false}}{{$config := ""}}{{range .Mounts}}{{if eq .Type "bind"}}' +
   '{{if and (eq .Source "/var/run/docker.sock") (eq .Destination "/var/run/docker.sock")}}{{$hasSocket = true}}{{end}}' +
   '{{if eq .Destination "/etc/gitlab-runner"}}{{$config = .Source}}{{end}}{{end}}{{end}}' +
   '{"id":{{json .Id}},"name":{{json .Name}},"state":{{json .State.Status}},' +
-  '"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}},' +
+  // Docker omits Health for containers without a health check.
+  '"health":{{with index .State "Health"}}{{json .Status}}{{else}}null{{end}},' +
   '"exitCode":{{json .State.ExitCode}},"restarts":{{json .RestartCount}},"outOfMemory":{{json .State.OOMKilled}},' +
   '"project":' +
   label('project') +

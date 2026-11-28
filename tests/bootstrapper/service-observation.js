@@ -64,16 +64,22 @@ function observer(t, initial, settings = {}) {
 test('status observes only verified managed roles and shows health, stopped and absent states', async t => {
   const baseline = [
     rows.controller, { ...rows.gitlab, health: 'starting', state: 'restarting', restarts: 2 },
-    rows.runner, { ...rows.legacy, state: 'exited', exitCode: 137, outOfMemory: true }, rows.foreign,
+    rows.runner, { ...rows.legacy, oneOff: '', state: 'exited', exitCode: 137, outOfMemory: true }, rows.foreign,
+    { id: 'f'.repeat(64), name: '/system-wizard-1', project: '', composeService: '', number: '', oneOff: '' },
   ];
-  const { service, signal } = observer(t, baseline);
+  const { service, signal, calls } = observer(t, baseline);
   const { services } = await service.status(undefined, signal);
+  const format = calls.find(args => args[2] === 'inspect')[4];
+  assert.match(format, /{{\$labels := index \.Config "Labels"}}/);
+  assert.match(format, /"oneOff":{{json \(or \(and \$labels \(index \$labels "com\.docker\.compose\.oneoff"\)\) ""\)}}/);
+  assert.match(format, /"health":{{with index \.State "Health"}}{{json \.Status}}{{else}}null{{end}}/);
   assert.deepEqual(services.map(group => group.presence), ['present', 'absent', 'absent', 'absent', 'present', 'present']);
+  assert.equal(services[0].instances[0].health, null);
   assert.deepEqual(services[4].instances[0], {
     service: 'gitlab', instance: 'gitlab', state: 'restarting', health: 'starting', restartCount: 2, exitCode: null, outOfMemory: false,
   });
-  assert.deepEqual(services[5].instances.map(row => [row.instance, row.exitCode, row.outOfMemory]), [
-    ['app_runner/1', null, false], ['runner/3', 137, true],
+  assert.deepEqual(services[5].instances.map(row => [row.instance, row.health, row.exitCode, row.outOfMemory]), [
+    ['app_runner/1', null, null, false], ['runner/3', null, 137, true],
   ]);
   assert(!JSON.stringify(services).includes('/private/state'));
   assert(!JSON.stringify(services).includes(rows.controller.id));
