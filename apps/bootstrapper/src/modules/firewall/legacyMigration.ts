@@ -49,8 +49,9 @@ const socket = '/run/fail2ban/fail2ban.sock';
 type Row = Record<string, unknown>;
 interface LegacyTable {
   name: LegacyName;
+  handle: number;
   fingerprint: string;
-  restore: string;
+  restore: (at: number) => Row[];
   bans: FirewallBan[];
   whitelist: string[];
 }
@@ -118,6 +119,39 @@ function elements(set: Row): unknown[] {
   return result;
 }
 
+/** nft reports remaining lifetimes in whole seconds. Never replay a snapshot's old countdown. */
+function restoreSet(
+  set: Row,
+  tickets: ReadonlyMap<string, FirewallBan>,
+  elapsed: number,
+  at: number,
+): Row {
+  if (!Array.isArray(set.elem) || String(set.name).startsWith('whitelist')) {
+    return set;
+  }
+
+  const members: unknown[] = [];
+  for (const value of elements(set)) {
+    if (typeof value === 'string') {
+      const ticket = tickets.get(networkAddress(value, false).address);
+      firewallRequire(ticket, 'legacy-firewall-ban-expiration-unknown');
+
+      if (Date.parse(ticket.expiresAt) > at) {
+        members.push(value);
+      }
+    } else {
+      const member = firewallObject(value);
+      const element = firewallObject(member.elem);
+      const expires = Number(element.expires) - elapsed;
+
+      if (expires > 0) {
+        members.push({ ...member, elem: { ...element, expires } });
+      }
+    }
+  }
+  return { ...set, elem: members };
+}
+
 function prefix(value: unknown): string {
   if (typeof value === 'string') {
     return networkAddress(value).cidr;
@@ -157,6 +191,12 @@ export class FirewallLegacyMigration {
     return this.command('fail2ban-client', ['-s', this.local(socket), ...args]);
   }
 
+  private runningJails(): string[] {
+    const status = /^.*Jail list:[ \t]*(.*)$/m.exec(this.f2b(['status']));
+    firewallRequire(status, 'firewall-fail2ban-jails-unconfirmed');
+    return status[1].split(/[,\s]+/).filter(Boolean);
+  }
+
   private snapshot(now: number) {
     const raw = this.command('nft', ['-j', 'list', 'tables']);
     const tableNames = nodes(jsonRows(raw), 'table')
@@ -175,7 +215,7 @@ export class FirewallLegacyMigration {
     let managedJails: string[] = [];
 
     if (fs.lstatSync(this.local(socket), { throwIfNoEntry: false })?.isSocket()) {
-      const available = this.f2b(['status']).split(/[,\s]+/);
+      const available = this.runningJails();
       const sections = sourceFile(this.local(tableFiles[1]))!.toString('utf8');
       managedJails = jails.filter(
         (name) => available.includes(name) && sections.includes('[' + name + ']'),
@@ -212,7 +252,27 @@ export class FirewallLegacyMigration {
   }
 
   private table(name: LegacyName, tickets: Map<string, FirewallBan>, now: number): LegacyTable {
-    const observed = jsonRows(this.command('nft', ['-j', 'list', 'table', 'inet', name]));
+    const observed = jsonRows(this.command('nft', ['-j', '-a', 'list', 'table', 'inet', name]));
+    const objects = observed.filter((row) => !row.metainfo);
+    const tables = nodes(objects, 'table');
+    const handle = tables[0]?.handle;
+    firewallRequire(
+      tables.length === 1 &&
+        typeof handle === 'number' &&
+        Number.isSafeInteger(handle) &&
+        handle > 0 &&
+        objects.every((row) => {
+          const entries = Object.entries(row);
+          const [kind, value] = entries[0] ?? [];
+          const object = firewallObject(value);
+          return (
+            entries.length === 1 &&
+            object.family === 'inet' &&
+            (kind === 'table' ? object.name === name : object.table === name)
+          );
+        }),
+      'legacy-firewall-snapshot-unknown',
+    );
     const chains = nodes(observed, 'chain'),
       sets = nodes(observed, 'set');
     const expected = owners[name];
@@ -258,8 +318,10 @@ export class FirewallLegacyMigration {
           continue;
         }
 
-        const { val, expires, timeout } = firewallObject(firewallObject(value).elem);
-        const address = networkAddress(val, false).address;
+        const element = firewallObject(firewallObject(value).elem);
+        const { expires } = element;
+        const timeout = element.timeout === undefined ? set.timeout : element.timeout;
+        const address = networkAddress(element.val, false).address;
         firewallRequire(
           typeof expires === 'number' &&
             Number.isSafeInteger(expires) &&
@@ -282,27 +344,32 @@ export class FirewallLegacyMigration {
         }
       }
     }
-    const architecture = observed
-      .filter((row) => !row.metainfo)
-      .map((row) => {
-        if (!row.set) {
-          return semantic(row);
-        }
+    const architecture = objects.map((row) => {
+      if (!row.set) {
+        return semantic(row);
+      }
 
-        const set = firewallObject(row.set);
-        const { elem, ...structure } = set;
-        return {
-          set: semantic(
-            String(set.name).startsWith('whitelist') ? { ...structure, elem } : structure,
-          ),
-        };
-      });
-    const restore = this.command('nft', ['list', 'table', 'inet', name]);
-    firewallRequire(
-      restore.startsWith('table inet ' + name + ' {'),
-      'legacy-firewall-snapshot-unknown',
-    );
-    return { name, fingerprint: firewallDigest(architecture), bans, whitelist, restore };
+      const set = firewallObject(row.set);
+      const { elem, ...structure } = set;
+      return {
+        set: semantic(
+          String(set.name).startsWith('whitelist') ? { ...structure, elem } : structure,
+        ),
+      };
+    });
+    const restore = (at: number) => {
+      const elapsed = Math.max(0, Math.ceil((at - now) / 1000));
+      return objects.map((row) =>
+        row.table
+          ? { create: row }
+          : {
+              add: row.set
+                ? { set: restoreSet(firewallObject(row.set), tickets, elapsed, at) }
+                : row,
+            },
+      );
+    };
+    return { name, handle, fingerprint: firewallDigest(architecture), bans, whitelist, restore };
   }
 
   plan(now = Date.now()): LegacyPlan {
@@ -363,7 +430,8 @@ export class FirewallLegacyMigration {
         'legacy-firewall-migration-evidence-already-exists',
       );
       const unit = observed.plan.units[0];
-      const drop = observed.tables.map(({ name }) => 'delete table inet ' + name).join('\n') + '\n';
+      const drop =
+        observed.tables.map(({ handle }) => 'delete table inet handle ' + handle).join('\n') + '\n';
       const transaction =
         renderFirewall(policy, discovery.network, false, [...bans.values()], now) + drop;
       this.command('nft', ['-c', '-f', '-'], transaction);
@@ -378,50 +446,106 @@ export class FirewallLegacyMigration {
       let activated = false,
         moved = false,
         written = false,
-        serviceChanged = false;
-      const stopped: string[] = [];
+        disableAttempted = false,
+        stopAttempted = false;
+      const attemptedJails: string[] = [];
+      const jailContents =
+        marker +
+        '\n' +
+        observed.plan.jails.map((name) => '[' + name + ']\nenabled = false\n').join('\n');
       const rollback = () => {
+        for (const file of observed.plan.files) {
+          const filename = moved && file.path === tableFiles[0] ? original : this.local(file.path);
+          firewallRequire(
+            digest(sourceFile(filename)!) === file.sha256,
+            'legacy-firewall-rollback-source-changed',
+          );
+        }
+
+        if (written) {
+          firewallRequire(
+            sourceFile(retiredJail)?.equals(Buffer.from(jailContents)),
+            'legacy-firewall-rollback-source-changed',
+          );
+        }
+
+        if (moved) {
+          firewallRequire(
+            !fs.lstatSync(oldSource, { throwIfNoEntry: false }),
+            'legacy-firewall-rollback-source-changed',
+          );
+        }
+
+        // A client can lose its reply after the kernel commits the batch. Bind
+        // deletion to the observed handle and refuse a competing legacy owner.
+        const current = nodes(
+          jsonRows(this.command('nft', ['-a', '-j', 'list', 'tables'])),
+          'table',
+        ).filter((row) => row.family === 'inet');
+        const managed = current.find((row) => row.name === firewallTable);
+
+        if (activated || managed) {
+          firewallRequire(
+            managed &&
+              typeof managed.handle === 'number' &&
+              Number.isSafeInteger(managed.handle) &&
+              managed.handle > 0 &&
+              service.kernel.inspect(service.now()).present &&
+              observed.tables.every((table) => !current.some((row) => row.name === table.name)),
+            'firewall-legacy-rollback-state-uncertain',
+          );
+          const at = service.now();
+          const nftables = [
+            { delete: { table: { family: 'inet', handle: managed.handle } } },
+            ...observed.tables.flatMap((table) => table.restore(at)),
+          ];
+          this.command('nft', ['-j', '-f', '-'], JSON.stringify({ nftables }));
+        } else {
+          firewallRequire(
+            this.snapshot(service.now()).plan.sha256 === observed.plan.sha256,
+            'firewall-legacy-rollback-state-uncertain',
+          );
+        }
+
         if (written) {
           fs.unlinkSync(retiredJail);
         }
 
         if (moved) {
-          firewallRequire(
-            digest(sourceFile(original)!) === observed.plan.files[0].sha256 &&
-              !fs.lstatSync(oldSource, { throwIfNoEntry: false }),
-            'legacy-firewall-rollback-source-changed',
-          );
           fs.renameSync(original, oldSource);
         }
 
-        if (activated) {
-          const existing = nodes(jsonRows(this.command('nft', ['-j', 'list', 'tables'])), 'table')
-            .filter((row) => row.family === 'inet')
-            .map((row) => row.name);
-          const resets = observed.tables
-            .filter((table) => existing.includes(table.name))
-            .map((table) => 'delete table inet ' + table.name + '\n')
-            .join('');
-          const restore =
-            'delete table inet ' +
-            firewallTable +
-            '\n' +
-            resets +
-            observed.tables.map((table) => table.restore).join('\n') +
-            '\n';
-          service.kernel.apply(restore);
+        if (attemptedJails.length) {
+          const running = this.runningJails();
+          for (const name of attemptedJails) {
+            if (!running.includes(name)) {
+              this.f2b(['reload', name]);
+            }
+          }
         }
 
-        for (const name of stopped) {
-          this.f2b(['reload', name]);
+        if (disableAttempted) {
+          const enabled = this.mode(unit.unit, 'UnitFileState');
+          firewallRequire(
+            ['enabled', 'disabled'].includes(enabled),
+            'legacy-firewall-service-state-unknown',
+          );
+
+          if (enabled === 'disabled') {
+            this.command('systemctl', ['enable', unit.unit]);
+          }
         }
 
-        if (serviceChanged && unit.enabled) {
-          this.command('systemctl', ['enable', unit.unit]);
-        }
+        if (stopAttempted) {
+          const active = this.mode(unit.unit, 'ActiveState');
+          firewallRequire(
+            ['active', 'inactive'].includes(active),
+            'legacy-firewall-service-state-unknown',
+          );
 
-        if (serviceChanged && unit.active) {
-          this.command('systemctl', ['start', unit.unit]);
+          if (active === 'inactive') {
+            this.command('systemctl', ['start', unit.unit]);
+          }
         }
 
         service.layers.restore(priorLayer);
@@ -442,13 +566,13 @@ export class FirewallLegacyMigration {
         activated = true;
 
         if (unit.enabled) {
+          disableAttempted = true;
           this.command('systemctl', ['disable', unit.unit]);
-          serviceChanged = true;
         }
 
         if (unit.active) {
+          stopAttempted = true;
           this.command('systemctl', ['stop', unit.unit]);
-          serviceChanged = true;
         }
 
         // This owner was positively reviewed. Remove its boot include without losing the original bytes.
@@ -456,15 +580,11 @@ export class FirewallLegacyMigration {
         moved = true;
 
         if (observed.plan.jails.length) {
-          const contents =
-            marker +
-            '\n' +
-            observed.plan.jails.map((name) => '[' + name + ']\nenabled = false\n').join('\n');
-          fs.writeFileSync(retiredJail, contents, { flag: 'wx', mode: 0o600, flush: true });
+          fs.writeFileSync(retiredJail, jailContents, { flag: 'wx', mode: 0o600, flush: true });
           written = true;
           for (const name of observed.plan.jails) {
+            attemptedJails.push(name);
             this.f2b(['stop', name]);
-            stopped.push(name);
           }
         }
 

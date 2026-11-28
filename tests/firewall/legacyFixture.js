@@ -1,6 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
+const net=require('node:net');
 const os=require('node:os');
 const path=require('node:path');
 const installed=path.join(__dirname,'../../dist/modules/firewall');
@@ -9,7 +10,7 @@ const {FirewallLegacyMigration}=require(native+'legacyMigration');
 const {FirewallStore}=require(native+'state');
 const {firewallTable}=require(native+'rules');
 
-function migrationFixture({kernel,network,rules}={}) {
+function migrationFixture({kernel,network,rules,legacyJail=false}={}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'firewall-migration-'));
   const source=path.join(root,'etc/nftables.d/portguard.conf');
   const unit=path.join(root,'etc/systemd/system/portguard.service');
@@ -23,12 +24,18 @@ function migrationFixture({kernel,network,rules}={}) {
     fs.mkdirSync(path.dirname(filename),{recursive:true});
     fs.writeFileSync(filename,bytes,{mode:0o600});
   }
-  let methods={old:true,own:false,enabled:true,active:true,fail:undefined};
+  const methods={old:true,own:false,enabled:true,active:true,jailActive:legacyJail,fail:undefined};
+  let listener;
+  const socket=path.join(root,'run/fail2ban/fail2ban.sock');
+  if(legacyJail){
+    fs.mkdirSync(path.dirname(socket),{recursive:true});
+    listener=net.createServer().listen(socket);
+  }
   const transactions=[];
   const family='inet', table='portguard';
   const row=(name,contents)=>({[name]:{family,table,...contents}});
   const firewall={nftables:[
-    {table:{family,name:table}},
+    {table:{family,name:table,handle:2}},
     row('chain',{name:'ingress',type:'filter',hook:'prerouting',prio:-151,policy:'accept'}),
     row('chain',{name:'inspect'}),row('chain',{name:'ban'}),
     row('set',{name:'whitelist4',type:'ipv4_addr',flags:['interval'],elem:[{prefix:{addr:'198.51.100.0',len:24}}]}),
@@ -45,23 +52,26 @@ function migrationFixture({kernel,network,rules}={}) {
       return kernel.process.run(binary,args,options);
     } else if(binary==='nft'&&args.includes('tables')) {
       stdout=JSON.stringify({nftables:['fixture_foreign',methods.old&&table,methods.own&&firewallTable]
-        .filter(Boolean).map((name)=>({table:{family,name}}))});
+        .filter(Boolean).map((name)=>({table:{family,name,handle:({fixture_foreign:1,[table]:2,[firewallTable]:5})[name]}}))});
+    } else if(binary==='nft'&&args[0]==='-j'&&args[1]==='-f') {
+      const {nftables}=JSON.parse(options.input);
+      assert.deepEqual(nftables[0],{delete:{table:{family:'inet',handle:5}}});
+      assert.deepEqual(nftables[1],{create:{table:{family:'inet',name:table,handle:2}}});
+      assert(nftables.slice(2).every(row=>row.add));
+      transactions.push(options.input);
+      methods.own=false;methods.old=true;
     } else if(binary==='nft'&&args[0]==='-j') {
       assert.equal(args.at(-1),table);
       stdout=JSON.stringify(firewall);
-    } else if(binary==='nft'&&args[0]==='list') {
-      stdout='table inet portguard { }';
     } else if(binary==='nft') {
       assert.equal(args.at(-1),'-');
       assert(!options.input.includes('flush ruleset'));
       assert(!options.input.includes('delete table inet fixture_foreign'));
+      assert.deepEqual(options.input.match(/^delete table .*$/gm),['delete table inet handle 2']);
       if(args[0]!=='-c') {
         transactions.push(options.input);
-        if(options.input.startsWith('delete table inet '+firewallTable)) {
-          methods.own=false;methods.old=true;
-        } else {
-          methods.own=true;methods.old=false;
-        }
+        methods.own=true;methods.old=false;
+        if(methods.lostActivation)throw methods.lostActivation;
       }
     } else if(binary==='systemctl'&&args[0]==='show') {
       const lookup={
@@ -76,6 +86,20 @@ function migrationFixture({kernel,network,rules}={}) {
       const instruction=({enable:['enabled',true],disable:['enabled',false],start:['active',true],stop:['active',false]})[args[0]];
       assert(instruction);
       methods[instruction[0]]=instruction[1];
+      if(methods.lostCommand===args[0])throw Error('fixture-lost-'+args[0]);
+    } else if(binary==='fail2ban-client'&&legacyJail) {
+      assert.deepEqual(args.slice(0,2),['-s',socket]);
+      if(args[2]==='status'){
+        stdout='Status\n`- Jail list: '+(methods.jailActive?'portguard, ':'')+'unrelated';
+      } else if(args[2]==='get'){
+        assert.deepEqual(args.slice(2),['get','portguard','banip','--with-time']);
+        stdout='[]';
+      } else {
+        assert.equal(args[3],'portguard');
+        assert(['stop','reload'].includes(args[2]));
+        methods.jailActive=args[2]==='reload';
+        if(methods.lostCommand==='stop-jail'&&args[2]==='stop')throw Error('fixture-lost-stop-jail');
+      }
     } else {
       throw Error('Unsupported fixture command');
     }
@@ -88,12 +112,12 @@ function migrationFixture({kernel,network,rules}={}) {
     discovery:{discover:()=>({network:network??{interfaces:['edge0'],self:['192.0.2.44']},resolved:[]})},
     layers:{verifyCompatible(){},checkpoint(){return {};},restore(){},apply(){if(methods.fail)throw methods.fail;}},
   };
-  return {root,source,unit,jail,adapter,service,methods,transactions};
+  return {root,source,unit,jail,adapter,service,methods,transactions,listener};
 }
 
 function run() {
-  for(const outcome of ['changed','rollback','post-provision','uncertain-provision','success']){
-    const fixture=migrationFixture();
+  for(const outcome of ['changed','rollback','lost-activation','disable','stop','stop-jail','competing-owner','post-provision','uncertain-provision','success']){
+    const fixture=migrationFixture({legacyJail:outcome==='stop-jail'});
     try {
       const {source,adapter,service,methods,transactions}=fixture;
       const plan=adapter.plan(service.now());
@@ -108,6 +132,30 @@ function run() {
         assert(methods.old&&!methods.own&&methods.enabled&&methods.active);
         assert(fs.existsSync(source));
         assert.equal(transactions.length,2);
+      } else if(outcome==='lost-activation'){
+        const lost=Error('fixture-activation-reply-lost');
+        methods.lostActivation=lost;
+        assert.throws(()=>adapter.apply(plan,service,{}),error=>error===lost);
+        assert(methods.old&&!methods.own&&methods.enabled&&methods.active);
+        assert(fs.existsSync(source));
+        assert.equal(transactions.length,2);
+      } else if(['disable','stop','stop-jail'].includes(outcome)){
+        methods.lostCommand=outcome;
+        assert.throws(()=>adapter.apply(plan,service,{}),error=>error.message==='fixture-lost-'+outcome);
+        assert(methods.old&&!methods.own&&methods.enabled&&methods.active);
+        assert.equal(methods.jailActive,outcome==='stop-jail');
+        assert(fs.existsSync(source));
+        assert.equal(transactions.length,2);
+      } else if(outcome==='competing-owner'){
+        const refused=Error('fixture-provision-failed');
+        assert.throws(()=>adapter.apply(plan,service,{},()=>{
+          methods.old=true;
+          throw refused;
+        }),error=>error instanceof AggregateError&&error.cause===refused&&
+          error.errors.some(item=>item.message==='firewall-legacy-rollback-state-uncertain'));
+        assert(methods.old&&methods.own&&!methods.enabled&&!methods.active);
+        assert(!fs.existsSync(source));
+        assert.equal(transactions.length,1);
       } else if(outcome==='post-provision'){
         assert.throws(()=>adapter.apply(plan,service,{},()=>{throw Error('fixture-boot-failure');}),/fixture-boot-failure/);
         assert(methods.old&&!methods.own&&methods.enabled&&methods.active);
@@ -133,6 +181,7 @@ function run() {
         assert(fs.existsSync(path.join(path.dirname(source),'.system-bootstrapper-retired-portguard')));
       }
     } finally {
+      fixture.listener?.close();
       fs.rmSync(fixture.root,{recursive:true,force:true});
     }
   }
@@ -225,7 +274,7 @@ function runNative(kernel,network) {
     'rollback must not extend or revive a timed ban (deadline drift '+rollbackDrift+' ms)');
     assert.deepEqual([source,unit,jail].map(file=>fs.readFileSync(file)),ownerBytes);
     assert(!fs.existsSync(retired));
-    assert.deepEqual(service.store.read(),initialState);
+    assert.deepEqual(JSON.parse(fs.readFileSync(service.store.filename,'utf8')),initialState);
     assert(methods.enabled&&methods.active);
     assertForeign();
 
