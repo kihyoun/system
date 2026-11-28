@@ -31,7 +31,8 @@ function prepared() {
   const candidate = {
     id, name, daemon, spec, now: () => 0,
     resources: [{ kind: 'container', name, id: daemon }, { kind: 'network', name, id: outerBridge }],
-    async stage(stage, action) { calls.push(stage); return action(); },
+    results: [], checkpoint() {},
+    async stage(stage, action) { calls.push(stage); return Candidate.prototype.stage.call(this, stage, action); },
   };
   const acme = { original: candidate, ready: true, attachments: [candidate], authority, dnsAddress, caAddress,
     dnsContainer: dns, caContainer: ca, images: { dns: { id: image('5') }, pebble: { id: image('6') } },
@@ -108,10 +109,13 @@ test('private GitLab proof exercises ordinary and translated web paths with poli
   const { candidate, acme, calls, innerBridge, runner } = prepared();
   await fixture(candidate, acme, async () => { calls.push('guided-ci'); });
   assert.deepEqual(calls, [
-    'check', 'firewall-candidate-https-dns-hairpin', 'install', 'controller', 'hairpin', 'host',
+    'firewall-candidate-https-dns-hairpin', 'check', 'install', 'controller', 'hairpin', 'host',
     innerBridge, 'container:' + runner, 'guided-ci', 'firewall-candidate-rules-active-through-ci', 'active',
     'firewall-candidate-rules-cleanup', 'clean',
   ]);
+  assert.deepEqual(candidate.results, [
+    'firewall-candidate-https-dns-hairpin', 'firewall-candidate-rules-active-through-ci', 'firewall-candidate-rules-cleanup',
+  ].map(name => ({ name, milliseconds: 0, status: 'passed' })));
 });
 
 test('the private owner check rejects a host network, published port, mismatched container or identical daemon', async () => {
@@ -126,7 +130,7 @@ test('the private owner check rejects a host network, published port, mismatched
     const preparedFixture = prepared();
     alter(preparedFixture);
     const { candidate, acme, calls } = preparedFixture;
-    await assert.rejects(owned(candidate, acme), /firewall-candidate-owner-invalid/);
+    await assert.rejects(owned(candidate, acme), /firewall-web-(?:outer-containers|inner-engine)-proof-invalid/);
     assert.deepEqual(calls, []);
   }
 });
@@ -134,7 +138,7 @@ test('the private owner check rejects a host network, published port, mismatched
 test('failed HTTPS stops the guided job and still verifies fixture cleanup', async () => {
   const { candidate, acme, calls, options } = prepared();
   options.breakPeer = true;
-  await assert.rejects(fixture(candidate, acme, () => assert.fail('must not run')), /fixture-https-refused/);
+  await assert.rejects(fixture(candidate, acme, () => assert.fail('must not run')), /firewall-web-controller-probe-transport-failed/);
   assert.deepEqual(calls.slice(-2), ['firewall-candidate-rules-cleanup', 'clean']);
 });
 
@@ -149,10 +153,9 @@ test('probe and guided CI failures remain primary when bounded cleanup also fail
       assert.equal(error.message, 'firewall-candidate-and-cleanup-failed');
       assert.equal(error.errors.length, 2);
       assert.equal(error.cause, error.errors[0]);
-      assert.equal(error.errors[0].message, phase === 'probe' ? 'fixture-https-refused' : guidedError.message);
+      assert.equal(error.errors[0].message, phase === 'probe' ? 'firewall-web-controller-probe-transport-failed' : guidedError.message);
       if (phase === 'guided CI') assert.equal(error.errors[0], guidedError);
-      assert.equal(error.errors[1].message, 'firewall-candidate-rules-cleanup-failed');
-      assert.equal(error.errors[1].cause.message, 'fixture-cleanup-refused');
+      assert.equal(error.errors[1].message, 'firewall-web-rules-clean-transport-failed');
       return true;
     });
     assert.deepEqual(calls.slice(-2), ['firewall-candidate-rules-cleanup', 'clean']);
@@ -164,14 +167,136 @@ test('cleanup failure fails a candidate after successful verification', async ()
   options.breakCleanup = true;
   await assert.rejects(fixture(candidate, acme, async () => {}), error => {
     assert(!(error instanceof AggregateError));
-    assert.equal(error.message, 'firewall-candidate-rules-cleanup-failed');
-    assert.equal(error.cause.message, 'fixture-cleanup-refused');
+    assert.equal(error.message, 'firewall-web-rules-clean-transport-failed');
     return true;
   });
 });
 
+test('deadline cancellation retains its primary exception and uses only the existing cleanup allowance', async () => {
+  const { candidate, acme } = prepared();
+  const main = Object.assign(Error('candidate-overall-timeout'), { systemCode: 'ETIMEDOUT', noRetry: true });
+  const inner = candidate.inner;
+  candidate.inner = (args, options) => {
+    const input = options?.input && JSON.parse(options.input);
+    if (input && Object.hasOwn(input, 'network')) throw main;
+    if (input?.action === 'clean') assert.equal(candidate.cleanupDeadline, 30000);
+    return inner(args, options);
+  };
+  await assert.rejects(fixture(candidate, acme, () => assert.fail('must not run')), error => error === main);
+  assert.equal(candidate.cleanupDeadline, undefined);
+  assert.deepEqual(candidate.results[0], { name: 'firewall-candidate-https-dns-hairpin', milliseconds: 0,
+    status: 'failed', reason: main.message, systemCode: 'ETIMEDOUT' });
+  assert.equal(candidate.results[1].status, 'passed');
+});
+
 test('probes reject a host-namespace mismatch before looking up DNS', async () => {
   await assert.rejects(probe({ network: 'host', netns: 'net:[1]' }), { code: 'ERR_ASSERTION' });
+});
+
+test('firewall web receipt retains only confirmed, operation-specific native markers and bounded transport facts', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'firewall-web-diagnostics-'));
+  const previous = { ...process.env };
+  t.after(() => { process.env = previous; fs.rmSync(directory, { recursive: true, force: true }); });
+  const modules = path.resolve(__dirname, '../../apps/bootstrapper/dist');
+  const preload = path.join(directory, 'fixture.cjs');
+  const secret = 'private-firewall-web-output';
+  fs.writeFileSync(preload, `
+const Module=require('node:module'), load=Module._load;
+Module._load=function(name,...args){
+  if(name==='node:dns')return {promises:{Resolver:class{
+    setServers(){}
+    async resolve4(){
+      if(process.env.FIREWALL_WEB_FIXTURE_MODE==='tls')return [${JSON.stringify(target)}];
+      throw Error(${JSON.stringify(secret)});
+    }
+  }}};
+  if(name==='node:https')return {get(){
+    const request=new (require('node:events').EventEmitter)();
+    process.nextTick(()=>request.emit('error',Error(${JSON.stringify(secret)})));
+    return request;
+  }};
+  return load.call(this,name,...args);
+};
+const {nativeProcess}=require(${JSON.stringify(path.join(modules, 'common/runtime/process'))});
+const address=(ifname,local,info_kind)=>({ifname,addr_info:[{scope:'global',local}],linkinfo:{info_kind}});
+nativeProcess.run=(binary,args)=>{
+  if(binary==='ip')return {stdout:JSON.stringify(args.includes('route')?[]:[
+    address('eth1',${JSON.stringify(target)},'veth'),address('docker0',${JSON.stringify(gateway)},'bridge')
+  ])};
+  if(binary==='nft'&&args.join(' ')==='-j list tables')return {stdout:'{"nftables":[]}'};
+  throw Error(${JSON.stringify(secret)});
+};`);
+  fs.writeFileSync(path.join(directory, 'docker'), '#!' + process.execPath + '\n' + `
+const fs=require('node:fs'), {spawnSync}=require('node:child_process');
+const mode=process.env.FIREWALL_WEB_FIXTURE_MODE;
+if(mode==='native'||mode==='tls'){
+  const child=spawnSync(process.execPath,['-r',${JSON.stringify(preload)},'-e',process.argv.at(-1)],
+    {encoding:'utf8',input:fs.readFileSync(0)});
+  process.stdout.write(child.stdout||'');process.stderr.write(child.stderr||'');process.exitCode=child.status;
+}else{
+  const origin=mode==='foreign'?'host':'controller';
+  process.stderr.write('Firewall web fixture failure '+origin+'-probe dns-request\\n'+${JSON.stringify(secret+'\n')});
+  if(mode==='timeout')setInterval(()=>{},1000);else process.exitCode=mode==='other-exit'?7:1;
+}
+`, { mode: 0o700 });
+  process.env.PATH = directory;
+  const stage = 'firewall-candidate-https-dns-hairpin';
+  for (const [operation, mode, reason, details] of [
+    ['install', 'native', 'rules-install-kernel-apply-failed', { exitCode: 1 }],
+    ['controller', 'native', 'controller-probe-dns-request-failed', { exitCode: 1 }],
+    ['controller', 'tls', 'controller-probe-gitlab-tls-request-failed', { exitCode: 1 }],
+    ['controller', 'foreign', 'controller-probe-unrecognized-exit', { exitCode: 1 }],
+    ['controller', 'other-exit', 'controller-probe-unrecognized-exit', { exitCode: 7 }],
+    ['controller', 'timeout', 'controller-probe-transport-failed', { systemCode: 'ETIMEDOUT' }],
+    ['check', 'private-reply', 'rules-check-proof-invalid', {}],
+  ]) {
+    const { candidate, acme, calls } = prepared();
+    const spec = { ...candidate.spec, supportImages: {}, images: Object.fromEntries(
+      ['candidate', 'wizard', 'gitlab', 'runner', 'nginx'].map(role => [role, { id: image('a'), archive: path.join(directory, role) }])),
+    example: fs.readFileSync(path.join(__dirname, '../../infrastructure/system/.docker.env.example'), 'utf8') };
+    const execute = new Candidate(spec).exec;
+    process.env.FIREWALL_WEB_FIXTURE_MODE = mode;
+    Object.assign(candidate, { stage: Candidate.prototype.stage, results: [], checkpoint() {} });
+    const inner = candidate.inner;
+    candidate.inner = (args, options) => {
+      const input = options?.input && JSON.parse(options.input);
+      if (input?.action === 'clean' && mode === 'foreign') {
+        calls.push('clean');
+        throw Object.assign(Error(secret), { systemCode: 'EACCES' });
+      }
+      const observed = input?.action || (input && args[0] === 'exec' ? 'controller' : undefined);
+      if (observed !== operation) return inner(args, options);
+      calls.push(observed);
+      if (mode === 'private-reply') return secret;
+      assert.equal(options.timeout, 30000);
+      const program = args.at(-1).replace('/system/apps/bootstrapper/dist', modules);
+      if (operation === 'install') input.netns = fs.readlinkSync('/proc/self/ns/net');
+      return execute(['exec', ...args.slice(0, -1), program], {
+        ...options, input: JSON.stringify(input), timeout: mode === 'timeout' ? 250 : 5000,
+      });
+    };
+    const expected = 'firewall-web-' + reason;
+    await assert.rejects(fixture(candidate, acme, () => assert.fail('must not run')), error => {
+      assert.equal((mode === 'foreign' ? error.cause : error).message, expected);
+      if (mode === 'foreign') assert.equal(error.errors[1].systemCode, 'EACCES');
+      assert(!String(error.stack).includes(secret));
+      return true;
+    });
+    assert.equal(calls.includes('clean'), operation !== 'check');
+    const report = path.join(directory, reason + '-' + mode);
+    candidate.report = Candidate.prototype.report;
+    candidate.report(report);
+    const raw = fs.readFileSync(path.join(report, 'results.json'), 'utf8');
+    assert(!raw.includes(secret) && !raw.includes('fixture certificate') && !raw.includes(target));
+    const receipt = JSON.parse(raw);
+    const failed = { name: stage, milliseconds: 0, status: 'failed', reason: expected, ...details };
+    assert.deepEqual(receipt.results[0], failed);
+    if (mode === 'foreign') assert.deepEqual(receipt.results[1], {
+      name: 'firewall-candidate-rules-cleanup', milliseconds: 0, status: 'failed',
+      reason: 'firewall-web-rules-clean-transport-failed', systemCode: 'EACCES',
+    });
+    assert.deepEqual(recover(receipt).results, receipt.results);
+  }
 });
 
 test('the normal candidate runs the firewall check after HTTPS preparation and around real guided CI', async () => {

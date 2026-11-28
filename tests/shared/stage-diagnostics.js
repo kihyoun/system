@@ -17,6 +17,28 @@ const operationalCliTransportReasons = Object.freeze({
   syncAfter: 'operational-cli-sync-after-failed',
   servicesAfter: 'operational-cli-services-after-failed',
 });
+const peerWebChecks = ['namespace', 'dns-request', 'dns-answer', 'gitlab-tls-request', 'gitlab-https-proof'];
+const rulesOwnerChecks = ['runtime', 'namespace', 'table-inventory', 'managed-table', 'table-ownership'];
+const firewallWebPhases = {
+  'outer-networks': [], 'outer-containers': [], 'outer-engine': [], 'inner-engine': [], 'outer-namespace': [],
+  'inner-bridge': [], 'inner-containers': [], 'verifier-image': [], 'gitlab-trust': [],
+  'rules-check': ['runtime', 'namespace', 'table-inventory', 'tables-absent'],
+  'rules-install': ['runtime', 'namespace', 'table-inventory', 'tables-absent', 'interface-inventory',
+    'interface-ownership', 'network-discovery', 'policy-render', 'kernel-apply', 'managed-table', 'translation-counter'],
+  'controller-probe': peerWebChecks,
+  'rules-hairpin': [...rulesOwnerChecks, 'translation-counter', 'hairpin-remove', 'hairpin-absence'],
+  'host-probe': [...peerWebChecks, 'gitlab-http-request', 'gitlab-http-proof', 'authority-tls-request', 'authority-proof'],
+  'bridge-probe': peerWebChecks,
+  'runner-probe': peerWebChecks,
+  'rules-active': rulesOwnerChecks,
+  'rules-clean': [...rulesOwnerChecks, 'kernel-delete', 'tables-absent'],
+};
+const firewallWebReason = (operation, failure) => 'firewall-web-' + operation + '-' + failure;
+const firewallWebMarkers = Object.fromEntries(Object.entries(firewallWebPhases).map(([operation, phases]) => [
+  operation, Object.fromEntries(phases.map(phase => [
+    'Firewall web fixture failure ' + operation + ' ' + phase, firewallWebReason(operation, phase + '-failed'),
+  ])),
+]));
 const guidedOperations = ['guided-credential-ready', 'guided-plan', 'guided-apply', 'guided-status',
   'guided-backup', 'guided-recover-paired', 'guided-recover-credential'];
 const cleanupStages = new Set([
@@ -87,6 +109,10 @@ const REASONS = new Set([
   'firewall-native-evidence-invalid',
   'firewall-host-reboot-evidence-invalid',
   'firewall-candidate-rules-cleanup-failed',
+  'firewall-candidate-owner-invalid',
+  ...Object.values(firewallWebMarkers).flatMap(Object.values),
+  ...Object.keys(firewallWebPhases).flatMap(operation => ['transport-failed', 'unrecognized-exit', 'proof-invalid']
+    .map(failure => firewallWebReason(operation, failure))),
   'representative-migration-owned-restored-platform-required',
   'representative-migration-capacity-unverified',
   'representative-migration-capacity-below-floor',
@@ -429,4 +455,5 @@ function failureReason(value) {
 function fixtureCleanupDetails(value,stage) {
   return value==='unverified'&&cleanupStages.has(stage)?{fixtureCleanup:'unverified'}:{};
 }
-module.exports={failureReason,fixtureCleanupDetails,operationalCliTransportReasons};
+module.exports={failureReason,fixtureCleanupDetails,operationalCliTransportReasons,
+  firewallWebPhases,firewallWebReason,firewallWebMarkers};
