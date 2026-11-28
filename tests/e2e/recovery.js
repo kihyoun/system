@@ -7,7 +7,7 @@ const os=require('os');
 const crypto=require('crypto');
 const {isDeepStrictEqual}=require('node:util');
 const {signature,configurationValues}=require('../shared/disposable-candidate');
-const {seedPairReason,seedPairFailureCodes,seedPairFailureReasons}=require('../shared/stage-diagnostics');
+const {stageCommandFailure,seedPairReason,seedPairFailureCodes,seedPairFailureReasons}=require('../shared/stage-diagnostics');
 const BASE='/recovered-data/platform';
 const storage=require('./local-storage');
 const SEED=storage.SEED;
@@ -159,15 +159,8 @@ async function checkpoint(candidate,name,action,allowedReasons=[]){
 async function seedPairCommand(operation,action){
   try{return await action();}catch(error){
     if(deadlineFailures.includes(error?.message))throw error;
-    const exit=error?.exitCode;
-    const exited=!error?.systemCode&&!error?.signal&&error?.uncertain!==true&&Number.isInteger(exit)&&exit>0&&exit<=255;
-    const confirmed=operation==='descriptor'&&exited&&exit===1&&Object.values(seedPairFailureCodes).includes(error.message);
-    const failure=Error(confirmed?error.message:seedPairReason(operation,exited?'unrecognized-exit':'transport-failed'));
-    if(exited)failure.exitCode=exit;
-    if(['ETIMEDOUT','ENOBUFS','ENOENT','EACCES'].includes(error?.systemCode))failure.systemCode=error.systemCode;
-    if(error?.noRetry===true)failure.noRetry=true;
-    if(error?.uncertain===true)failure.uncertain=true;
-    throw failure;
+    const codes=operation==='descriptor'?seedPairFailureCodes:undefined;
+    throw stageCommandFailure(error,operation,seedPairReason,codes);
   }
 }
 function seedPairProof(operation,check){

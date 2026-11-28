@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { isIPv4 } = require('node:net');
 const { LABEL } = require('../shared/disposable-candidate');
-const { firewallWebPhases, firewallWebReason, firewallWebMarkers } = require('../shared/stage-diagnostics');
+const { stageCommandFailure, firewallWebPhases, firewallWebReason, firewallWebMarkers } = require('../shared/stage-diagnostics');
 const { firewallWebStages } = require('../../apps/bootstrapper/dist/modules/firewall/proof');
 
 const objectId = /^[a-f0-9]{64}$/;
@@ -18,17 +18,7 @@ async function command(operation, run) {
     return await run({ ...transport, failureCodes });
   } catch (error) {
     if (cancellation.has(error?.message)) throw error;
-    const exit = error?.exitCode;
-    const exited = !error?.systemCode && !error?.signal && error?.uncertain !== true &&
-      Number.isInteger(exit) && exit > 0 && exit <= 255;
-    const reason = exited && exit === 1 && Object.values(failureCodes).includes(error?.message)
-      ? error.message : firewallWebReason(operation, exited ? 'unrecognized-exit' : 'transport-failed');
-    const failure = Error(reason);
-    if (exited) failure.exitCode = exit;
-    if (['ETIMEDOUT', 'ENOBUFS', 'ENOENT', 'EACCES'].includes(error?.systemCode)) failure.systemCode = error.systemCode;
-    if (error?.noRetry === true) failure.noRetry = true;
-    if (error?.uncertain === true) failure.uncertain = true;
-    throw failure;
+    throw stageCommandFailure(error, operation, firewallWebReason, failureCodes);
   }
 }
 

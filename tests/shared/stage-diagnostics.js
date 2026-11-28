@@ -465,11 +465,23 @@ const REASONS = new Set([
   'harvest-phase-manifest-create',
   'harvest-phase-snapshot-publish',
 ]);
+function stageCommandFailure(error, operation, reasonFor, failureCodes = {}) {
+  const exit = error?.exitCode;
+  const exited = !error?.systemCode && !error?.signal && error?.uncertain !== true &&
+    Number.isInteger(exit) && exit > 0 && exit <= 255;
+  const recognized = exited && exit === 1 && Object.values(failureCodes).includes(error?.message);
+  const failure = Error(recognized ? error.message : reasonFor(operation, exited ? 'unrecognized-exit' : 'transport-failed'));
+  if (exited) failure.exitCode = exit;
+  if (['ETIMEDOUT', 'ENOBUFS', 'ENOENT', 'EACCES'].includes(error?.systemCode)) failure.systemCode = error.systemCode;
+  if (error?.noRetry === true) failure.noRetry = true;
+  if (error?.uncertain === true) failure.uncertain = true;
+  return failure;
+}
 function failureReason(value) {
   return REASONS.has(value)||typeof value==='string'&&/^system-beta-registration-ci-installation-failed-http-[1-5][0-9]{2}$/.test(value)&&!value.endsWith('-201') ? value : 'stage-error';
 }
 function fixtureCleanupDetails(value,stage) {
   return value==='unverified'&&cleanupStages.has(stage)?{fixtureCleanup:'unverified'}:{};
 }
-module.exports={failureReason,fixtureCleanupDetails,operationalCliTransportReasons,
+module.exports={failureReason,stageCommandFailure,fixtureCleanupDetails,operationalCliTransportReasons,
   firewallWebPhases,firewallWebReason,firewallWebMarkers,seedPairReason,seedPairFailureCodes,seedPairFailureReasons};
