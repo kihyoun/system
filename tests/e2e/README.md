@@ -51,6 +51,31 @@ fails, the receipt identifies the operation. For example,
 and `operational-cli-logs-json-failed` identifies the CLI's JSON log request.
 Command output and log contents stay out of the receipt.
 
+After guided HTTPS configuration, the original candidate runs
+`firewall-candidate-https-dns-hairpin`. The verifier first confirms the
+identity of the inner Docker daemon, its network namespace, the controller,
+runner, web proxy and private ACME network. It installs the production firewall
+rules in that daemon's namespace. The controller resolves the GitLab name
+using the fixture DNS server and requests `/users/sign_in` over TLS using the
+issuance root. A native counter must record the translation to the private
+bridge gateway. The verifier then removes the translation and repeats the
+GitLab check from the inner daemon, a bridge peer and the runner's network
+namespace. The daemon also checks the HTTP sign-in route and the ACME directory.
+
+The production rules stay active during guided Beta setup, deployment and
+stop. `firewall-candidate-rules-active-through-ci` checks their presence
+afterward. `firewall-candidate-rules-cleanup` verifies removal of the two
+fixture-owned tables, including after a failed route check. An earlier failure
+can leave later stages absent from the receipt.
+
+For a failed check, read the stage's `reason` in `results.json`. For example,
+`firewall-web-rules-install-kernel-apply-failed` identifies the kernel rule
+transaction. `firewall-web-controller-probe-dns-request-failed` identifies the
+controller's DNS lookup. A name ending in `unrecognized-exit` records a
+confirmed exit without a matching diagnostic. A transport failure can carry
+a system error such as `ETIMEDOUT`. If cleanup also fails, its stage retains
+its own reason.
+
 Before changing GitLab's TLS configuration, the original candidate waits for
 its asynchronous default Wizard registration to finish. The HTTPS Beta baseline
 checks registration again. A rejected managed-CI commit preserves its original
