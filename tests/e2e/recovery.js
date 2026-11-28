@@ -8,7 +8,8 @@ const crypto=require('crypto');
 const {isDeepStrictEqual}=require('node:util');
 const {signature,configurationValues}=require('../shared/disposable-candidate');
 const {stageCommandFailure,seedPairReason,seedPairFailureCodes,seedPairFailureReasons,
-  selectedRestoreReason,selectedRestoreFailureCodes}=require('../shared/stage-diagnostics');
+  selectedRestoreReason,selectedRestoreFailureCodes,
+  seedRestoreFailureCodes:SEED_RESTORE_FAILURE_CODES}=require('../shared/stage-diagnostics');
 const BASE='/recovered-data/platform';
 const storage=require('./local-storage');
 const SEED=storage.SEED;
@@ -39,10 +40,6 @@ Object.assign(HARVEST_FAILURE_CODES,{
 for(const phase of ['certificate-lock','gitlab-inspect','gitlab-quiesce','gitlab-services-down','gitlab-stop','gitlab-stopped-check','gitlab-clean-exit','stage-create','srv-copy','ssl-copy','certbot-copy','manifest-create','snapshot-publish']){
   HARVEST_FAILURE_CODES['Harvest phase failed: '+phase+'.']='harvest-phase-'+phase;
 }
-const SEED_RESTORE_FAILURE_CODES=Object.fromEntries([
-  'unsafe-configuration-backup-entry','invalid-configuration-backup','configuration-restore-failed',
-  'seed-copy-failed','seed-image-identity-mismatch','seed-helper-operation-failed'
-].map(code=>['Seed operation failed: '+code+'.',code]));
 
 function privateWizardDescriptor(value,spec) {
   if(value?.kind==='shared-candidate-registry-v2') {

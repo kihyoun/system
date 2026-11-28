@@ -330,34 +330,89 @@ test('bootstrap uses only declared binary streams and restores before normal con
 });
 
 test('native Seed restore records exact public failures through the Docker boundary and redacts other output',async t=>{
-  const {Candidate}=require('./disposable-candidate');
+  const {Candidate,recover}=require('./disposable-candidate');
+  const {spawnSync}=require('node:child_process');
   const input=fixture(t),bin=path.join(input.directory,'bin');fs.mkdirSync(bin);
   const example=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8');
-  const hash='a'.repeat(64),driver=new Candidate({example,daemonImage:'docker:29-dind@sha256:'+hash,
-    images:Object.fromEntries(['candidate','wizard','gitlab','runner','nginx'].map(role=>[role,{id:'sha256:'+hash,archive:path.join(input.directory,role+'.tar')}]))});
-  const previousPath=process.env.PATH;
+  const hash='a'.repeat(64),previousPath=process.env.PATH;
+  const driver=new Candidate({example,daemonImage:'docker:29-dind@sha256:'+hash,
+    images:Object.fromEntries(['candidate','wizard','gitlab','runner','nginx']
+      .map(role=>[role,{id:'sha256:'+hash,archive:path.join(input.directory,role+'.tar')}]))});
+  const storage=path.join(__dirname,'../../apps/bootstrapper/dist/modules/storage');
+  const snapshot=path.join(input.directory,'snapshot');
+  for(const directory of ['srv','ssl','letsencrypt'])fs.mkdirSync(path.join(snapshot,directory),{recursive:true});
+  const payload=path.join(snapshot,'srv','proof');
+  fs.writeFileSync(payload,'original');
+  require(path.join(storage,'manifest')).create(snapshot);
+  fs.writeFileSync(payload,'corrupt');
+  const observe=()=>spawnSync(process.execPath,['-e',`
+    const [storage,snapshot]=process.argv.slice(1);
+    try {require(storage+'/manifest').verify(snapshot,false);}
+    catch(error){require(storage+'/entry').reportFailure(error,['launch','restore']);}
+  `,storage,snapshot],{encoding:'utf8'});
+  const observed=observe();
+  assert.equal(observed.status,1);
+  assert.equal(observed.signal,null);
+  assert.equal(observed.stderr,'Seed operation failed: seed-payload-invalid.\n');
+
+  fs.unlinkSync(path.join(snapshot,'manifest.json'));
+  const incomplete=observe();
+  assert.equal(incomplete.status,1);
+  assert.equal(incomplete.stderr,'Seed operation failed: incomplete-seed-generation.\n');
+
+  const wrapper='Seed operation failed: seed-helper-operation-failed.';
+  const secret='private-fixture-token /private/operator-path';
+  const cases=[
+    {output:observed.stderr,reason:'seed-payload-invalid',status:observed.status},
+    {output:wrapper+'\n'+observed.stderr,reason:'seed-payload-invalid',status:observed.status},
+    {output:incomplete.stderr,reason:'incomplete-seed-generation',status:incomplete.status},
+    ...['seed-target-unavailable','restore-target-not-empty'].map(reason=>
+      ({output:'Seed operation failed: '+reason+'.',reason,status:1})),
+    ...Object.entries(recovery.SEED_RESTORE_FAILURE_CODES).map(([output,reason])=>({output,reason,status:7})),
+    {output:'Seed operation failed: private-fixture-token.',reason:'docker-exec-failed',status:1},
+    {output:'seed-payload-invalid',reason:'docker-exec-failed',status:1},
+    {output:'prefix '+observed.stderr,reason:'docker-exec-failed',status:1},
+    {output:observed.stderr.trimEnd()+' extra',reason:'docker-exec-failed',status:1},
+    {output:observed.stderr,reason:'docker-exec-failed',signal:'SIGTERM'},
+  ];
+  const calls=[],events=[],progress=[],expected=[];
+  const candidate=new Candidate({...driver.spec,restore:input,fullAcceptance:true},
+    {now:()=>0,progress:event=>progress.push(event),docker(args,options){
+      if(args.includes('/system/dist/modules/storage/entry.js')&&args.includes('restore')){
+        calls.push(options.timeout);
+        return driver.exec(args,options);
+      }
+      return args.some(arg=>arg.includes('WIZARD_IMAGE:-systembootstrapper/wizard'))?'systembootstrapper/wizard':'';
+    }});
+  candidate.daemon='a'.repeat(64);
+  candidate.deadline=234567;
   try{
     process.env.PATH=bin+path.delimiter+previousPath;
-    for(const [line,reason]of [...Object.entries(recovery.SEED_RESTORE_FAILURE_CODES),
-      ['Seed operation failed: private-fixture-token.','docker-exec-failed'],
-      ['prefix Seed operation failed: invalid-configuration-backup.','docker-exec-failed']]){
-      const lines=[line,'private-fixture-token /private/operator-path'];
-      if(reason!=='docker-exec-failed')lines.push('Seed operation failed: seed-helper-operation-failed.');
-      fs.writeFileSync(path.join(bin,'docker'),'#!/bin/sh\nprintf "%s\\n" '+lines.map(value=>"'"+value+"'").join(' ')+' >&2\nexit 7\n',{mode:0o755});
-      const stages=[],events=[];
-      const candidate={spec:{restore:input},daemon:'owned-private-daemon',results:stages,now:()=>0,checkpoint:()=>{},stage:Candidate.prototype.stage,
-        call:async()=>'',inner:async(args,options)=>{
-          if(args.includes('/system/dist/modules/storage/entry.js')&&args.includes('restore'))return driver.exec(['exec'],options);
-          return args.includes('source /state/.docker.env; printf "%s" "${WIZARD_IMAGE:-systembootstrapper/wizard}"')?'systembootstrapper/wizard':'';
-        }};
-      await assert.rejects(()=>recovery.bootstrapRestore(candidate,{storage:{...storageFixture,detach:async()=>events.push('detached')}}),error=>{
-        assert.equal(error.message,reason);assert.equal(error.exitCode,7);return true;
+    for(const {output,reason,status,signal}of cases){
+      fs.writeFileSync(path.join(bin,'docker'),'#!/usr/bin/env node\n'+
+        'process.stderr.write('+JSON.stringify(output+'\n'+secret+'\n')+');\n'+
+        (signal?'process.kill(process.pid,'+JSON.stringify(signal)+');':'process.exitCode='+status+';'),
+        {mode:0o755});
+      await assert.rejects(()=>recovery.bootstrapRestore(candidate,
+        {storage:{...storageFixture,detach:async()=>events.push('detached')}}),error=>{
+        assert.equal(error.message,reason);
+        assert.equal(error.exitCode,status??null);
+        assert(!String(error.stack).includes(secret));
+        return true;
       });
-      assert.deepEqual(stages,[{name:'recovery-seed-native-restore',status:'failed',milliseconds:0,reason,exitCode:7}]);
-      assert.deepEqual(events,[],'a failed native restore does not detach its backup');
-      assert(!JSON.stringify(stages).includes('private-fixture-token'));
-      assert(!JSON.stringify(stages).includes('/private/operator-path'));
+      const stage={name:'recovery-seed-native-restore',status:'failed',milliseconds:0,reason,
+        ...(status===undefined?{}:{exitCode:status})};
+      expected.push(stage);
+      assert.deepEqual(progress.slice(-2),[{name:stage.name,status:'started'},stage]);
     }
+    assert.deepEqual(calls,cases.map(()=>candidate.deadline),'the outer candidate owns the command deadline');
+    assert.deepEqual(candidate.results,expected);
+    candidate.report(input.directory);
+    const receipt=fs.readFileSync(path.join(input.directory,'results.json'),'utf8');
+    assert.deepEqual(recover(JSON.parse(receipt)).results,expected);
+    assert(!receipt.includes('private-fixture-token'));
+    assert(!receipt.includes('/private/operator-path'));
+    assert.deepEqual(events,[],'a failed native restore does not detach its backup');
   }finally{process.env.PATH=previousPath;}
 });
 

@@ -70,6 +70,13 @@ const selectedRestoreFailureCodes = Object.fromEntries([
     .map(phase => 'restore-rehearsal-failed-at-' + phase),
   'restore-rehearsal-cleanup-unconfirmed',
 ].map(reason => ['System Bootstrapper: ' + reason, reason]));
+// Exact public lines from the native storage entry point. The generic helper
+// wrapper is last so it cannot obscure an accompanying specific failure.
+const seedRestoreFailureCodes = Object.freeze(Object.fromEntries([
+  'unsafe-configuration-backup-entry', 'invalid-configuration-backup', 'configuration-restore-failed',
+  'seed-copy-failed', 'seed-image-identity-mismatch', 'seed-payload-invalid', 'incomplete-seed-generation',
+  'seed-target-unavailable', 'restore-target-not-empty', 'seed-helper-operation-failed',
+].map(code => ['Seed operation failed: ' + code + '.', code])));
 const REASONS = new Set([
   'candidate-build-metadata-required',
   'routed-controller-version-mismatch',
@@ -162,16 +169,8 @@ const REASONS = new Set([
   'public-upgrade-native-gitlab-status-failed',
   'public-upgrade-native-gitlab-abort-failed',
   'public-upgrade-native-gitlab-rollback-failed',
-  'seed-target-unavailable',
   'storage-operation-busy',
-  'restore-target-not-empty',
-  'seed-payload-invalid',
-  'unsafe-configuration-backup-entry',
-  'invalid-configuration-backup',
-  'configuration-restore-failed',
-  'seed-copy-failed',
-  'seed-image-identity-mismatch',
-  'seed-helper-operation-failed',
+  ...Object.values(seedRestoreFailureCodes),
   'storage-backup-owner-required',
   'storage-backup-still-attached',
   'storage-owned-root-required',
@@ -498,4 +497,4 @@ function fixtureCleanupDetails(value,stage) {
 }
 module.exports={failureReason,stageCommandFailure,fixtureCleanupDetails,operationalCliTransportReasons,
   firewallWebPhases,firewallWebReason,firewallWebMarkers,seedPairReason,seedPairFailureCodes,seedPairFailureReasons,
-  selectedRestoreReason,selectedRestoreFailureCodes};
+  selectedRestoreReason,selectedRestoreFailureCodes,seedRestoreFailureCodes};
