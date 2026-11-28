@@ -175,8 +175,12 @@ Harvest verifies the previous managed generation before using it to share unchan
 file data through hard links. The native copy compares content and attributes,
 preserving modification times, Unix ownership, permissions, ACLs and extended
 attributes. Restore copies bytes into fresh live storage with separate inodes and
-verifies the manifest against the restored payload before clearing the startup
-barrier. Treat completed generation directories as read-only recovery inputs.
+verifies the restored payload against the manifest. For a managed generation,
+it also restores the exact directory modification times after removing the
+certificate lock and the GitLab restore marker. It syncs and checks both
+directories before reporting success. If finalization fails, preserve the
+incomplete target and its leases for inspection. Treat completed generation
+directories as read-only recovery inputs.
 
 Allow space for a full first backup and for files that change in subsequent backups.
 A failed transfer leaves prior data intact. Historical version-bound manifests

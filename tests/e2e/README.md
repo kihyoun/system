@@ -399,14 +399,20 @@ explicit images built from the committed source and pinned public dependencies.
 It prepares fresh local live storage through the committed host-root guard,
 imports the real ZIP before provisioning and extracts only the completed Seed
 onto a separately owned backup mount. Missing backup storage must leave running
-services unchanged. The global live lease excludes operations independently of
-backup destination, and restore refuses a nonempty target and corrupted payload
-before data writes. It applies the real Seed through the transient helper,
-executes the fresh-source renewal-path rewriter and detaches both backup mounts
-before starting services. An authenticated real ZIP Push then triggers an actual
-controller restart without backup storage, followed by Fetch and service checks. No previous live configuration directory, runner
-workspace or undeclared image archive is mounted or read. Expected credentials and
-identities remain verification oracles; they are never written as recovery inputs.
+services unchanged. The global live lease excludes operations across backup
+destinations. The helper rejects a nonempty restore target. To test corruption,
+the candidate creates a small separate Seed on the same backup mount and runs
+the restore preflight against it. It then damages one file in that Seed and
+requires the helper to refuse it before writing live data. The original paired
+Seed stays available for the subsequent restore.
+
+The transient helper restores the original pair. The candidate rebinds the
+Certbot renewal paths and detaches the configured backup mount before starting
+services. An authenticated Push of the same ZIP must complete without restarting
+the controller. The test then explicitly restarts the controller and verifies
+Fetch and service access with the backup mount detached. Only the declared
+images, ZIP and Seed supply recovery inputs. Expected credentials and identities
+are used to check the recovered services.
 
 The restored instance must pass CA-verified HTTPS with the expected host/SNI,
 authenticated configuration Fetch, account/certificate/renewal-path preservation,
