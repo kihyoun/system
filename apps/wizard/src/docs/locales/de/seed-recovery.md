@@ -198,10 +198,13 @@ Harvest prüft die vorherige verwaltete Generation, bevor es unveränderte
 Dateiinhalte über Hardlinks wiederverwendet. Der native Kopiervorgang
 vergleicht Inhalt und Attribute und erhält Änderungszeiten, Unix-Eigentümer,
 Berechtigungen, ACLs und erweiterte Attribute. Die Wiederherstellung kopiert
-die Daten mit eigenen Inodes in einen neuen Live-Speicher und gleicht das
-Manifest mit den wiederhergestellten Daten ab, bevor sie die Startsperre
-aufhebt. Behandeln Sie abgeschlossene Generationen als schreibgeschützte
-Wiederherstellungseingaben.
+die Daten mit eigenen Inodes in einen neuen Live-Speicher und prüft sie anhand des
+Manifests. Bei einer verwalteten Generation stellt sie nach dem Entfernen der
+Zertifikatsperre und der GitLab-Wiederherstellungsmarkierung auch die genauen
+Änderungszeiten der beiden Verzeichnisse wieder her. Sie synchronisiert und prüft
+beide Verzeichnisse, bevor sie Erfolg meldet. Schlägt dieser Abschluss fehl,
+bewahren Sie das unvollständige Ziel und seine Sperren zur Untersuchung auf.
+Behandeln Sie abgeschlossene Generationen als schreibgeschützte Wiederherstellungseingaben.
 
 Planen Sie Platz für die erste vollständige Sicherung und für Dateien ein,
 die sich bei späteren Sicherungen ändern. Eine fehlgeschlagene Übertragung

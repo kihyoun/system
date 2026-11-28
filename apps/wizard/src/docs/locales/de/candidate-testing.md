@@ -423,14 +423,20 @@ aus versioniertem Quellcode gebauten ausdrücklichen Images und festgelegten öf
 Sie bereitet neuen lokalen Live-Speicher über den versionierten Host-Stammverzeichnisschutz vor,
 importiert die echte ZIP vor Bereitstellung und extrahiert nur den abgeschlossenen Seed
 auf einen separat zugehörigen Backup-Mount. Fehlender Backup-Speicher muss laufende
-Dienste unverändert lassen. Die globale Live-Lease schließt Vorgänge unabhängig vom
-Backup-Ziel aus, und Wiederherstellung lehnt ein nicht leeres Ziel und beschädigte Nutzdaten
-vor Datenschreibzugriffen ab. Sie wendet den echten Seed über den vorübergehenden Helfer an,
-führt den Erneuerungspfad-Umschreiber aus neuem Quellcode aus und trennt beide Backup-Mounts
-vor dem Dienststart. Ein authentifizierter echter ZIP-Push löst dann einen tatsächlichen
-Controller-Neustart ohne Backup-Speicher aus, gefolgt von Fetch und Dienstprüfungen. Weder vorheriges aktives Konfigurationsverzeichnis noch Runner-
-Arbeitsbereich oder nicht deklariertes Image-Archiv werden eingebunden oder gelesen. Erwartete Zugangsdaten und
-Identitäten bleiben Prüforakel; sie werden niemals als Wiederherstellungseingaben geschrieben.
+Dienste unverändert lassen. Die globale Sperre für die Live-Daten verhindert gleichzeitige
+Vorgänge auch bei unterschiedlichen Backup-Zielen. Der Helfer weist ein nicht leeres
+Wiederherstellungsziel zurück. Für den Beschädigungstest erstellt der Kandidat einen kleinen,
+eigenständigen Seed auf demselben Backup-Mount und führt die Vorprüfung für die Wiederherstellung
+aus. Dann beschädigt er eine Datei in diesem Seed. Der Helfer muss ihn ablehnen, bevor er
+Live-Daten schreibt. Der ursprüngliche Seed steht mit seiner zugehörigen ZIP weiter zur Verfügung.
+
+Der temporäre Helfer stellt das ursprüngliche Paar wieder her. Der Kandidat passt die
+Certbot-Erneuerungspfade an und trennt den konfigurierten Backup-Mount vor dem Start der
+Dienste. Ein authentifizierter Push derselben ZIP muss ohne Controller-Neustart abschließen.
+Anschließend startet der Test den Controller ausdrücklich neu und prüft Fetch und den
+Zugriff auf die Dienste bei getrenntem Backup-Mount. Als Wiederherstellungseingaben dienen
+ausschließlich die deklarierten Images, die ZIP und der Seed. Mit den erwarteten Zugangsdaten
+und Identitäten prüft der Test die wiederhergestellten Dienste.
 
 Die wiederhergestellte Instanz muss CA-geprüftes HTTPS mit erwartetem Host/SNI,
 authentifizierten Konfigurations-Fetch, Erhalt von Konto/Zertifikat/Erneuerungspfad
