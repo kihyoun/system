@@ -275,7 +275,7 @@ export class FirewallLegacyMigration {
     return status[1].split(/[,\s]+/).filter(Boolean);
   }
 
-  private snapshot(now: number) {
+  private snapshot(clock: () => number) {
     const raw = this.command('nft', ['-j', 'list', 'tables']);
     const tableNames = nodes(jsonRows(raw), 'table')
       .filter((row) => row.family === 'inet')
@@ -305,10 +305,12 @@ export class FirewallLegacyMigration {
         .flatMap((name) => parseFail2Ban(this.f2b(['get', name, 'banip', '--with-time']), true))
         .map((ban) => [ban.address, ban]),
     );
-    const tables = present.map((name) => this.table(name, tickets, now));
     const unit = this.unitState();
     const unitSource = digest(sourceFile(this.local(legacyFragment))!);
     files.push({ path: legacyFragment, sha256: unitSource });
+    // nft supplies remaining seconds. Anchor each table to its own read after
+    // the potentially slow Fail2Ban and systemd inventory.
+    const tables = present.map((name) => this.table(name, tickets, clock()));
     const payload = {
       format: 'system-bootstrapper-firewall-migration-v1' as const,
       tables: tables.map(({ name, fingerprint }) => ({ name, fingerprint })),
@@ -440,8 +442,8 @@ export class FirewallLegacyMigration {
     return { name, handle, fingerprint: firewallDigest(architecture), bans, whitelist, restore };
   }
 
-  plan(now = Date.now()): LegacyPlan {
-    return this.snapshot(now).plan;
+  plan(now?: number): LegacyPlan {
+    return this.snapshot(() => now ?? Date.now()).plan;
   }
 
   apply(
@@ -453,7 +455,8 @@ export class FirewallLegacyMigration {
     const reviewed = firewallObject(input);
     const completion = service.store.locked(() => {
       const now = service.now();
-      const observed = this.snapshot(now);
+      const clock = () => service.now();
+      const observed = this.snapshot(clock);
       firewallRequire(
         reviewed.sha256 === observed.plan.sha256 &&
           firewallDigest(reviewed) === firewallDigest(observed.plan),
@@ -475,19 +478,28 @@ export class FirewallLegacyMigration {
       }
       const policy = parsePolicy({ ...state.desired, whitelist: [...whitelist.values()] });
       authorizePolicyChange(state.desired, policy, origin);
-      const bans = new Map<string, FirewallBan>();
-      for (const ban of [...state.bans, ...observed.tables.flatMap((table) => table.bans)]) {
-        const known = bans.get(ban.address);
+      const batch = (tables: LegacyTable[], at: number) => {
+        const bans = new Map<string, FirewallBan>();
+        for (const ban of [...state.bans, ...tables.flatMap((table) => table.bans)]) {
+          const known = bans.get(ban.address);
 
-        if (
-          Date.parse(ban.expiresAt) > now &&
-          !discovery.network.self.includes(ban.address) &&
-          !firewallWhitelisted(policy, ban.address) &&
-          (!known || known.expiresAt < ban.expiresAt)
-        ) {
-          bans.set(ban.address, ban);
+          if (
+            Date.parse(ban.expiresAt) > at &&
+            !discovery.network.self.includes(ban.address) &&
+            !firewallWhitelisted(policy, ban.address) &&
+            (!known || known.expiresAt < ban.expiresAt)
+          ) {
+            bans.set(ban.address, ban);
+          }
         }
-      }
+        const active = [...bans.values()];
+        const drop =
+          tables.map(({ handle }) => 'delete table inet handle ' + handle).join('\n') + '\n';
+        return {
+          bans: active,
+          transaction: renderFirewall(policy, discovery.network, false, active, at) + drop,
+        };
+      };
 
       const oldSource = this.local(tableFiles[0]);
       const original = path.join(path.dirname(oldSource), '.system-bootstrapper-retired-portguard');
@@ -498,13 +510,10 @@ export class FirewallLegacyMigration {
         'legacy-firewall-migration-evidence-already-exists',
       );
       const unit = observed.plan.units[0];
-      const drop =
-        observed.tables.map(({ handle }) => 'delete table inet handle ' + handle).join('\n') + '\n';
-      const transaction =
-        renderFirewall(policy, discovery.network, false, [...bans.values()], now) + drop;
-      this.command('nft', ['-c', '-f', '-'], transaction);
+      this.command('nft', ['-c', '-f', '-'], batch(observed.tables, clock()).transaction);
+      const latest = this.snapshot(clock);
       firewallRequire(
-        this.snapshot(service.now()).plan.sha256 === observed.plan.sha256,
+        latest.plan.sha256 === observed.plan.sha256,
         'legacy-firewall-review-changed',
       );
 
@@ -569,12 +578,12 @@ export class FirewallLegacyMigration {
           const at = service.now();
           const nftables = [
             { delete: { table: { family: 'inet', handle: managed.handle } } },
-            ...observed.tables.flatMap((table) => table.restore(at)),
+            ...latest.tables.flatMap((table) => table.restore(at)),
           ];
           this.command('nft', ['-j', '-f', '-'], JSON.stringify({ nftables }));
         } else {
           firewallRequire(
-            this.snapshot(service.now()).plan.sha256 === observed.plan.sha256,
+            this.snapshot(clock).plan.sha256 === observed.plan.sha256,
             'firewall-legacy-rollback-state-uncertain',
           );
         }
@@ -622,6 +631,9 @@ export class FirewallLegacyMigration {
         throw error;
       };
       try {
+        // Preserve traffic changes during preflight and calculate the live
+        // transaction's relative timeouts at dispatch.
+        const { bans, transaction } = batch(latest.tables, clock());
         this.command('nft', ['-f', '-'], transaction);
         activated = true;
 
@@ -652,7 +664,7 @@ export class FirewallLegacyMigration {
         state.desired = policy;
         state.network = discovery.network;
         state.resolved = discovery.resolved;
-        state.bans = [...bans.values()];
+        state.bans = bans;
         state.applying = undefined;
         service.store.write(state);
         return {

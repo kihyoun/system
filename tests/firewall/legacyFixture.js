@@ -10,7 +10,11 @@ const {FirewallLegacyMigration}=require(native+'legacyMigration');
 const {FirewallStore}=require(native+'state');
 const {firewallTable}=require(native+'rules');
 
-function migrationFixture({kernel,network,rules,legacyJail=false}={}) {
+const clockStart=Date.parse('2026-01-01T00:00:00.000Z');
+const timedBan='192.0.2.22', shortBan='192.0.2.23';
+const timedExpiries={[timedBan]:60,[shortBan]:10};
+
+function migrationFixture({kernel,network,rules,legacyJail=false,timing}={}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'firewall-migration-'));
   const source=path.join(root,'etc/nftables.d/portguard.conf');
   const unit=path.join(root,'etc/systemd/system/portguard.service');
@@ -31,7 +35,12 @@ function migrationFixture({kernel,network,rules,legacyJail=false}={}) {
     fs.mkdirSync(path.dirname(socket),{recursive:true});
     listener=net.createServer().listen(socket);
   }
-  const transactions=[];
+  const transactions=[], writeTimes=[], tableReads=[];
+  let clock=clockStart;
+  const record=(input)=>{
+    transactions.push(input);
+    writeTimes.push(clock);
+  };
   const family='inet', table='portguard';
   const row=(name,contents)=>({[name]:{family,table,...contents}});
   const firewall={nftables:[
@@ -51,6 +60,7 @@ function migrationFixture({kernel,network,rules,legacyJail=false}={}) {
     if(binary==='nft'&&kernel) {
       return kernel.process.run(binary,args,options);
     } else if(binary==='nft'&&args.includes('tables')) {
+      if(timing&&methods.old)clock+=timing.inventory.shift()??0;
       stdout=JSON.stringify({nftables:['fixture_foreign',methods.old&&table,methods.own&&firewallTable]
         .filter(Boolean).map((name)=>({table:{family,name,handle:({fixture_foreign:1,[table]:2,[firewallTable]:5})[name]}}))});
     } else if(binary==='nft'&&args[0]==='-j'&&args[1]==='-f') {
@@ -58,20 +68,35 @@ function migrationFixture({kernel,network,rules,legacyJail=false}={}) {
       assert.deepEqual(nftables[0],{delete:{table:{family:'inet',handle:5}}});
       assert.deepEqual(nftables[1],{create:{table:{family:'inet',name:table,handle:2}}});
       assert(nftables.slice(2).every(row=>row.add));
-      transactions.push(options.input);
+      record(options.input);
       methods.own=false;methods.old=true;
     } else if(binary==='nft'&&args[0]==='-j') {
       assert.equal(args.at(-1),table);
-      stdout=JSON.stringify(firewall);
+      if(timing) {
+        // The table is sampled after inventory. The kernel reports remaining
+        // seconds at that instant and drops expired entries before readback.
+        tableReads.push(clock);
+        const observed=structuredClone(firewall);
+        const bans=observed.nftables.find(row=>row.set?.name==='banned4').set;
+        bans.elem=Object.entries(timedExpiries).flatMap(([val,seconds])=>{
+          const expires=Math.floor((clockStart+seconds*1000-clock)/1000);
+          return expires>0?[{elem:{val,timeout:1000,expires}}]:[];
+        });
+        stdout=JSON.stringify(observed);
+      } else {
+        stdout=JSON.stringify(firewall);
+      }
     } else if(binary==='nft') {
       assert.equal(args.at(-1),'-');
       assert(!options.input.includes('flush ruleset'));
       assert(!options.input.includes('delete table inet fixture_foreign'));
       assert.deepEqual(options.input.match(/^delete table .*$/gm),['delete table inet handle 2']);
       if(args[0]!=='-c') {
-        transactions.push(options.input);
+        record(options.input);
         methods.own=true;methods.old=false;
         if(methods.lostActivation)throw methods.lostActivation;
+      } else if(timing) {
+        clock+=timing.syntaxCheck;
       }
     } else if(binary==='systemctl'&&args[0]==='show'&&args.at(-1)==='--value') {
       assert.deepEqual(args,['show','portguard.service','--property=ExecStop,ExecStopPost','--value']);
@@ -111,13 +136,13 @@ function migrationFixture({kernel,network,rules,legacyJail=false}={}) {
     return {stdout,status:0,stderr:''};
   };
   const adapter=new FirewallLegacyMigration({run:fake},root);
-  const now=kernel?Date.now:()=>Date.parse('2026-01-01T00:00:00.000Z');
+  const now=kernel?Date.now:()=>clock;
   const service={store:new FirewallStore(parent),
     now,kernel:kernel??{inspect:()=>({present:methods.own}),apply:(input)=>fake('nft',['-f','-'],{input})},
     discovery:{discover:()=>({network:network??{interfaces:['edge0'],self:['192.0.2.44']},resolved:[]})},
     layers:{verifyCompatible(){},checkpoint(){return {};},restore(){},apply(){if(methods.fail)throw methods.fail;}},
   };
-  return {root,source,unit,jail,adapter,service,methods,transactions,listener};
+  return {root,source,unit,jail,adapter,service,methods,transactions,listener,writeTimes,tableReads,advance:ms=>{clock+=ms;}};
 }
 
 function run() {
@@ -213,6 +238,63 @@ function run() {
       fs.rmSync(fixture.root,{recursive:true,force:true});
     }
   }
+  runTiming();
+}
+
+function runTiming() {
+  // Separate inventory and review delay so a stale read timestamp cannot
+  // cancel a stale transaction TTL and hide both errors.
+  const scenarios=[
+    {name:'slow inventory',inventory:[0,8000,0],syntaxCheck:0,activationAt:8000,settle:0},
+    {name:'slow syntax check and review',inventory:[0,0,5000],syntaxCheck:8000,activationAt:13000,settle:0},
+    {name:'delayed rollback',inventory:[0,8000,5000],syntaxCheck:8000,activationAt:21000,settle:9000},
+  ];
+  const actual={}, expected={};
+  for(const {name,inventory,syntaxCheck,activationAt,settle} of scenarios) {
+    const fixture=migrationFixture({timing:{inventory:[...inventory],syntaxCheck}});
+    const {adapter,service,transactions,writeTimes,tableReads,advance}=fixture;
+    try {
+      const plan=adapter.plan(service.now());
+      const refused=Error('fixture-delayed-provision-refused');
+      if(settle) {
+        assert.throws(()=>adapter.apply(plan,service,{},()=>{
+          advance(settle);
+          throw refused;
+        }),error=>error===refused);
+      } else {
+        adapter.apply(plan,service,{});
+      }
+
+      assert.deepEqual(tableReads.slice(0,3).map(at=>at-clockStart),[0,inventory[1],activationAt],name);
+      assert.deepEqual(writeTimes.map(at=>at-clockStart),settle?[activationAt,activationAt+settle]:[activationAt],name);
+      const ttl=(input,address)=>Number(new RegExp(address.replaceAll('.','\\.')+' timeout (\\d+)s').exec(input)?.[1]??0);
+      const deadline=(ttlSeconds,writeAt)=>ttlSeconds?writeAt-clockStart+ttlSeconds*1000:undefined;
+      actual[name]={
+        activation:deadline(ttl(transactions[0],timedBan),writeTimes[0]),
+        shortActivation:deadline(ttl(transactions[0],shortBan),writeTimes[0]),
+      };
+      expected[name]={
+        activation:timedExpiries[timedBan]*1000,
+        shortActivation:activationAt<timedExpiries[shortBan]*1000?timedExpiries[shortBan]*1000:undefined,
+      };
+      if(settle) {
+        const restored=JSON.parse(transactions[1]).nftables
+          .find(row=>row.add?.set?.name==='banned4').add.set.elem;
+        const expires=address=>restored.find(row=>row.elem.val===address)?.elem.expires;
+        actual[name].rollback=deadline(expires(timedBan),writeTimes[1]);
+        actual[name].shortRollback=deadline(expires(shortBan),writeTimes[1]);
+        expected[name].rollback=timedExpiries[timedBan]*1000;
+        expected[name].shortRollback=undefined;
+      } else {
+        const saved=service.store.read().bans.find(ban=>ban.address===timedBan);
+        actual[name].persisted=saved?Date.parse(saved.expiresAt)-clockStart:undefined;
+        expected[name].persisted=timedExpiries[timedBan]*1000;
+      }
+    } finally {
+      fs.rmSync(fixture.root,{recursive:true,force:true});
+    }
+  }
+  assert.deepEqual(actual,expected,'transaction and persisted deadlines must match kernel timers in milliseconds from clock start');
 }
 
 // Only called by the guarded private namespace after its packet tests.
