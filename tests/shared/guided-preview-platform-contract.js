@@ -271,7 +271,8 @@ test('guided binding proof attributes missing restored state through the seriali
   const runtime=path.resolve(__dirname,'../../apps/bootstrapper/dist');
   const saved=path.join(original,receiptFile);
   workflow.writeReceipt(saved,'PRIVATE='+privateMarker,repositoryReceipt);
-  fs.writeFileSync(path.join(original,sidecarFile),JSON.stringify(sidecar),{mode:0o600});
+  const sidecarBytes=Buffer.from(JSON.stringify(sidecar,null,2)+'\n');
+  fs.writeFileSync(path.join(original,sidecarFile),sidecarBytes,{mode:0o600});
   fs.copyFileSync(saved,path.join(restored,receiptFile));
   const proofDocker=function(runtime){
     const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
@@ -298,7 +299,8 @@ test('guided binding proof attributes missing restored state through the seriali
         counts.set(key,count);
         if(mode==='unreadable:'+key)throw Object.assign(Error('private-read-failure'),{code:'EACCES'});
         const content=fs.readFileSync(path.join(root,key),encoding);
-        return count>1&&mode===key?content+'\n':content;
+        if(count===1||mode!==key)return content;
+        return encoding?content+'\n':Buffer.concat([content,Buffer.from('\n')]);
       }};
       return require(name);
     }});
@@ -324,8 +326,7 @@ test('guided binding proof attributes missing restored state through the seriali
       return candidate.stage('recovery-guided-source-binding',()=>fixture.bindingProof(candidate));
     };
     const originalProof=await run(original);
-    const hash=value=>require('node:crypto').createHash('sha256').update(JSON.stringify(value)).digest('hex');
-    assert.deepEqual(originalProof,{projectId:7,operation:environment.operation,receiptSha256:hash(repositoryReceipt),settingsSha256:hash(environment.settings)});
+    const hash=value=>require('node:crypto').createHash('sha256').update(value).digest('hex');
 
     const reject=async(reason,mode,details={},assertion=()=>{})=>{
       await assert.rejects(()=>run(restored,mode),error=>{
@@ -341,9 +342,30 @@ test('guided binding proof attributes missing restored state through the seriali
     await reject('guided-binding-sidecar-missing',undefined,{exitCode:1});
     fs.copyFileSync(path.join(original,sidecarFile),path.join(restored,sidecarFile));
     assert.deepEqual(await run(restored),originalProof);
+    const restoredSidecar=path.join(restored,sidecarFile);
+    const alternateBinding=Buffer.from(JSON.stringify({...sidecar,pipelineId:sidecar.pipelineId+1})+'\n');
+    fs.writeFileSync(restoredSidecar,alternateBinding);
+    const alternateProof=await run(restored);
+    assert.notDeepEqual(alternateProof,originalProof,'distinct valid bindings require distinct proofs');
+    assert.deepEqual(originalProof,{projectId:7,operation:environment.operation,
+      receiptSha256:hash(JSON.stringify(repositoryReceipt)),settingsSha256:hash(JSON.stringify(environment.settings)),
+      sidecarSha256:hash(sidecarBytes)});
+    assert.deepEqual(alternateProof,{...originalProof,sidecarSha256:hash(alternateBinding)});
+
+    const missingDigest={...originalProof};
+    delete missingDigest.sidecarSha256;
+    for(const proof of [missingDigest,{...missingDigest,sidecarSha256:'invalid'}]){
+      await assert.rejects(()=>fixture.bindingProof(candidate,{node:async()=>proof}),{message:'guided-binding-result-invalid'});
+    }
+
     const verifyRestore=require('../e2e/recovery').verifyRestore;
     candidate.stage=(name,action)=>name==='recovery-guided-source-binding'
       ?Candidate.prototype.stage.call(candidate,name,action):undefined;
+    await assert.rejects(()=>verifyRestore(candidate,{expected:{guidedBinding:originalProof}}),
+      {message:'restored-guided-source-binding-changed'});
+    assert.equal(candidate.guidedBindingRestored,undefined);
+    assert.equal(events.at(-1).reason,'restored-guided-source-binding-changed');
+    fs.copyFileSync(path.join(original,sidecarFile),restoredSidecar);
     for(const guidedBinding of [undefined,{...originalProof,receiptSha256:'a'.repeat(64)}]){
       await assert.rejects(()=>verifyRestore(candidate,{expected:{guidedBinding}}),{message:'restored-guided-source-binding-changed'});
       assert.equal(candidate.guidedBindingRestored,undefined);
@@ -352,7 +374,7 @@ test('guided binding proof attributes missing restored state through the seriali
     await verifyRestore(candidate,{expected:{guidedBinding:originalProof}});
     assert.equal(candidate.guidedBindingRestored,true);
 
-    const restoredReceipt=path.join(restored,receiptFile),restoredSidecar=path.join(restored,sidecarFile);
+    const restoredReceipt=path.join(restored,receiptFile);
     fs.unlinkSync(restoredReceipt);
     await reject('guided-binding-receipt-missing',undefined,{exitCode:1});
     fs.writeFileSync(restoredReceipt,'PRIVATE='+privateMarker+'\n# BOOTSTRAPPER_PROJECT=@@\n');
@@ -374,6 +396,7 @@ test('guided binding proof attributes missing restored state through the seriali
 
     for(const [reason,mutate]of [
       ['receipt-not-ready',value=>{value.phase='pending';}],
+      ['receipt-not-ready',value=>{value.settings.review.enabled=true;}],
       ['tombstone-invalid',value=>{value.deployments.beta.pending={};}],
       ['tombstone-invalid',value=>{value.deployments.beta.tombstone.operation='f'.repeat(48);}],
       ['tombstone-invalid',value=>{value.deployments.beta.lastPipelineId=0;}],
@@ -413,14 +436,26 @@ test('guided binding proof attributes missing restored state through the seriali
 test('guided binding proof preserves the historical v1 receipt without using the v2 sidecar',async()=>{
   const {repositoryReceipt,spec}=boundReceipt('system-monorepo-v1');
   const state=require('../../apps/bootstrapper/dist/modules/project-lifecycle/state');
-  const execute=async(_candidate,action,input)=>vm.runInNewContext('('+action.toString()+')',{require(name){
-    if(name==='/system/dist/modules/project-workflow/projectWorkflow')return {readReceipt:()=>repositoryReceipt};
-    if(name==='/system/dist/modules/project-lifecycle/state')return state;
-    if(name==='fs')return {readFileSync:file=>{assert.equal(file,'/state/.projects.env/.wizard.env');return 'retained configuration';}};
-    return require(name);
-  }})(input);
+  const execute=async(_candidate,action,input)=>{
+    try{
+      return vm.runInNewContext('('+action.toString()+')',{require(name){
+        if(name==='/system/dist/modules/project-workflow/projectWorkflow')return {readReceipt:()=>repositoryReceipt};
+        if(name==='/system/dist/modules/project-lifecycle/state')return state;
+        if(name==='fs')return {readFileSync:file=>{assert.equal(file,'/state/.projects.env/.wizard.env');return 'retained configuration';}};
+        return require(name);
+      }})(input);
+    }catch(error){
+      assert.equal(error.message,'Guided binding proof failure receipt-not-ready');
+      throw Object.assign(Error('guided-binding-receipt-not-ready'),{exitCode:1});
+    }
+  };
   const proof=await fixture.bindingProof({spec},{node:execute});
   assert.equal(proof.projectId,7);
+  assert.deepEqual(Object.keys(proof),['projectId','operation','receiptSha256','settingsSha256']);
+  await assert.rejects(()=>fixture.bindingProof({spec},{node:async()=>({...proof,sidecarSha256:'a'.repeat(64)})}),
+    {message:'guided-binding-result-invalid'});
+  repositoryReceipt.wizardWorkflow.environments.settings.review.enabled=true;
+  await assert.rejects(()=>fixture.bindingProof({spec},{node:execute}),{message:'guided-binding-receipt-not-ready',exitCode:1});
 });
 
 test('v2 installation verifies its packaged Wizard tree before recording the source',async()=>{

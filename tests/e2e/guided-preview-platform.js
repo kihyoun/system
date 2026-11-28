@@ -149,14 +149,14 @@ async function bindingProof(candidate,dependencies={}){
         phase='receipt-not-ready';
         if(environment?.phase!=='ready'||environment.managementMode!=='system-monorepo'||environment.settings?.review?.enabled!==false)throw Error();
         const slot=environment.deployments?.beta,stopped=slot?.tombstone;
-        let bindingText;
+        let bindingBytes;
         if(input.source){
           phase='runtime-unavailable';
           const {validate}=require('/system/dist/modules/project-lifecycle/systemBetaBinding');
           phase='sidecar-unreadable';
-          bindingText=fs.readFileSync(bindingFile,'utf8');
+          bindingBytes=fs.readFileSync(bindingFile);
           phase='sidecar-invalid';
-          const binding=validate(JSON.parse(bindingText),{receipt});
+          const binding=validate(JSON.parse(bindingBytes.toString('utf8')),{receipt});
           phase='source-mismatch';
           if(environment.sourceLayout!==input.source.sourceLayout||environment.systemSource?.sourceRevision!==input.source.sourceRevision||
             environment.systemSource.sourceLayout!==input.source.sourceLayout||environment.systemSource.wizardSourceTree!==input.source.wizardSourceTree||
@@ -174,10 +174,12 @@ async function bindingProof(candidate,dependencies={}){
         if(fs.readFileSync(file,'utf8')!==text)throw Error();
         if(input.source){
           phase='sidecar-drift';
-          if(fs.readFileSync(bindingFile,'utf8')!==bindingText)throw Error();
+          if(!fs.readFileSync(bindingFile).equals(bindingBytes))throw Error();
         }
         const sha=value=>crypto.createHash('sha256').update(value).digest('hex');
-        return {projectId:receipt.repository.id,operation:environment.operation,receiptSha256:sha(JSON.stringify(receipt)),settingsSha256:sha(JSON.stringify(environment.settings))};
+        return {projectId:receipt.repository.id,operation:environment.operation,
+          receiptSha256:sha(JSON.stringify(receipt)),settingsSha256:sha(JSON.stringify(environment.settings)),
+          ...(bindingBytes?{sidecarSha256:sha(bindingBytes)}:{})};
       }catch(error){
         if(error?.code==='ENOENT'&&(phase==='receipt-unreadable'||phase==='sidecar-unreadable'))phase=phase.replace('unreadable','missing');
         throw Error('Guided binding proof failure '+phase);
@@ -188,10 +190,11 @@ async function bindingProof(candidate,dependencies={}){
     if(error instanceof SyntaxError)throw Error('guided-binding-result-invalid');
     throw stageCommandFailure(error,'proof',guidedBindingReason,guidedBindingFailureCodes);
   }
+  const digests=['receiptSha256','settingsSha256',...(source?['sidecarSha256']:[])];
   requireValue(Number.isSafeInteger(result?.projectId)&&result.projectId>0&&
     typeof result.operation==='string'&&/^[a-f0-9]{48}$/.test(result.operation)&&
-    ['receiptSha256','settingsSha256'].every(key=>typeof result[key]==='string'&&/^[a-f0-9]{64}$/.test(result[key]))&&
-    Object.keys(result).length===4,'guided-binding-result-invalid');
+    digests.every(key=>typeof result[key]==='string'&&/^[a-f0-9]{64}$/.test(result[key]))&&
+    Object.keys(result).length===digests.length+2,'guided-binding-result-invalid');
   return result;
 }
 async function configureRunner(candidate){
