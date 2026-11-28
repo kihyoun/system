@@ -247,12 +247,13 @@ boots twice within a shared 13-minute limit. The first boot has four minutes to
 reach its next verified milestone and the second boot has three. Only a new
 verified milestone restarts the inactivity timer. The shared deadline stays
 fixed. On failure, the report identifies the boot, the outcome and the last
-verified milestone. During first-boot legacy rollback verification, an error
-code ending in `-after-offline-packages-installed` can carry a
-`-during-<operation>` suffix. The suffix identifies the last reported operation
-from the verifier's fixed list, such as `verify-ban-deadlines`. Operation
-messages are diagnostic only. The verified milestone and both deadlines stay
-in effect.
+verified milestone. The error code can append `-during-<operation>` after
+`-after-<milestone>` when the last verified milestone is
+`offline-packages-installed` (legacy rollback), `initial-runtime-ready` (ban
+verification), or `reboot-services-ready` (post-reboot verification). The suffix
+names the last operation reported from the interval's fixed list, such as
+`probe-traffic-counter` or `check-ban-deadlines` after reboot. Operation messages
+are diagnostic only. The verified milestone and both deadlines stay in effect.
 
 Allocate the same runner lease used for other guest checks on that verifier. The guest has no virtual NIC,
 shared host filesystems or Docker socket. It creates its own veth link and uses
