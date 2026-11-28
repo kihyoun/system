@@ -378,11 +378,18 @@ The stage requires the journal to show the operation still working. A separate
 connection reads that operation by ID through helper completion. The
 `recovery-seed-pair` stage checks that exactly one operation and one Seed were
 created and verifies that the downloaded ZIP, durable status and current Seed
-manifest describe the same backup. The report records
+manifest describe the same backup. The candidate reads the completed journal
+through the same status reader as the API. That reader derives `elapsedMs` from
+the recorded start and helper completion times. The candidate compares the full
+JSON response with this independently read status, then checks the Seed identity
+and the downloaded bytes. The report records
 `evidence.backupObserverDisconnectVerified` after this proof and archive capture.
 Only the paired ZIP and the completed marked Seed leave the original owned DinD
 daemon as recovery inputs. Binary transfers use file descriptors and checksums
-use bounded buffers.
+use bounded buffers. If the pair check fails, the recorded reason identifies the
+operation. For example, `recovery-seed-pair-status-projection-failed` points to
+the journal comparison, and `recovery-seed-pair-archive-digest-proof-invalid`
+means the candidate could not confirm the transferred ZIP's checksum against the pair.
 Private archives have mode 0600 beneath a mode-0700 temporary directory; they never
 enter public CI artifacts or reports.
 

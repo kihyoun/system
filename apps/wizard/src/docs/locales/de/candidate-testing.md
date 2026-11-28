@@ -400,11 +400,20 @@ Vorgangsjournal. Dieses muss zeigen, dass der Vorgang weiterläuft. Eine separat
 liest denselben Vorgang anhand seiner ID weiter, bis der Hilfscontainer fertig ist. Die
 Phase `recovery-seed-pair` prüft, dass genau ein Vorgang und ein Seed entstanden sind. Sie
 stellt außerdem sicher, dass die heruntergeladene ZIP-Datei, der gespeicherte Status und das
-aktuelle Seed-Manifest dasselbe Backup beschreiben. Nach diesem Nachweis und der Erfassung
+aktuelle Seed-Manifest dasselbe Backup beschreiben. Der Kandidat liest das abgeschlossene
+Vorgangsjournal mit derselben Funktion, die auch die API für Statusabfragen verwendet.
+Sie berechnet `elapsedMs` aus der Startzeit und dem Zeitpunkt, zu dem der Hilfscontainer
+fertig wurde. Der Kandidat vergleicht die vollständige JSON-Antwort mit diesem unabhängig
+gelesenen Status und prüft anschließend die Identität des Seeds und die heruntergeladenen
+Bytes. Nach diesem Nachweis und der Erfassung
 der Archive hält der Bericht `evidence.backupObserverDisconnectVerified` fest. Nur die
 zugehörige ZIP-Datei und der abgeschlossene markierte Seed verlassen den ursprünglich
 zugeordneten DinD-Daemon als Wiederherstellungseingaben. Binärübertragungen verwenden
-Dateideskriptoren und Prüfsummen begrenzte Puffer.
+Dateideskriptoren und Prüfsummen begrenzte Puffer. Bei einer fehlgeschlagenen Paarprüfung
+nennt der Bericht den betroffenen Vorgang. Zum Beispiel bezeichnet
+`recovery-seed-pair-status-projection-failed` den Vergleich mit dem Vorgangsjournal.
+Bei `recovery-seed-pair-archive-digest-proof-invalid` konnte der Kandidat die Prüfsumme
+der übertragenen ZIP-Datei anhand des Backup-Paars nicht bestätigen.
 Private Archive haben Modus 0600 unter einem temporären Verzeichnis mit Modus 0700; sie gelangen niemals
 in öffentliche CI-Artefakte oder Berichte.
 
