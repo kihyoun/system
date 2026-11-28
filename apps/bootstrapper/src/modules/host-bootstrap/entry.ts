@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { sourceCheckoutRoot } from '../../common/runtime/installationPaths';
+import { ProcessFailure } from '../../common/runtime/process';
 import { HostInspectionService } from './inspection.service';
 import { inspectHost } from './inspectionCli';
 import 'reflect-metadata';
@@ -226,6 +227,15 @@ if (require.main === module) {
         ? 'Invalid host bootstrap input or runtime response.'
         : error.message,
     );
+
+    if (
+      error instanceof AggregateError &&
+      error.message === 'certificate-renewal-and-lease-cleanup-failed' &&
+      error.cause instanceof ProcessFailure
+    ) {
+      console.error(JSON.stringify({ stage: 'certificate-renewal', ...error.cause.diagnostic() }));
+    }
+
     process.exitCode = 1;
   });
 }

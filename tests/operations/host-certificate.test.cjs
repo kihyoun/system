@@ -1,4 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {spawnSync}=require('node:child_process');
 const {HostCertificateService,rebindRenewal}=require('../../apps/bootstrapper/dist/modules/host-bootstrap/certificate.service');
 const {ManagedChildFailure}=require('../../apps/bootstrapper/dist/common/runtime/managedChild');
 function fixture(){const root=fs.mkdtempSync(path.join(os.tmpdir(),'host-cert-'));const data=path.join(root,'data');fs.mkdirSync(path.join(data,'host/letsencrypt'),{recursive:true});fs.mkdirSync(path.join(data,'ssl'),{recursive:true});fs.writeFileSync(path.join(data,'.system-bootstrapper-volume'),'system-bootstrapper-persistence-v1\n');const env={PERSISTENCE_MODE:'local',PERSISTENT_MOUNT:'/',PERSISTENT_DIR:data};fs.mkdirSync(path.join(root,'etc/system-bootstrapper'),{recursive:true});fs.writeFileSync(path.join(root,'etc/system-bootstrapper/persistence.env'),Object.entries(env).map(([key,value])=>key+'='+value).join('\n')+'\n',{mode:0o600});return {root,data,env};}
@@ -72,6 +73,35 @@ test('renewal preserves the Certbot primary and safe cleanup evidence for a none
   !String(error.errors[1]).includes(lock));
  assert.equal(fs.readFileSync(owner,'utf8'),'fixture-owner');
  await assert.rejects(service.renew(f.root,['renew'],f.env),{code:'EEXIST'});
+});
+
+test('system-certbot reports the confirmed primary exit when lease cleanup also fails',
+ {skip:process.geteuid?.()!==0&&'the installed host entry point requires root'},t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'certificate-cli-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const alias=path.join(root,'system-certbot'),preload=path.join(root,'failure.cjs');
+ const entry=require.resolve('../../apps/bootstrapper/dist/modules/host-bootstrap/entry');
+ const service=require.resolve('../../apps/bootstrapper/dist/modules/host-bootstrap/certificate.service');
+ const processModule=require.resolve('../../apps/bootstrapper/dist/common/runtime/process');
+ fs.symlinkSync(entry,alias);
+ fs.writeFileSync(preload,`
+  const {HostCertificateService}=require(${JSON.stringify(service)});
+  const {ProcessFailure}=require(${JSON.stringify(processModule)});
+  HostCertificateService.prototype.renew=async()=>{
+   const primary=new ProcessFailure('/usr/bin/certbot',7,null,false);
+   throw new AggregateError([primary, Error('synthetic-private-cleanup-detail')],
+    'certificate-renewal-and-lease-cleanup-failed',{cause:primary});
+  };
+ `);
+ const result=spawnSync(process.execPath,['--require',preload,alias,'renew'],{encoding:'utf8',timeout:10000});
+ assert.equal(result.status,1);
+ const [message,detail]=result.stderr.trim().split('\n');
+ assert.equal(message,'certificate-renewal-and-lease-cleanup-failed');
+ const report=JSON.parse(detail);
+ assert.equal(report.stage,'certificate-renewal');
+ assert.equal(report.status,7);
+ assert.equal(report.reason,'nonzero-exit');
+ assert(!result.stderr.includes('synthetic-private-cleanup-detail'));
 });
 
 test('renewal does not release another holder at the original lease path',async t=>{
