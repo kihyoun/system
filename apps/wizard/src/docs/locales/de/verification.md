@@ -257,8 +257,10 @@ sobald der Daemon erreichbar ist. Ersetzen Sie dies niemals durch globale Docker
 `test:candidate-image` baut `apps/bootstrapper/Dockerfile.controller` aus versionierten Laufzeit-Blobs
 und dem validierten Wizard-Snapshot unter Verwendung von `.candidate-context/`. Beide Kontext-
 paketierer unterstützen GNU- und BusyBox-tar. Das vollständige Image installiert festgelegte Sync-
-Abhängigkeiten und kompiliert Sync. Ein socketfreies, netzwerkdeaktiviertes Kind prüft
-Laufzeit-/Lint-/Compiler-/Compose- und Snapshot-Verträge; Artefakte verzeichnen Quellcode,
+Abhängigkeiten und kompiliert Sync. Ein Container ohne Netzwerkzugriff und Docker-Socket prüft,
+ob das Paketmanifest neben der kompilierten Laufzeit bytegenau mit dem Manifest aus dem Quellcode
+übereinstimmt. Er prüft außerdem die Laufzeitversionen sowie Lint, Compiler, Compose und
+den Snapshot. Die Artefakte dokumentieren den Quellcode,
 exakte Image-Identität und JUnit-Ergebnisse.
 
 Bilden Sie Paketierung und Bau nach Vorbereitung des Wizard-Snapshots nach:

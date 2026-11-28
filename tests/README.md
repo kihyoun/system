@@ -286,7 +286,8 @@ and the validated Wizard snapshot, using `.candidate-context/`. Both context
 packagers support GNU and BusyBox tar. The complete image installs pinned Sync
 dependencies and compiles Sync. A socket-free, network-disabled child checks
 that the manifest beside the compiled runtime matches the source package byte
-for byte. It also checks lint, compiler, Compose and snapshot contracts. Artifacts record source,
+for byte. It also checks the runtime versions, lint, compiler, Compose and snapshot contracts.
+Artifacts record source,
 exact image identity and JUnit results.
 
 Reproduce packaging and construction after preparing the Wizard snapshot:

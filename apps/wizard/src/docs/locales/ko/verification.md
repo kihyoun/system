@@ -238,8 +238,9 @@ Playwright 테스트를 실행합니다. 자식 제한은 메모리 2 GiB, CPU 2
 `test:candidate-image`는 커밋된 런타임 blob과 검증된 Wizard 스냅샷으로
 `apps/bootstrapper/Dockerfile.controller`을 빌드하며 `.candidate-context/`를 사용합니다. 두 컨텍스트 패키저는
 GNU와 BusyBox tar를 지원합니다. 전체 이미지는 고정 Sync 의존성을 설치하고 Sync를
-컴파일합니다. 소켓 없는 네트워크 비활성 자식은 런타임/린트/컴파일러/Compose 및
-스냅샷 계약을 검사합니다. 아티팩트는 소스, 정확한 이미지 식별 정보 및 JUnit 결과를
+컴파일합니다. 네트워크와 Docker 소켓이 없는 컨테이너에서 컴파일된 런타임 옆의 패키지
+매니페스트가 소스의 매니페스트와 바이트 단위로 일치하는지 확인합니다. 런타임 버전과
+린트, 컴파일러, Compose 및 스냅샷도 검사합니다. 아티팩트는 소스, 정확한 이미지 식별 정보 및 JUnit 결과를
 기록합니다.
 
 Wizard 스냅샷을 준비한 후 패키징과 빌드를 재현하세요.
