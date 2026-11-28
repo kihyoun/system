@@ -161,6 +161,22 @@ If migration fails after switching the kernel tables, rollback restores the
 legacy tables with only the time left on each ban. Bans that expired during
 migration stay expired.
 
+An active legacy systemd unit must be a process-free `oneshot` in the
+`active (exited)` state with no `ExecStop` or `ExecStopPost` actions. Migration
+disables automatic startup and leaves the unit idle during provisioning. It
+stops the old unit only after provisioning succeeds. On failure, this lets
+rollback restore the live rules without restarting the old unit and replaying
+stale bans from its rules file.
+
+If the stop command loses its reply, migration checks the actual unit state.
+If it cannot confirm retirement, inspect the legacy unit with `systemctl status`
+and the managed policy with `firewall status`. The new policy remains installed
+and the old unit remains disabled at boot.
+
+During rollback, migration reloads only reviewed Fail2Ban jails that were
+stopped and are still missing. It checks their status to confirm they are
+running again. Unrelated jails keep their state.
+
 A failed policy apply reinstates the previous working configuration where its
 ownership can be confirmed. Inspect `firewall status` and the scoped systemd
 journal if the result needs inspection. A failed host provisioning operation

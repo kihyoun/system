@@ -74,6 +74,12 @@ Der Plan enthält Fingerabdrücke der unterstützten Alttabellen sowie der zugeh
 
 Fehlt einem befristeten Mengeneintrag eine eigene Sperrdauer, kann die Migration den Standard-Timeout der Menge verwenden. Die gemeldete Restlaufzeit bestimmt den ursprünglichen Ablaufzeitpunkt. Schlägt die Migration nach dem Wechsel der Kerneltabellen fehl, stellt der Rollback die Alttabellen mit der verbleibenden Sperrzeit wieder her. Während der Migration abgelaufene Sperren bleiben entfernt.
 
+Eine aktive systemd-Altunit muss eine `oneshot`-Unit ohne laufenden Prozess im Zustand `active (exited)` sein und darf keine Aktionen für `ExecStop` oder `ExecStopPost` haben. Die Migration deaktiviert ihren Start beim Booten und lässt sie während der Einrichtung ruhen. Erst nach erfolgreicher Einrichtung stoppt die Migration die alte Unit. Schlägt die Einrichtung fehl, kann der Rollback die laufenden Regeln wiederherstellen, ohne die alte Unit neu zu starten und veraltete Sperren aus ihrer Regeldatei erneut anzuwenden.
+
+Geht die Antwort auf den Stoppbefehl verloren, prüft die Migration den tatsächlichen Zustand der Unit. Falls sich die Außerbetriebnahme nicht bestätigen lässt, prüfen Sie die alte Unit mit `systemctl status` und die verwaltete Richtlinie mit `firewall status`. Die neue Richtlinie bleibt installiert, und der Start der alten Unit beim Booten bleibt deaktiviert.
+
+Beim Rollback lädt die Migration nur geprüfte Fail2Ban-Jails neu, die gestoppt wurden und weiterhin fehlen. Sie liest deren Status ab, um zu bestätigen, dass sie wieder laufen. Andere Jails behalten ihren Zustand.
+
 Nach einem Fehler beim Anwenden stellt der Dienst die bisher funktionierende Konfiguration wieder her, soweit deren Eigentum eindeutig ist. Prüfen Sie `firewall status` und das Journal der betreffenden Units. Nach einem Einrichtungsfehler kann `configuration/.firewall/provision-recovery.json` den früheren Richtlinien- und Dienstzustand enthalten. Vergleichen Sie ihn an der Hostkonsole mit der aktiven Kerneltabelle und den exakt benannten Units, bevor Sie den Vorgang wiederholen. Sichern Sie die Aufzeichnung bei Ihren Wiederherstellungsunterlagen und entfernen Sie sie erst bewusst, wenn der native Zustand geklärt ist. Leeren Sie keine fremden Firewall-Tabellen.
 
 ## Überprüfung
