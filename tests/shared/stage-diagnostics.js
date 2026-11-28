@@ -19,6 +19,13 @@ const operationalCliTransportReasons = Object.freeze({
 });
 const guidedOperations = ['guided-credential-ready', 'guided-plan', 'guided-apply', 'guided-status',
   'guided-backup', 'guided-recover-paired', 'guided-recover-credential'];
+const cleanupStages = new Set([
+  'fresh-quickstart-prebuilt-first-access',
+  'gitlab-upgrade-representative-data',
+  'gitlab-upgrade-representative-interrupted-checkpoint',
+  'gitlab-upgrade-migrated-data',
+  'gitlab-upgrade-restored-checkpoint',
+]);
 const REASONS = new Set([
   'candidate-build-metadata-required',
   'routed-controller-version-mismatch',
@@ -87,6 +94,9 @@ const REASONS = new Set([
   'representative-migration-package-identity-invalid',
   'representative-migration-private-service-required',
   'representative-migration-package-transfer-failed',
+  ...['upload','download'].flatMap(direction=>['failed','launch-failed','outcome-unconfirmed']
+    .map(outcome=>'representative-migration-package-'+direction+'-'+outcome)),
+  'representative-migration-credential-revocation-unverified',
   'representative-migration-package-bytes-changed',
   'representative-migration-native-interruption-not-proven',
   'representative-migration-abort-not-proven',
@@ -416,4 +426,7 @@ const REASONS = new Set([
 function failureReason(value) {
   return REASONS.has(value)||typeof value==='string'&&/^system-beta-registration-ci-installation-failed-http-[1-5][0-9]{2}$/.test(value)&&!value.endsWith('-201') ? value : 'stage-error';
 }
-module.exports={failureReason, operationalCliTransportReasons};
+function fixtureCleanupDetails(value,stage) {
+  return value==='unverified'&&cleanupStages.has(stage)?{fixtureCleanup:'unverified'}:{};
+}
+module.exports={failureReason,fixtureCleanupDetails,operationalCliTransportReasons};

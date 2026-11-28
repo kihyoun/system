@@ -87,6 +87,22 @@ function validateObservations(rows){
   return rows.map(({bytes,sha256})=>({bytes,sha256}));
 }
 
+function transportFailure(error,reason){
+  if(['candidate-overall-timeout','canceled-or-overall-timeout'].includes(error?.message))return error;
+  const code=['ETIMEDOUT','ENOBUFS','ENOENT','EACCES'].includes(error?.systemCode)?error.systemCode:undefined;
+  // A numeric Docker exit establishes only the exit status of the client command.
+  const exit=error?.exitCode;
+  const exited=Number.isInteger(exit)&&exit>0&&exit<=255;
+  const launchFailed=code==='ENOENT'||code==='EACCES';
+  const uncertain=error?.uncertain===true||code==='ETIMEDOUT'||code==='ENOBUFS'||(!exited&&!launchFailed);
+  const failure=Error(reason(uncertain?'outcome-unconfirmed':launchFailed?'launch-failed':'failed'));
+  if(code)failure.systemCode=code;
+  if(uncertain)failure.uncertain=true;
+  if(exited&&!uncertain&&!launchFailed)failure.exitCode=exit;
+  if(error?.noRetry===true)failure.noRetry=true;
+  return failure;
+}
+
 async function data(candidate,expected,method,ports={}){
   owned(candidate);
   if(!Number.isSafeInteger(expected?.projectId)||expected.projectId<1||
@@ -100,6 +116,8 @@ async function data(candidate,expected,method,ports={}){
     ![candidate.spec.images.gitlab.id,candidate.spec.supportImages.previousGitlab.id].includes(image))
     throw Error('representative-migration-private-service-required');
   const auth=await (ports.rootToken||recovery.rootToken)(candidate);
+  const direction=method==='PUT'?'upload':'download';
+  let primary;
   try{
     const rows=[];
     for(let index=0;index<objects;index++){
@@ -111,14 +129,23 @@ async function data(candidate,expected,method,ports={}){
         '--user','65534:65534','--network','container:'+id,'--entrypoint','node',adapter,'-e',script],
         {input:JSON.stringify({address:'127.0.0.1',port:80,route,token:auth.token,method,bytes:objectBytes,milliseconds:requestMilliseconds}),
           timeout:requestMilliseconds+10000,boundedTransport:true}).catch(error=>{
-          if(['candidate-overall-timeout','canceled-or-overall-timeout'].includes(error.message))throw error;
-          throw Error('representative-migration-package-transfer-failed');
+          throw transportFailure(error,outcome=>'representative-migration-package-'+direction+'-'+outcome);
         });
       rows.push(JSON.parse(raw));
     }
     return validateObservations(rows);
+  }catch(error){
+    primary=error;
+    throw error;
   }finally{
-    await (ports.revoke||recovery.revoke)(candidate,auth.token);
+    try{await (ports.revoke||recovery.revoke)(candidate,auth.token);}
+    catch(error){
+      if(!primary)throw transportFailure(error,()=> 'representative-migration-credential-revocation-unverified');
+      throw Object.assign(new Error(primary.message,{cause:primary}),{
+        exitCode:primary.exitCode,systemCode:primary.systemCode,noRetry:primary.noRetry,
+        uncertain:primary.uncertain,fixtureCleanup:'unverified'
+      });
+    }
   }
 }
 
@@ -126,8 +153,7 @@ async function prepare(candidate,expected,ports={}){
   owned(candidate);
   const node=ports.node||recovery.node;
   const capacity=JSON.parse(await node(candidate,admission,{required:requiredFreeBytes},{timeout:10000,boundedTransport:true}).catch(error=>{
-    if(['candidate-overall-timeout','canceled-or-overall-timeout'].includes(error.message))throw error;
-    throw Error('representative-migration-capacity-unverified');
+    throw transportFailure(error,()=> 'representative-migration-capacity-unverified');
   }));
   if(capacity.admitted!==true)throw Error('representative-migration-capacity-below-floor');
   return data(candidate,expected,'PUT',ports);

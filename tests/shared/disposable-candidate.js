@@ -27,7 +27,7 @@ function exitDetails(error, stage) {
   return {
     ...(Number.isInteger(error.exitCode)&&error.exitCode>0&&error.exitCode<=255?{exitCode:error.exitCode}:{}),
     ...(['ETIMEDOUT','ENOBUFS','ENOENT','EACCES'].includes(error.systemCode)?{systemCode:error.systemCode}:{}),
-    ...(stage==='fresh-quickstart-prebuilt-first-access'&&error.fixtureCleanup==='unverified'?{fixtureCleanup:'unverified'}:{})
+    ...stageDiagnostics.fixtureCleanupDetails(error.fixtureCleanup,stage)
   };
 }
 function signature(text) {

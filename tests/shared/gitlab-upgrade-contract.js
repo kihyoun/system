@@ -101,6 +101,143 @@ test('platform job retains preparation, independent cleanup and artifact reserve
 });
 
 const {representativeFixture}=require('./migration-evidence-fixture');
+const {Candidate,recover}=require('./disposable-candidate');
+
+function transportCandidate() {
+  const fs=require('node:fs'),path=require('node:path');
+  const spec=fixture().candidate.spec;
+  const archive=path.resolve('fixture.tar');
+  const id='sha256:'+'a'.repeat(64);
+  for(const role of ['candidate','wizard','nginx'])spec.images[role]={id};
+  for(const image of [...Object.values(spec.images),...Object.values(spec.supportImages)])image.archive=archive;
+  const example=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8');
+  const candidate=new Candidate({...spec,example,daemonImage:'docker:29-dind@'+id,
+    fullAcceptance:true,representativeMigration:true},{now:()=>0});
+  candidate.daemon='9'.repeat(64);
+  return candidate;
+}
+
+function ownedTransport(candidate,args) {
+  assert.deepEqual(args.slice(0,4),['exec','-i',candidate.daemon,'docker']);
+  if(args[4]!=='inspect')return undefined;
+  assert.equal(args.at(-1),'system_gitlab_1');
+  return 'b'.repeat(64)+' /system_gitlab_1 '+candidate.spec.supportImages.previousGitlab.id+' true';
+}
+
+test('candidate retains the native package download exit when token revocation also fails',async t=>{
+  const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'migration-transport-'));
+  const previousPath=process.env.PATH;
+  t.after(()=>{process.env.PATH=previousPath;fs.rmSync(root,{recursive:true,force:true});});
+  fs.writeFileSync(path.join(root,'docker'),'#!'+process.execPath+'\n'+
+    'process.stderr.write("private-native-diagnostic\\n"); process.exit(137);\n',{mode:0o700});
+  process.env.PATH=root;
+
+  const candidate=transportCandidate(),{workload,dataset}=representativeFixture();
+  const localDocker=candidate.exec;
+  const token='private-package-token', repeated=[];
+  candidate.exec=(args,options)=>{
+    const identity=ownedTransport(candidate,args);
+    if(identity)return identity;
+    assert.equal(args[4],'run');
+    assert(options.boundedTransport);
+    const input=JSON.parse(options.input);
+    assert.equal(input.token,token);
+    assert.equal(input.bytes,workload.objectBytes);
+    repeated.push(input.method);
+    return input.method==='PUT'?JSON.stringify(dataset[repeated.length-1]):localDocker(args,options);
+  };
+  let revoked=0;
+  const ports={node:async()=>'{"admitted":true}',rootToken:async()=>({token}),revoke:async(_candidate,value)=>{
+    assert.equal(value,token);
+    if(++revoked===2)throw Error('private-revocation-diagnostic');
+  }};
+  const stage='gitlab-upgrade-representative-data',expected={projectId:1};
+  await assert.rejects(candidate.stage(stage,async()=>{
+    const uploaded=await workload.prepare(candidate,expected,ports);
+    await workload.verify(candidate,expected,uploaded,ports);
+  }),error=>error.message==='representative-migration-package-download-failed'&&
+    error.exitCode===137&&error.fixtureCleanup==='unverified');
+  assert.deepEqual(repeated,[...dataset.map(()=>'PUT'),'GET']);
+  assert.equal(revoked,2);
+  const directory=path.join(root,'report');
+  candidate.report(directory);
+  const report=fs.readFileSync(path.join(directory,'results.json'),'utf8');
+  assert(!/private-(?:native-diagnostic|revocation-diagnostic|package-token)|oom/i.test(report));
+  const receipt=JSON.parse(report);
+  assert.deepEqual(receipt.results,[{name:stage,status:'failed',milliseconds:0,
+    reason:'representative-migration-package-download-failed',exitCode:137,fixtureCleanup:'unverified'}]);
+  assert.deepEqual(recover(receipt).results,receipt.results);
+  assert.deepEqual(recover({...receipt,results:[
+    {...receipt.results[0],name:'authenticated-fetch'},
+    {...receipt.results[0],fixtureCleanup:'private-cleanup-diagnostic'}
+  ]}).results.map(row=>row.fixtureCleanup),[undefined,undefined]);
+});
+
+test('representative upload distinguishes a confirmed exit, launch refusal and unconfirmed transfer',async()=>{
+  const {workload}=representativeFixture(),name='gitlab-upgrade-representative-data';
+  for(const [native,outcome,details] of [
+    [{exitCode:23},'failed',{exitCode:23}],
+    [{systemCode:'ENOENT'},'launch-failed',{systemCode:'ENOENT'}],
+    [{systemCode:'EACCES'},'launch-failed',{systemCode:'EACCES'}],
+    [{systemCode:'ETIMEDOUT',exitCode:7},'outcome-unconfirmed',{systemCode:'ETIMEDOUT'}],
+    [{systemCode:'ENOBUFS'},'outcome-unconfirmed',{systemCode:'ENOBUFS'}],
+    [{uncertain:true,exitCode:7},'outcome-unconfirmed',{}],
+    [{exitCode:null},'outcome-unconfirmed',{}],
+    [{exitCode:256,systemCode:'private-system-code'},'outcome-unconfirmed',{}]
+  ]){
+    const candidate=transportCandidate();
+    candidate.exec=(args,options)=>{
+      const identity=ownedTransport(candidate,args);
+      if(identity)return identity;
+      assert.equal(JSON.parse(options.input).method,'PUT');
+      throw Object.assign(Error('private-transport-output'),native);
+    };
+    let revoked=0;
+    const ports={node:async()=>'{"admitted":true}',rootToken:async()=>({token:'private-token'}),
+      revoke:async()=>{revoked++;}};
+    const reason='representative-migration-package-upload-'+outcome;
+    await assert.rejects(candidate.stage(name,()=>workload.prepare(candidate,{projectId:1},ports)),error=>{
+      assert.deepEqual([error.message,error.exitCode,error.systemCode,error.uncertain],
+        [reason,details.exitCode,details.systemCode,outcome==='outcome-unconfirmed'?true:undefined]);
+      return true;
+    });
+    assert.equal(revoked,1);
+    assert.deepEqual(candidate.results,[{name,status:'failed',milliseconds:0,reason,...details}]);
+  }
+});
+
+test('representative preflight keeps status and cancellation survives failed revocation',async()=>{
+  const {workload}=representativeFixture(),name='gitlab-upgrade-representative-data';
+  const candidate=transportCandidate(),expected={projectId:1};
+  await assert.rejects(candidate.stage(name,()=>workload.prepare(candidate,expected,{
+    node:async()=>{
+      throw Object.assign(Error('private-native-output'),{exitCode:126});
+    },
+    rootToken:async()=>assert.fail('preflight must precede token creation'),
+    revoke:async()=>assert.fail('preflight did not obtain a token')
+  })),{message:'representative-migration-capacity-unverified',exitCode:126});
+  assert.equal(candidate.results[0].exitCode,126);
+  let revoked=0;
+  candidate.deadline=50;
+  candidate.exec=args=>{
+    const identity=ownedTransport(candidate,args);
+    if(identity)return identity;
+    throw Object.assign(Error('private-native-timeout'),{systemCode:'ETIMEDOUT'});
+  };
+  await assert.rejects(candidate.stage(name,()=>workload.prepare(candidate,expected,{
+    node:async()=>'{"admitted":true}',rootToken:async()=>({token:'private-token'}),
+    revoke:async()=>{revoked++;throw Error('private-revocation-output');}
+  })),error=>{
+    assert.equal(error.cause.message,'candidate-overall-timeout');
+    assert.deepEqual([error.message,error.systemCode,error.noRetry,error.exitCode],
+      ['candidate-overall-timeout','ETIMEDOUT',true,undefined]);
+    return true;
+  });
+  assert.equal(revoked,1);
+  assert.deepEqual(candidate.results[1],{name,status:'failed',milliseconds:0,
+    reason:'candidate-overall-timeout',systemCode:'ETIMEDOUT',fixtureCleanup:'unverified'});
+});
 
 test('representative bytes are checked around native interruption, migration and cold rollback',async()=>{
   const {candidate,dependencies}=fixture(), {dataset,transfer,interruption}=representativeFixture();
