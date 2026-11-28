@@ -90,6 +90,13 @@ async function timerContention(generation) {
   const saved = state + '/.firewall/state.json';
   const extra = '198.51.100.30';
   assert.equal(property(timer, 'ActiveState'), 'active');
+  assert.equal(property(timer, 'Unit'), refresher);
+  // Check the loaded trigger durations and discard the changing next-elapse timestamps.
+  const triggers = property(timer, 'TimersMonotonic').split('\n')
+    .map(line => /^\{ (On[A-Za-z]+USec=\S+) ; /.exec(line)?.[1]).sort();
+  assert.deepEqual(triggers, ['OnBootUSec=15s', 'OnUnitInactiveUSec=15s']);
+  assert.equal(property(timer, 'TimersCalendar'), '');
+  assert.equal(property(timer, 'AccuracyUSec'), '1s');
   const holder = spawn('flock', ['-x', '-F', lock, generation + '/node', __filename, '--hold-state'],
     { stdio: ['pipe', 'pipe', 'inherit'] });
   const exit = once(holder, 'exit');

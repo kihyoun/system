@@ -142,6 +142,16 @@ test('UFW policy materializes only owned allowances for enabled address families
   assert.deepEqual(additions({ enabled: false }), []);
 });
 
+test('the installed refresh timer leaves 15 seconds after each completed checkpoint', () => {
+  const template = fs.readFileSync(path.join(__dirname,
+    '../../infrastructure/firewall/system-bootstrapper-firewall-refresh.timer'), 'utf8');
+  const timer = template.split(/^\[/m).find(section => section.startsWith('Timer]'));
+  assert(timer, 'The refresh timer defines its activation schedule');
+  const directives = timer.split(/\r?\n/).slice(1).map(line => line.trim())
+    .filter(line => line && !/^[#;]/.test(line)).sort();
+  assert.deepEqual(directives, ['AccuracySec=1sec', 'OnBootSec=15sec', 'OnUnitInactiveSec=15sec']);
+});
+
 test('build stages only validated declarative definitions', t => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'firewall-definitions-'));
   t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
