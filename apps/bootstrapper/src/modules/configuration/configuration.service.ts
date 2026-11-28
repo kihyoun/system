@@ -188,11 +188,15 @@ export class ConfigurationService {
     let rollback = false;
     const run = (binary: string, args: string[]) =>
       this.process.run(binary, args, { timeout: 120000, maxBuffer: 1024 * 1024 });
+    // The upload and its rollback own the project ENV files. The lease and
+    // server-owned authority and history in this directory stay with the server.
     const projectsCopy = (from: string, to: string, remove = false) =>
       run('rsync', [
         '-a',
         ...(remove ? ['--delete'] : []),
-        '--exclude=/.wizard.env.environments.lock/',
+        '--exclude=*/',
+        '--include=/*.env',
+        '--exclude=*',
         from + '/',
         to + '/',
       ]);
