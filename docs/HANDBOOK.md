@@ -579,7 +579,11 @@ retrying; do not repeatedly request new certificates to diagnose routing.
 `--cert-name example.com` fixes the lineage directory name; it does not add the
 bare domain to the certificate. The installed deploy hook copies the certificate
 and private key to `PERSISTENT_DIR/ssl/live/example.com/`. The explicit command
-also makes that first copy available before a proxy exists.
+also makes that first copy available before a proxy exists. The hook asks Docker
+whether the proxy is running. A stopped or absent proxy will use the copied
+certificate at startup. A running proxy validates and reloads its configuration.
+If Docker cannot confirm the proxy state, restore access to the daemon and
+repeat the explicit install command above for the existing lineage.
 
 | Purpose | Path |
 | --- | --- |

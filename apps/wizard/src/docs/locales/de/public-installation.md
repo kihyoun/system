@@ -141,7 +141,12 @@ es erneut versuchen; fordern Sie zur Routing-Diagnose nicht wiederholt neue Zert
 `--cert-name example.com` legt den Namen des Zertifikatslinien-Verzeichnisses fest; die bloße
 Domain wird dadurch nicht ins Zertifikat aufgenommen. Der installierte Deploy-Hook kopiert Zertifikat
 und privaten Schlüssel nach `PERSISTENT_DIR/ssl/live/example.com/`. Der ausdrückliche Befehl
-stellt auch diese erste Kopie bereit, bevor ein Proxy existiert.
+stellt auch diese erste Kopie bereit, bevor ein Proxy existiert. Der Hook fragt Docker,
+ob der Proxy läuft. Ein gestoppter oder noch nicht angelegter Proxy verwendet das
+kopierte Zertifikat beim Start. Ein laufender Proxy prüft seine Konfiguration und lädt
+sie neu. Kann Docker den Zustand des Proxys nicht bestätigen, stellen Sie den Zugriff
+auf den Docker-Daemon wieder her und wiederholen Sie den obigen Installationsbefehl
+für die vorhandene Zertifikatslinie.
 
 | Zweck | Pfad |
 | --- | --- |
