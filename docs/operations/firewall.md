@@ -156,10 +156,11 @@ beside its original location. The managed policy remains separate from
 provider rules and the host SSH daemon configuration.
 
 The set's default timeout can supply the duration for a timed member with no
-duration of its own. The reported time remaining determines the original expiry.
-If migration fails after switching the kernel tables, rollback restores the
-legacy tables with only the time left on each ban. Bans that expired during
-migration stay expired.
+duration of its own. Migration reads each legacy nftables table separately and
+uses the time remaining at that read to determine each ban's original deadline.
+It recalculates the remaining time when activating the managed tables and again
+when restoring the legacy tables after a failure. Only bans with time left are
+carried into either transaction, within nftables timer precision.
 
 An active legacy systemd unit must be a process-free `oneshot` in the
 `active (exited)` state with no `ExecStop` or `ExecStopPost` actions. Migration
@@ -243,10 +244,16 @@ offline x86-64 QEMU guest. Use a Linux verifier with QEMU and its BIOS,
 `e2fsprogs` with libarchive support, GNU tar with XZ support, Node and two CPU slots. The check starts
 one VM at a time with 896 MiB of memory and a private sparse 2 GiB disk. It
 boots twice within a shared 13-minute limit. The first boot has four minutes to
-reach its next verified milestone and the second boot has three. Each new
-milestone restarts that boot's inactivity timer. Repeated messages leave the
-timer running. On failure, the report identifies the boot, the last verified
-milestone, and whether the inactivity timer or the combined limit expired.
+reach its next verified milestone and the second boot has three. Only a new
+verified milestone restarts the inactivity timer. The shared deadline stays
+fixed. On failure, the report identifies the boot, the outcome and the last
+verified milestone. During first-boot legacy rollback verification, an error
+code ending in `-after-offline-packages-installed` can carry a
+`-during-<operation>` suffix. The suffix identifies the last reported operation
+from the verifier's fixed list, such as `verify-ban-deadlines`. Operation
+messages are diagnostic only. The verified milestone and both deadlines stay
+in effect.
+
 Allocate the same runner lease used for other guest checks on that verifier. The guest has no virtual NIC,
 shared host filesystems or Docker socket. It creates its own veth link and uses
 only documentation addresses for the permitted TCP health connections.
