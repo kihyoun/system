@@ -42,6 +42,16 @@ GitLab, Sync, Wizard und System Beta verwenden exaktes Host-TLS über die besteh
 lokale ACME-Stelle. Die Registry behält den privaten HTTP-Endpunkt auf Port 5050;
 das Szenario behauptet keine HTTPS-Registry-Verifikation.
 
+Sobald GitLab und sein Runner bereit sind, vergleicht `operational-cli-observation`
+die Status- und Protokollausgaben der installierten CLI mit den Daten des
+Docker-Daemons zu den verwalteten Diensten. Die Prüfung vergleicht die
+Container-Identitäten vor und nach den Befehlen. Bei einem Dienst ohne Docker-
+Zustandsprüfung steht in der JSON-Ausgabe `null` als Zustandswert. Schlägt ein
+Docker-Befehl fehl, nennt der Prüfbericht den Vorgang. So bezeichnet
+`operational-cli-services-before-failed` die erste Dienstinspektion und
+`operational-cli-logs-json-failed` die Abfrage der Protokolle im JSON-Format.
+Befehlsausgaben und Protokollinhalte bleiben außerhalb des Prüfberichts.
+
 Bevor der ursprüngliche Kandidat GitLabs TLS-Konfiguration ändert, wartet er auf
 den Abschluss der asynchronen Registrierung des Standard-Wizards. Die HTTPS-
 Beta-Basisprüfung bestätigt die Registrierung erneut. Ein abgelehnter Commit für

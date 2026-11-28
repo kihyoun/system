@@ -40,6 +40,8 @@ sudo system-bootstrapper logs web --json
 The service names are `controller`, `wizard`, `web`, `sync`, `gitlab` and
 `runners`. With no service argument, status lists all six. It shows presence,
 Docker state, health if defined, restart count and known exit conditions.
+A managed container without a Docker health check still appears in status.
+Its JSON `health` field is `null`, and the text output shows `no health check`.
 The Sync entry is the first-start NGINX access point. The API runs inside the
 Controller. A running runner manager can still need registration in GitLab.
 

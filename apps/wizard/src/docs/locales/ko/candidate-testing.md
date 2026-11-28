@@ -41,6 +41,14 @@ GitLab, Sync, Wizard와 System Beta는 기존 로컬 ACME 기관을 통해 정�
 TLS를 사용합니다. Registry는 포트 5050의 비공개 HTTP 엔드포인트를 유지하며,
 이 시나리오는 HTTPS registry 검증을 주장하지 않습니다.
 
+GitLab과 Runner가 준비되면 `operational-cli-observation`은 설치된 CLI의 상태 및
+로그 출력과 Docker가 보고한 관리 대상 서비스 정보를 비교합니다. 명령 실행 전후에
+컨테이너 식별자가 같은지 확인합니다. Docker 상태 검사가 없는 서비스의 상태 검사
+결과는 JSON 출력에서 `null`입니다. Docker 명령이 실패하면 검증 기록에 해당
+작업이 표시됩니다. 예를 들어 `operational-cli-services-before-failed`는 첫 서비스
+조회 실패를, `operational-cli-logs-json-failed`는 CLI의 JSON 로그 요청 실패를
+나타냅니다. 명령 출력과 로그 내용은 검증 기록에 포함하지 않습니다.
+
 원본 후보는 GitLab의 TLS 설정을 변경하기 전에 기본 Wizard의 비동기 등록이
 완료될 때까지 기다립니다. HTTPS Beta 기준선에서 등록을 다시 확인합니다.
 관리 CI 커밋이 거부되어도 기존 공개 오류 메시지는 유지되며, Sync는 검증된

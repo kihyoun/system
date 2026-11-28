@@ -42,6 +42,15 @@ GitLab, Sync, Wizard and System Beta use exact-host TLS through the existing
 local ACME authority. The registry retains the private HTTP endpoint on port
 5050; this scenario does not claim HTTPS registry verification.
 
+After GitLab and its runner become ready, `operational-cli-observation` compares
+the installed CLI's status and log output with Docker's view of the owned services.
+It checks the container identities before and after the commands. A service without
+a Docker health check has `null` health in the JSON output. If a Docker command
+fails, the receipt identifies the operation. For example,
+`operational-cli-services-before-failed` identifies the initial service inspection
+and `operational-cli-logs-json-failed` identifies the CLI's JSON log request.
+Command output and log contents stay out of the receipt.
+
 Before changing GitLab's TLS configuration, the original candidate waits for
 its asynchronous default Wizard registration to finish. The HTTPS Beta baseline
 checks registration again. A rejected managed-CI commit preserves its original
