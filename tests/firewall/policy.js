@@ -78,7 +78,7 @@ test('pre-DNAT policy returns replies before every ban layer and denies closed p
 
 test('configuration updates change only static managed sets and retain ban lifetime', () => {
   const modified = renderFirewall({ ...defaultPolicy(), threshold:3,banSeconds:600 },net,true);
-  assert.doesNotMatch(modified,/flush (?:ruleset|table|set.+ (?:banned|seen|attempt))|delete table|add table/);
+  assert.doesNotMatch(modified,/flush (?:ruleset|table|set.+ (?:banned|seen|attempt))|(?:delete|add|create) table/);
   assert.match(modified,/update @attempt4.+limit rate over 2\/minute burst 2 packets/);
   assert.match(modified,/add @banned4.+timeout 600s/);
   const now=Date.parse('2026-11-01T00:00:00.000Z');

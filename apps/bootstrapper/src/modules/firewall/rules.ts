@@ -106,7 +106,7 @@ export function renderFirewall(
     );
   } else {
     lines.push(
-      'add table ' + table + ' { comment "' + firewallOwner + '"; }',
+      'create table ' + table + ' { comment "' + firewallOwner + '"; }',
       'add counter' + named('blocked'),
       'add chain' +
         named('ingress') +

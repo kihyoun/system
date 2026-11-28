@@ -42,7 +42,7 @@ function isolateFirewallHost(dist, state, applications) {
         stdout = '{"nftables":[]}';
       } else if (binary === 'nft' && (exact(args, ['-c', '-f', '-']) || exact(args, ['-f', '-']))) {
         assert(typeof options?.input === 'string' && options.input.length < 65536 &&
-          options.input.startsWith('add table inet ' + firewallTable + ' '));
+          options.input.startsWith('create table inet ' + firewallTable + ' '));
         fs.appendFileSync(applications, (args[0] === '-c' ? 'check' : 'apply') + '\n');
       } else if (binary === 'ip' && [['-j','-4','route','show','default'], ['-j','-6','route','show','default'],
         ['-j','-d','address','show']].some(expected => exact(args, expected))) {

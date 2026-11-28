@@ -13,7 +13,7 @@ const native = fs.existsSync(path.join(installed, 'kernel.js'))
   ? installed + '/' : '../../apps/bootstrapper/dist/modules/firewall/';
 const { FirewallKernel } = require(native + 'kernel');
 const { defaultPolicy, whitelistEntry } = require(native + 'policy');
-const { renderFirewall } = require(native + 'rules');
+const { firewallTable, renderFirewall } = require(native + 'rules');
 
 const namespace = (type, pid = 'self') => fs.readlinkSync('/proc/' + pid + '/ns/' + type);
 function processParent(pid) {
@@ -122,7 +122,18 @@ async function verify() {
     execPeer('ip','-6','addr','add','2001:db8::2/64','dev','client0','nodad');
     const observed={interfaces:['uplink0'],self:['192.0.2.1','2001:db8::1','192.0.2.4']};
     const policy=defaultPolicy();
-    kernel.apply(renderFirewall(policy,observed));
+    assert(!kernel.inspect().present);
+    const firstInstall=renderFirewall(policy,observed);
+    const table='inet '+firewallTable;
+    kernel.apply('create table '+table+' { comment "Private competing owner"; }\n');
+    const readTable=()=>inNamespace('nft',['-a','-j','list','table','inet',firewallTable]);
+    const competing=readTable();
+    assert.throws(()=>kernel.apply(firstInstall));
+    assert.equal(readTable(),competing,'first installation must preserve the intervening owner');
+    const handle=JSON.parse(competing).nftables.find(row=>row.table)?.table.handle;
+    assert(Number.isSafeInteger(handle)&&handle>0);
+    kernel.apply('delete table inet handle '+handle+'\n');
+    kernel.apply(firstInstall);
     assert(kernel.inspect().present);
     handlers.push(await tcp('192.0.2.1',80),await tcp('192.0.2.1',22),
       await tcp('2001:db8::1',443),await tcp('2001:db8::1',2222));
