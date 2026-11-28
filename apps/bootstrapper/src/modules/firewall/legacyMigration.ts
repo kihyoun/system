@@ -18,6 +18,8 @@ import type { FirewallOrigin, FirewallService } from './firewall.service';
 const sshTable = 'f2b-ssh-protection';
 const guardTable = 'f2b-portguard';
 const portguard = 'portguard';
+const legacyUnit = portguard + '.service';
+const legacyFragment = '/etc/systemd/system/' + legacyUnit;
 const legacyNames = [portguard, sshTable, guardTable] as const;
 type LegacyName = (typeof legacyNames)[number];
 const owners = {
@@ -183,8 +185,84 @@ export class FirewallLegacyMigration {
       .stdout.trim();
   }
 
-  private mode(unit: string, property: string): string {
-    return this.command('systemctl', ['show', unit, '--property=' + property, '--value']);
+  private unitState() {
+    const fields = [
+      'FragmentPath',
+      'Type',
+      'SubState',
+      'MainPID',
+      'ControlPID',
+      'ActiveState',
+      'UnitFileState',
+    ];
+    const observed = new Set(
+      this.command('systemctl', [
+        'show',
+        legacyUnit,
+        '--all',
+        '--property=' + fields.join(','),
+      ]).split('\n'),
+    );
+    const active = observed.has('ActiveState=active');
+    const enabled = observed.has('UnitFileState=enabled');
+    firewallRequire(
+      (active || observed.has('ActiveState=inactive')) &&
+        (enabled || observed.has('UnitFileState=disabled')),
+      'legacy-firewall-service-state-unknown',
+    );
+    const required = [
+      'FragmentPath=' + legacyFragment,
+      'MainPID=0',
+      'ControlPID=0',
+      ...(active ? ['Type=oneshot', 'SubState=exited'] : ['SubState=dead']),
+    ];
+    firewallRequire(
+      required.every((field) => observed.has(field)) &&
+        !this.command('systemctl', [
+          'show',
+          legacyUnit,
+          '--property=ExecStop,ExecStopPost',
+          '--value',
+        ]),
+      'legacy-firewall-service-ownership-unknown',
+    );
+    return { unit: legacyUnit, enabled, active };
+  }
+
+  private retireUnit(expectedSource: string): void {
+    const unit = this.unitState();
+    firewallRequire(
+      !unit.enabled && digest(sourceFile(this.local(legacyFragment))!) === expectedSource,
+      'legacy-firewall-service-ownership-unknown',
+    );
+
+    if (!unit.active) {
+      return;
+    }
+
+    let stopError: unknown;
+    try {
+      this.command('systemctl', ['stop', legacyUnit]);
+    } catch (failure) {
+      stopError = failure;
+    }
+
+    // Systemd can finish stopping the reviewed unit before its client loses the reply.
+    try {
+      const retired = this.unitState();
+      firewallRequire(
+        !retired.active && !retired.enabled,
+        'legacy-firewall-retirement-unconfirmed',
+      );
+    } catch (readback) {
+      if (stopError) {
+        throw new AggregateError([stopError, readback], 'legacy-firewall-retirement-unconfirmed', {
+          cause: stopError,
+        });
+      }
+
+      throw readback;
+    }
   }
 
   private f2b(args: string[]): string {
@@ -228,27 +306,17 @@ export class FirewallLegacyMigration {
         .map((ban) => [ban.address, ban]),
     );
     const tables = present.map((name) => this.table(name, tickets, now));
-    const unit = portguard + '.service';
-    const fragment = this.mode(unit, 'FragmentPath');
-    firewallRequire(
-      /^\/etc\/systemd\/system\/portguard\.service$/.test(fragment) && !this.mode(unit, 'ExecStop'),
-      'legacy-firewall-service-ownership-unknown',
-    );
-    files.push({ path: fragment, sha256: digest(sourceFile(this.local(fragment))!) });
-    const active = this.mode(unit, 'ActiveState'),
-      enabled = this.mode(unit, 'UnitFileState');
-    firewallRequire(
-      ['active', 'inactive'].includes(active) && ['enabled', 'disabled'].includes(enabled),
-      'legacy-firewall-service-state-unknown',
-    );
+    const unit = this.unitState();
+    const unitSource = digest(sourceFile(this.local(legacyFragment))!);
+    files.push({ path: legacyFragment, sha256: unitSource });
     const payload = {
       format: 'system-bootstrapper-firewall-migration-v1' as const,
       tables: tables.map(({ name, fingerprint }) => ({ name, fingerprint })),
       files,
-      units: [{ unit, enabled: enabled === 'enabled', active: active === 'active' }],
+      units: [unit],
       jails: managedJails,
     };
-    return { plan: { ...payload, sha256: firewallDigest(payload) }, tables };
+    return { plan: { ...payload, sha256: firewallDigest(payload) }, tables, unitSource };
   }
 
   private table(name: LegacyName, tickets: Map<string, FirewallBan>, now: number): LegacyTable {
@@ -446,14 +514,18 @@ export class FirewallLegacyMigration {
       let activated = false,
         moved = false,
         written = false,
-        disableAttempted = false,
-        stopAttempted = false;
+        disableAttempted = false;
       const attemptedJails: string[] = [];
       const jailContents =
         marker +
         '\n' +
         observed.plan.jails.map((name) => '[' + name + ']\nenabled = false\n').join('\n');
       const rollback = () => {
+        const currentUnit = this.unitState();
+        firewallRequire(
+          currentUnit.active === unit.active,
+          'legacy-firewall-service-state-unknown',
+        );
         for (const file of observed.plan.files) {
           const filename = moved && file.path === tableFiles[0] ? original : this.local(file.path);
           firewallRequire(
@@ -532,28 +604,8 @@ export class FirewallLegacyMigration {
           }
         }
 
-        if (disableAttempted) {
-          const enabled = this.mode(unit.unit, 'UnitFileState');
-          firewallRequire(
-            ['enabled', 'disabled'].includes(enabled),
-            'legacy-firewall-service-state-unknown',
-          );
-
-          if (enabled === 'disabled') {
-            this.command('systemctl', ['enable', unit.unit]);
-          }
-        }
-
-        if (stopAttempted) {
-          const active = this.mode(unit.unit, 'ActiveState');
-          firewallRequire(
-            ['active', 'inactive'].includes(active),
-            'legacy-firewall-service-state-unknown',
-          );
-
-          if (active === 'inactive') {
-            this.command('systemctl', ['start', unit.unit]);
-          }
+        if (disableAttempted && !currentUnit.enabled) {
+          this.command('systemctl', ['enable', unit.unit]);
         }
 
         service.layers.restore(priorLayer);
@@ -576,11 +628,6 @@ export class FirewallLegacyMigration {
         if (unit.enabled) {
           disableAttempted = true;
           this.command('systemctl', ['disable', unit.unit]);
-        }
-
-        if (unit.active) {
-          stopAttempted = true;
-          this.command('systemctl', ['stop', unit.unit]);
         }
 
         // This owner was positively reviewed. Remove its boot include without losing the original bytes.
@@ -610,6 +657,9 @@ export class FirewallLegacyMigration {
         service.store.write(state);
         return {
           plan: observed.plan,
+          // An active/exited oneshot has no process. Keep it quiescent across provisioning:
+          // starting it during rollback would replay stale bans from its original file.
+          retire: () => service.store.locked(() => this.retireUnit(observed.unitSource)),
           abort: (error: unknown) =>
             service.store.locked(() => {
               try {
@@ -646,6 +696,7 @@ export class FirewallLegacyMigration {
     } catch (error) {
       completion.abort(error);
     }
+    completion.retire();
     return completion.plan;
   }
 }

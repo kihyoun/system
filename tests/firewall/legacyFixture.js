@@ -73,18 +73,21 @@ function migrationFixture({kernel,network,rules,legacyJail=false}={}) {
         methods.own=true;methods.old=false;
         if(methods.lostActivation)throw methods.lostActivation;
       }
+    } else if(binary==='systemctl'&&args[0]==='show'&&args.at(-1)==='--value') {
+      assert.deepEqual(args,['show','portguard.service','--property=ExecStop,ExecStopPost','--value']);
+      stdout=methods.stopHook??'';
     } else if(binary==='systemctl'&&args[0]==='show') {
-      const lookup={
-        '--property=FragmentPath':'/etc/systemd/system/portguard.service',
-        '--property=ExecStop':'',
-        '--property=ActiveState':methods.active?'active':'inactive',
-        '--property=UnitFileState':methods.enabled?'enabled':'disabled',
-      };
-      stdout=lookup[args[2]];
+      assert.equal(args[1],'portguard.service');
+      assert.equal(args[2],'--all');
+      const fields={FragmentPath:'/etc/systemd/system/portguard.service',
+        Type:'oneshot',SubState:methods.active?'exited':'dead',MainPID:methods.mainPid??'0',ControlPID:'0',
+        ActiveState:methods.active?'active':'inactive',UnitFileState:methods.enabled?'enabled':'disabled'};
+      stdout=Object.entries(fields).map(([key,value])=>key+'='+value).join('\n');
     } else if(binary==='systemctl') {
       assert.equal(args[1],'portguard.service');
-      const instruction=({enable:['enabled',true],disable:['enabled',false],start:['active',true],stop:['active',false]})[args[0]];
+      const instruction=({enable:['enabled',true],disable:['enabled',false],stop:['active',false]})[args[0]];
       assert(instruction);
+      if(methods.refuseStop&&args[0]==='stop')throw Error('fixture-stop-refused');
       methods[instruction[0]]=instruction[1];
       if(methods.lostCommand===args[0])throw Error('fixture-lost-'+args[0]);
     } else if(binary==='fail2ban-client'&&legacyJail) {
@@ -118,7 +121,7 @@ function migrationFixture({kernel,network,rules,legacyJail=false}={}) {
 }
 
 function run() {
-  for(const outcome of ['changed','rollback','lost-activation','disable','stop','stop-jail','jail-readback','competing-owner','post-provision','uncertain-provision','success']){
+  for(const outcome of ['changed','resident','stop-hook','rollback','lost-activation','disable','stop','stop-refused','stop-jail','jail-readback','competing-owner','post-provision','uncertain-provision','success']){
     const fixture=migrationFixture({legacyJail:['stop-jail','jail-readback'].includes(outcome)});
     try {
       const {source,adapter,service,methods,transactions}=fixture;
@@ -127,6 +130,11 @@ function run() {
       if(outcome==='changed'){
         fs.appendFileSync(source,'\nchanged');
         assert.throws(()=>adapter.apply(plan,service,{}),/review-changed/);
+        assert.equal(transactions.length,0);
+      } else if(['resident','stop-hook'].includes(outcome)){
+        if(outcome==='resident')methods.mainPid='12';
+        else methods.stopHook='{ path=/usr/bin/true ; argv[]=/usr/bin/true ; }';
+        assert.throws(()=>adapter.apply(plan,service,{}),/legacy-firewall-service-ownership-unknown/);
         assert.equal(transactions.length,0);
       } else if(outcome==='rollback'){
         methods.fail=Error('fixture-layer-failure');
@@ -141,13 +149,24 @@ function run() {
         assert(methods.old&&!methods.own&&methods.enabled&&methods.active);
         assert(fs.existsSync(source));
         assert.equal(transactions.length,2);
-      } else if(['disable','stop','stop-jail'].includes(outcome)){
+      } else if(['disable','stop-jail'].includes(outcome)){
         methods.lostCommand=outcome;
         assert.throws(()=>adapter.apply(plan,service,{}),error=>error.message==='fixture-lost-'+outcome);
         assert(methods.old&&!methods.own&&methods.enabled&&methods.active);
         assert.equal(methods.jailActive,outcome==='stop-jail');
         assert(fs.existsSync(source));
         assert.equal(transactions.length,2);
+      } else if(outcome==='stop'){
+        methods.lostCommand=outcome;
+        adapter.apply(plan,service,{},()=>assert(methods.active&&!methods.enabled));
+        assert(!methods.active&&!methods.enabled&&methods.own&&!methods.old);
+        assert.equal(transactions.length,1);
+      } else if(outcome==='stop-refused'){
+        methods.refuseStop=true;
+        assert.throws(()=>adapter.apply(plan,service,{}),error=>error instanceof AggregateError&&
+          error.cause.message==='fixture-stop-refused'&&error.message==='legacy-firewall-retirement-unconfirmed');
+        assert(methods.active&&!methods.enabled&&methods.own&&!methods.old);
+        assert.equal(transactions.length,1);
       } else if(outcome==='jail-readback'){
         methods.lostCommand='stop-jail';
         methods.reloadWithoutJail=true;
@@ -162,7 +181,7 @@ function run() {
           throw refused;
         }),error=>error instanceof AggregateError&&error.cause===refused&&
           error.errors.some(item=>item.message==='firewall-legacy-rollback-state-uncertain'));
-        assert(methods.old&&methods.own&&!methods.enabled&&!methods.active);
+        assert(methods.old&&methods.own&&!methods.enabled&&methods.active);
         assert(!fs.existsSync(source));
         assert.equal(transactions.length,1);
       } else if(outcome==='post-provision'){
@@ -177,7 +196,7 @@ function run() {
           throw original;
         }),(error)=>error instanceof AggregateError&&error.cause===original&&
           /legacy-rollback-state-uncertain/.test(error.message));
-        assert(!methods.old&&methods.own&&!methods.enabled&&!methods.active);
+        assert(!methods.old&&methods.own&&!methods.enabled&&methods.active);
         assert(!fs.existsSync(source));
         assert.equal(transactions.length,1);
       } else {
