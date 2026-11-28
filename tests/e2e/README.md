@@ -531,6 +531,12 @@ the fixture. Transfers stream one object at a time. The gate checks every file's
 size and SHA-256 before migration, after recovering the interrupted checkpoint
 copy, after migration and after physical rollback.
 
+Each transfer client has 96 MiB of memory and half a CPU. On failure the stage
+identifies the upload or download, distinguishes a failed launch from an
+unconfirmed transfer and preserves a confirmed exit status. If revoking the
+temporary token also fails, the same stage records the unverified cleanup.
+Confirm the cause of exit 137 from container or kernel evidence.
+
 The test interrupts the real native cold copy after three seconds at an 8
 MiB/s limit. It checks that the operation still holds its leases, that the
 partial copy has no published checkpoint, and that native abort restores the

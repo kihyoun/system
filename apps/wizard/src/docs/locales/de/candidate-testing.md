@@ -557,6 +557,13 @@ einzeln gestreamt. Der Test vergleicht Größe und SHA-256 jeder Datei vor der M
 nach der Wiederaufnahme infolge des unterbrochenen Kopiervorgangs, nach der Migration
 und nach dem physischen Rollback.
 
+Jeder Übertragungsclient erhält 96 MiB Arbeitsspeicher und eine halbe CPU. Bei
+einem Fehler gibt der Testschritt an, ob der Upload oder Download betroffen war,
+unterscheidet einen fehlgeschlagenen Start von einem unbestätigten Ausgang und
+bewahrt einen bestätigten Exitcode. Scheitert auch der Widerruf des temporären
+Tokens, vermerkt derselbe Schritt die unbestätigte Bereinigung. Prüfen Sie die
+Ursache von Exitcode 137 anhand der Container- oder Kernelmeldungen.
+
 Der Test unterbricht den nativen Kopiervorgang bei gestoppten Diensten nach drei
 Sekunden mit einer Begrenzung auf 8 MiB/s. Er prüft, dass die Operation ihre Sperren
 behält, für die unvollständige Kopie kein Checkpoint veröffentlicht wurde und der
