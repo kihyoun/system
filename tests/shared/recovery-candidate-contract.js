@@ -183,11 +183,20 @@ test('recovery removes original host before starting fresh host, preserves budge
   assert(!fs.existsSync(input.directory),'private archives removed only after cleanup');
 });
 
-test('failed original-host removal prevents a second daemon',async t=>{
-  const input=fixture(t),first=original(),deps=dependencies(first,input);
-  first.cleanup=()=>false;
-  await assert.rejects(()=>recovery.run(first,()=>'/unused',deps),/original-host-cleanup-failed/);
-  assert(!first.events.includes('new-host-created'));
+test('failed original-host removal without ACME prevents a second daemon and retains the completed archives',async t=>{
+  for(const throws of [false,true]){
+    const input=fixture(t),first=original(),deps=dependencies(first,input);
+    const failure=Error('original-host-cleanup-failed');
+    first.cleanup=()=>{if(throws)throw failure;return false;};
+    await assert.rejects(()=>recovery.run(first,()=>'/unused',deps),error=>{
+      assert.equal(error.message,'original-host-cleanup-failed');
+      if(throws)assert.equal(error,failure);
+      return true;
+    });
+    assert(!first.events.includes('new-host-created'));
+    assert.equal(recovery.hashFile(input.configArchive),input.configHash);
+    assert.equal(recovery.hashFile(input.seedArchive),input.seedHash);
+  }
 });
 
 for(const [budget,guided,publicUpgrade]of [[3600000,false],[4500000,true],[360*60000,true,{}]])test(`upgrade recovery preserves its shared ${budget/60000}-minute deadline`,async t=>{
@@ -233,6 +242,53 @@ test('cleanup failure fails acceptance and retains private recovery inputs',asyn
   await assert.rejects(()=>recovery.run(first,()=>'/unused',deps),/restored-host-cleanup-failed/);
   assert(fs.existsSync(input.configArchive));
   assert.equal(fs.statSync(input.configArchive).mode&0o777,0o600);
+});
+
+for(const [mode,failures]of [
+  ['cleanup refusal',[{message:'restored-host-cleanup-failed',operation:'restored-host-cleanup'}]],
+  ['cleanup exception',[{message:'restored-host-cleanup-failed',operation:'restored-host-cleanup',systemCode:'EACCES'}]],
+  ['report exception',[{message:'restored-host-report-failed',operation:'restored-host-report',systemCode:'EACCES'}]],
+  ['cleanup and report exceptions',[
+    {message:'restored-host-cleanup-failed',operation:'restored-host-cleanup',systemCode:'EACCES'},
+    {message:'restored-host-report-failed',operation:'restored-host-report',systemCode:'EACCES'}
+  ]]
+])test('recovery preserves the second-host failure through '+mode,async t=>{
+  const input=fixture(t),first=original(),deps=dependencies(first,input);
+  const reportOnly=mode==='report exception';
+  const primary=reportOnly?Object.assign(Error('restore-rehearsal-failed-at-verify-pair'),{exitCode:1}):
+    Object.assign(Error('candidate-overall-timeout'),{systemCode:'ETIMEDOUT',noRetry:true});
+  const secret='private-recovery-cleanup-path';
+  let reports=0;
+  deps.acme={cleanup(){first.events.push('authority-cleanup');return true;}};
+  deps.Candidate.prototype.start=async()=>{throw primary;};
+  deps.Candidate.prototype.cleanup=function(){
+    first.events.push('new-host-cleanup');
+    if(mode==='cleanup refusal')return false;
+    if(reportOnly)return true;
+    throw Object.assign(Error(secret),{systemCode:'EACCES'});
+  };
+  deps.Candidate.prototype.report=function(){
+    first.events.push('new-host-receipt');
+    if(++reports===2&&mode.includes('report'))throw Object.assign(Error(secret),{code:'EACCES',path:input.directory});
+  };
+  await assert.rejects(()=>recovery.run(first,()=>'/unused',deps),error=>{
+    assert(error instanceof AggregateError);
+    assert.equal(error.cause,primary);
+    assert.deepEqual([error.message,error.exitCode,error.systemCode,error.noRetry],
+      [primary.message,primary.exitCode,primary.systemCode,primary.noRetry]);
+    assert.equal(error.errors[0],primary);
+    const secondary=error.errors.slice(1).map(({message,operation,systemCode})=>({message,operation,...(systemCode?{systemCode}:{})}));
+    assert.deepEqual(secondary,failures);
+    assert(error.errors.slice(1).every(failure=>!String(failure.stack).includes(secret)&&!failure.path));
+    return true;
+  });
+  assert.equal(reports,2);
+  assert.deepEqual(first.events.slice(-(reportOnly?3:2)),[
+    'new-host-cleanup','new-host-receipt',...(reportOnly?['authority-cleanup']:[])
+  ]);
+  assert.equal(first.events.includes('authority-cleanup'),reportOnly);
+  assert.equal(recovery.hashFile(input.configArchive),input.configHash);
+  assert.equal(recovery.hashFile(input.seedArchive),input.seedHash);
 });
 
 test('bootstrap uses only declared binary streams and restores before normal controller startup',async t=>{

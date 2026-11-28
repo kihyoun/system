@@ -893,6 +893,7 @@ async function verifyRegistryBlob(candidate,input) {
 }
 async function run(original,reportDirectory,dependencies={}) {
   let input,second,acme=dependencies.acme,originalRemoved=false;
+  let primary,failed=false;
   try {
     if(original.spec.acmeRenewalAcceptance===true&&!acme){
       const LocalAcme=dependencies.LocalAcme||require('./local-acme').LocalAcme;
@@ -938,15 +939,45 @@ async function run(original,reportDirectory,dependencies={}) {
       backupDetached:second.backupDetached===true,missingBackupGuardVerified:second.missingBackupGuardVerified===true,
       globalLeaseVerified:second.globalLeaseVerified===true,invalidRestoreGuardVerified:second.invalidRestoreGuardVerified===true};
     original.evidence.recovery={runId:second.id,backupOnly:true,originalHostRemoved:true,syntheticTlsVerified:!acme,acmeRenewalVerified:second.acmeRenewalVerified===true,privateWizardPinVerified:second.privateWizardPinVerified===true,mergeRequestRecoveryVerified:second.mergeRequestRecoveryVerified===true,localLiveVerified:second.localLiveVerified===true,externalSeedRestored:second.externalSeedRestored===true,backupDetached:second.backupDetached===true,guidedBindingRestored:second.guidedBindingRestored===true,applicationAliasesVerified:second.applicationAliasesVerified===true};
+  } catch(error) {
+    failed=true;
+    primary=error;
+    throw error;
   } finally {
-    let clean=true;
-    if(second){clean=second.cleanup();second.report(reportDirectory(second));}
-    if(acme){
-      if(!originalRemoved&&!original.cleanup())clean=false;
-      if(clean&&!acme.cleanup())clean=false;
+    const failures=[];
+    const finish=(operation,reason,action)=>{
+      try{action();return true;}catch(error){
+        const failure=stageCommandFailure({
+          exitCode:error?.exitCode,systemCode:error?.systemCode??error?.code,signal:error?.signal,
+          noRetry:error?.noRetry,uncertain:error?.uncertain
+        },operation,()=>reason);
+        failures.push(Object.assign(failure,{operation}));
+        return false;
+      }
+    };
+    const remove=(operation,owner)=>finish(operation,'restored-host-cleanup-failed',()=>{
+      if(!owner.cleanup())throw Error('restored-host-cleanup-failed');
+    });
+    let restoredRemoved=true;
+    if(second){
+      restoredRemoved=remove('restored-host-cleanup',second);
+      finish('restored-host-report','restored-host-report-failed',()=>second.report(reportDirectory(second)));
     }
-    if(input&&clean)fs.rmSync(input.directory,{recursive:true,force:true});
-    if(!clean)throw Error('restored-host-cleanup-failed');
+    if(acme){
+      if(!originalRemoved)originalRemoved=remove('original-host-cleanup',original);
+      if(originalRemoved&&restoredRemoved)remove('acme-authority-cleanup',acme);
+    }
+    if(input&&originalRemoved&&failures.length===0){
+      finish('recovery-input-cleanup','recovery-input-cleanup-failed',()=>fs.rmSync(input.directory,{recursive:true,force:true}));
+    }
+    if(failures.length){
+      if(!failed&&failures.length===1)throw failures[0];
+      const cause=failed?primary:failures[0];
+      const {exitCode,systemCode,noRetry,uncertain}=stageCommandFailure(cause,'recovery-cleanup',()=> 'restored-host-cleanup-failed');
+      throw Object.assign(new AggregateError(failed?[primary,...failures]:failures,cause?.message,{cause}),{
+        exitCode,systemCode,noRetry,uncertain
+      });
+    }
   }
 }
 module.exports={runnerIdentity,assertRunnerIdentity,capture,bootstrapRestore,verifyRestore,verifyServiceIdentity,verifyPrivateWizard,verifyRegistryBlob,run,exporter,tlsProbe,httpProbe,verifyAliasRouting,verifyAliasLifecycle,syncFetch,hashFile,updateConfiguration,privateWizardDescriptor,recordIdentity,registryTag,verifyConfiguration,readyResponse,captureSeed,HARVEST_FAILURE_CODES,SEED_RESTORE_FAILURE_CODES,BASE,SEED,WIZARD_ALIAS,ALIAS_ROUTE};
