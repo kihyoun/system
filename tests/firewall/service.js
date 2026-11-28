@@ -25,9 +25,12 @@ function fixture() {
   const view=()=>({present,packets:3,blocked:['192.0.2.40','192.0.2.42'],bans:[...banMap.values()]});
   const kernel={
     inspect:view,
-    apply(transaction){applied.push(transaction);present=true;},
-    ban(address,seconds){banMap.set(address,{address,createdAt:new Date(milliseconds).toISOString(),
-      expiresAt:new Date(milliseconds+seconds*1000).toISOString()});},
+    apply(transaction){applied.push(typeof transaction==='function'?transaction():transaction);present=true;},
+    ban(address,seconds,clock=()=>milliseconds){
+      const now=clock();
+      banMap.set(address,{address,createdAt:new Date(now).toISOString(),expiresAt:new Date(now+seconds*1000).toISOString()});
+      return now;
+    },
     banUntil({address,expiresAt},now){
       const at=now();
       if(Date.parse(expiresAt)<=at)return false;
@@ -112,6 +115,119 @@ test('configuration stages offline and rolls back a failed supporting layer with
   f.reboot();
   f.service.refresh();
   assert(f.applied.at(-1).includes('192.0.2.20 timeout 604740s'));
+});
+
+test('rebuilding the managed table restores only bans live at native write time', () => {
+  const { FirewallKernel } = require(source + 'kernel');
+  const f = fixture();
+  const start = f.time();
+  const ticket = (address, duration) => ({
+    address, createdAt: new Date(start).toISOString(), expiresAt: new Date(start + duration).toISOString(),
+    source: 'operator', reason: 'operator',
+  });
+  const expired = ticket('192.0.2.58', 1250);
+  const live = ticket('2001:db8::59', 10_000);
+  const saved = f.store.read();
+  f.store.write({ ...saved, active: saved.desired, bans: [expired, live] });
+
+  let present = false;
+  const installed = new Map();
+  const transactions = [];
+  const kernel = new FirewallKernel({
+    run(binary, args, { input }) {
+      assert.equal(binary, 'nft');
+      const result = stdout => ({ stdout, stderr: '', status: 0 });
+      if (args[0] === '-j') {
+        assert.deepEqual(args, ['-j', 'list', 'tables']);
+        return result('{"nftables":[]}');
+      }
+      transactions.push([args, input]);
+      if (args[0] === '-c') {
+        f.delay(1750);
+        return result('');
+      }
+      assert.deepEqual(args, ['-f', '-']);
+      if (!present) {
+        assert.match(input, /^create table inet system_bootstrapper_firewall \{ comment "system-bootstrapper: firewall-v1"; \}/m);
+        present = true;
+      }
+      const elements = /^add element inet system_bootstrapper_firewall banned[46] \{ (\S+) timeout (\d+)s(?: expires (\d+)s(\d+)ms)? \}$/gm;
+      for (const [, address, timeout, seconds, fraction] of input.matchAll(elements)) {
+        const remaining = Number(seconds ?? timeout) * 1000 + Number(fraction ?? 0);
+        installed.set(address, {
+          address, createdAt: new Date(start).toISOString(), expiresAt: new Date(f.time() + remaining).toISOString(),
+        });
+      }
+      return result('');
+    },
+  });
+  kernel.inspect = () => ({ present, packets: 0, blocked: [], bans: [...installed.values()] });
+  f.service.kernel = kernel;
+  f.service.refresh();
+  assert.deepEqual(transactions.map(([args]) => args), [['-c', '-f', '-'], ['-f', '-']]);
+  const checked = transactions[0][1];
+  assert.match(checked, /banned4 \{ 192\.0\.2\.58 timeout 2s expires 1s250ms \}/);
+  assert.match(checked, /banned6 \{ 2001:db8::59 timeout 10s \}/);
+  assert.deepEqual([...installed].map(([address, ban]) => [address, ban.expiresAt]), [[live.address, live.expiresAt]]);
+  assert.deepEqual(f.store.read().bans, [live]);
+
+  f.run('set', { banSeconds: 3600 });
+  f.run('apply');
+  assert.equal(transactions.length, 4);
+  const [reconfigureCheck, reconfigureWrite] = transactions.slice(2);
+  assert.deepEqual(reconfigureCheck[0], ['-c', '-f', '-']);
+  assert.deepEqual(reconfigureWrite[0], ['-f', '-']);
+  assert.equal(reconfigureWrite[1], reconfigureCheck[1]);
+  assert.doesNotMatch(reconfigureWrite[1],
+    /^(?:flush ruleset|(?:create|delete|flush) table|(?:add|delete|flush) (?:set|element) inet \S+ (?:banned|seen|attempt)[46]\b)/m);
+  assert.deepEqual(f.store.read().bans, [live]);
+});
+
+test('manual bans report and save the full duration from successful native dispatch', () => {
+  const { FirewallKernel } = require(source + 'kernel');
+  const f = fixture();
+  f.run('apply');
+  const start = f.time();
+  const native = [];
+  const refused = Error('native write refused');
+  let failWrite = false;
+  const kernel = new FirewallKernel({
+    run(binary, args, { input }) {
+      assert.equal(binary, 'nft');
+      native.push([args, input]);
+      if (args[0] === '-c') {
+        f.delay(1750);
+      } else {
+        assert.deepEqual(args, ['-f', '-']);
+        if (failWrite) throw refused;
+        const match = /^add element inet system_bootstrapper_firewall banned4 \{ (\S+) timeout (\d+)s \}\n$/.exec(input);
+        assert(match, input);
+        f.kernel.ban(match[1], Number(match[2]));
+        f.delay(200);
+      }
+      return { stdout: '', stderr: '', status: 0 };
+    },
+  });
+  kernel.inspect = f.kernel.inspect;
+  f.service.kernel = kernel;
+  const address = '192.0.2.60';
+  const reported = f.run('ban', { address });
+  const [actual] = f.kernel.inspect().bans;
+  assert.equal(Date.parse(actual.createdAt), start + 1750);
+  assert.equal(reported.createdAt, actual.createdAt);
+  assert.equal(reported.expiresAt, actual.expiresAt);
+  assert.equal(Date.parse(reported.expiresAt) - Date.parse(reported.createdAt), defaultPolicy().banSeconds * 1000);
+  assert.deepEqual(f.store.read().bans, [reported]);
+  assert.equal(f.run('logs', { kind: 'manual-ban', address })[0].at, reported.createdAt);
+  assert.deepEqual(native.map(([args]) => args), [['-c', '-f', '-'], ['-f', '-']]);
+  assert.equal(native[0][1], native[1][1]);
+  assert.deepEqual(f.run('ban', { address }), reported);
+  assert.equal(native.length, 2);
+
+  failWrite = true;
+  assert.throws(() => f.run('ban', { address: '192.0.2.61' }), error => error === refused);
+  assert.deepEqual(f.store.read().bans, [reported]);
+  assert.equal(f.run('logs', { kind: 'manual-ban' }).length, 1);
 });
 
 test('an authoritative whitelist or new self identity reconciles all active ban sources',()=>{

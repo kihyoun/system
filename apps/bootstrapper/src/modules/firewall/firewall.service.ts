@@ -221,9 +221,8 @@ export class FirewallService {
           return existing;
         }
 
-        const now = this.now(),
-          seconds = state.active.banSeconds;
-        this.kernel.ban(address, seconds);
+        const seconds = state.active.banSeconds;
+        const now = this.kernel.ban(address, seconds, this.now);
         const ban: FirewallBan = {
           address,
           createdAt: new Date(now).toISOString(),
@@ -294,9 +293,11 @@ export class FirewallService {
     state.applying = true;
     this.store.write(state);
     try {
-      this.kernel.apply(
-        renderFirewall(next, observed.network, current.present, state.bans, this.now()),
-      );
+      const transaction =
+        !current.present && state.bans.length > 0
+          ? () => renderFirewall(next, observed.network, false, state.bans, this.now())
+          : renderFirewall(next, observed.network, current.present);
+      this.kernel.apply(transaction);
       this.layers.apply(next);
       this.layers.syncJails(next, observed.network.self);
     } catch (error) {

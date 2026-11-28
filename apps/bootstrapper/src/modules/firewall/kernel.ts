@@ -174,13 +174,18 @@ export class FirewallKernel {
     return { present: true, packets: counter.packets, blocked, bans };
   }
 
-  apply(transaction: string): void {
-    this.command(['-c', '-f', '-'], transaction);
-    this.command(['-f', '-'], transaction);
+  apply(transaction: string | (() => string)): void {
+    const render = typeof transaction === 'string' ? () => transaction : transaction;
+    this.command(['-c', '-f', '-'], render());
+    this.command(['-f', '-'], render());
   }
 
-  ban(address: string, seconds: number): void {
-    this.apply(banCommand('add', address, seconds));
+  ban(address: string, seconds: number, clock = Date.now): number {
+    const transaction = banCommand('add', address, seconds);
+    this.command(['-c', '-f', '-'], transaction);
+    const dispatchedAt = clock();
+    this.command(['-f', '-'], transaction);
+    return dispatchedAt;
   }
 
   banUntil(ban: KernelBan, now: () => number): boolean {
