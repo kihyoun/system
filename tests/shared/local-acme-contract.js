@@ -7,7 +7,7 @@ const crypto=require('node:crypto');
 const {spawnSync,spawn}=require('node:child_process');
 const {test}=require('node:test');
 const acme=require('../e2e/local-acme');
-const {LABEL}=require('./disposable-candidate');
+const {Candidate,LABEL}=require('./disposable-candidate');
 const {failureReason}=require('./stage-diagnostics');
 function fixture(t){
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'local-acme-test-'));
@@ -193,6 +193,38 @@ test('native host integration holds the real lease through Certbot hook, private
   assert.equal(await runCommand(JSON.stringify(input),dependencies),undefined);
   assert(!fs.existsSync(lock));assert(!fs.existsSync(dependencies.selector));
 });
+test('candidate ACME transport accepts only a complete fixed marker on confirmed process failure',async t=>{
+  const f=fixture(t),x=owners(f),bin=path.join(f.directory,'bin');
+  fs.mkdirSync(bin);
+  const executable=path.join(bin,'docker');
+  const originalPath=process.env.PATH;
+  process.env.PATH=bin+path.delimiter+originalPath;
+  t.after(()=>{process.env.PATH=originalPath;});
+  const candidate=new Candidate({
+    example:fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8'),
+    daemonImage:'docker:fixture@sha256:'+'b'.repeat(64),
+    images:Object.fromEntries(['candidate','wizard','gitlab','runner','nginx'].map((role,index)=>
+      [role,{id:'sha256:'+String(index+1).repeat(64),archive:f.archive}])),
+  });
+  candidate.daemon='a'.repeat(64);
+  x.instance.caAddress='172.29.0.2';
+  const call=()=>x.instance.certbot(candidate,'/candidate-data/platform',['certonly']);
+  const marker='Native ACME host integration failure acme-native-input-runtime-failed';
+  const privateOutput='private-synthetic-certificate-output';
+  const install=(line,command)=>fs.writeFileSync(executable,
+    '#!/bin/sh\nprintf "%s\\n" "'+privateOutput+'" >&2\nprintf "%s\\n" "'+line+'" >&2\n'+command+'\n',{mode:0o700});
+  install(marker,'exit 125');
+  await assert.rejects(call,error=>error.message==='acme-native-input-runtime-failed'&&error.exitCode===125&&
+    !String(error).includes(privateOutput)&&!JSON.stringify(error).includes(privateOutput));
+  install(marker+' '+privateOutput,'exit 1');
+  await assert.rejects(call,error=>error.message==='docker-exec-failed'&&error.exitCode===1);
+  const execute=candidate.exec;
+  candidate.exec=(args,options)=>execute(args,{...options,timeout:100});
+  install(marker,'while :; do :; done');
+  await assert.rejects(call,error=>error.message==='docker-exec-failed'&&error.systemCode==='ETIMEDOUT'&&
+    error.exitCode===undefined);
+});
+
 test('negative HTTP validation must fail before real renewal can establish evidence',async t=>{
   const f=fixture(t),x=owners(f),events=[];
   const expected={account:'pebble/dir/account',keyHash:'private-key-fingerprint',serial:'AA',certificateHash:'before'};
@@ -222,6 +254,21 @@ test('negative HTTP validation must fail before real renewal can establish evide
     assert.equal(attempts,1);
     assert.equal(candidate.acmeRenewalVerified,false);
   }
+  const originalFailure=Object.assign(Error('candidate-overall-timeout'),{systemCode:'ETIMEDOUT',noRetry:true});
+  const originalInner=candidate.inner;
+  let restoreAttempted=false;identities=0;
+  x.instance.certbot=async()=>{throw originalFailure;};
+  const restoreFailed={...candidate,inner:async(args,options)=>{
+    if(JSON.parse(options?.input||'{}').body?.ip==='172.29.0.4'){
+      restoreAttempted=true;return JSON.stringify({status:503});
+    }
+    return originalInner(args,options);
+  }};
+  await assert.rejects(()=>x.instance.renew(restoreFailed,expected),error=>
+    error instanceof AggregateError&&error.cause===originalFailure&&error.message===originalFailure.message&&
+    error.systemCode==='ETIMEDOUT'&&error.noRetry===true&&
+    error.errors[1].message==='acme-validation-target-restore-failed');
+  assert(restoreAttempted);
   x.instance.certbot=async()=>{};identities=0;candidate.acmeRenewalVerified=false;
   await assert.rejects(()=>x.instance.renew(candidate,expected),/validation-bypass/);assert.equal(candidate.acmeRenewalVerified,false);
   identities=0;let attempt=0;
