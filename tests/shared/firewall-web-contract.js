@@ -250,18 +250,38 @@ Module._load=function(name,...args){
   return load.call(this,name,...args);
 };
 const {nativeProcess}=require(${JSON.stringify(path.join(modules, 'common/runtime/process'))});
+const realRun=nativeProcess.run.bind(nativeProcess);
 const address=(ifname,local,info_kind)=>({ifname,addr_info:[{scope:'global',local}],linkinfo:{info_kind}});
-nativeProcess.run=(binary,args)=>{
+nativeProcess.run=(binary,args,options)=>{
   if(binary==='ip')return {stdout:JSON.stringify(args.includes('route')?[]:[
     address('eth1',${JSON.stringify(target)},'veth'),address('docker0',${JSON.stringify(gateway)},'bridge')
   ])};
   if(binary==='nft'&&args.join(' ')==='-j list tables')return {stdout:'{"nftables":[]}'};
+  if(binary==='nft'&&args.includes('-f')&&process.env.FIREWALL_WEB_FIXTURE_MODE.startsWith('kernel-')){
+    require('node:assert/strict').equal(options.timeout,15000);
+    return realRun(binary,args,options);
+  }
   throw Error(${JSON.stringify(secret)});
 };`);
+  const trace = path.join(directory, 'kernel.jsonl');
+  fs.writeFileSync(path.join(directory, 'nft'), '#!' + process.execPath + '\n' + `
+const fs=require('node:fs'), {createHash}=require('node:crypto');
+const mode=process.env.FIREWALL_WEB_FIXTURE_MODE, args=process.argv.slice(2);
+const transaction=fs.readFileSync(0,'utf8');
+fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify({args,sha256:createHash('sha256').update(transaction).digest('hex')})+'\\n');
+if(mode==='kernel-commit'&&args[0]==='-c')process.exit(0);
+const lines=transaction.split('\\n');
+const log=lines.find(line=>line.includes(' log prefix "sb-firewall '));
+const nat=lines.find(line=>line.includes(' hairpin iifname '));
+const rejected=mode==='kernel-commit'?[nat]:mode==='kernel-ambiguous'?[log,nat]:
+  mode==='kernel-near-match'?[log+' extra']:[log];
+process.stderr.write(['/dev/stdin:1:1-8: Error: '+${JSON.stringify(secret)},...rejected,'^^^^^^^^',''].join('\\n'));
+process.exitCode=1;
+`, { mode: 0o700 });
   fs.writeFileSync(path.join(directory, 'docker'), '#!' + process.execPath + '\n' + `
 const fs=require('node:fs'), {spawnSync}=require('node:child_process');
 const mode=process.env.FIREWALL_WEB_FIXTURE_MODE;
-if(mode==='native'||mode==='tls'){
+if(mode==='native'||mode==='tls'||mode.startsWith('kernel-')){
   const child=spawnSync(process.execPath,['-r',${JSON.stringify(preload)},'-e',process.argv.at(-1)],
     {encoding:'utf8',input:fs.readFileSync(0)});
   process.stdout.write(child.stdout||'');process.stderr.write(child.stderr||'');process.exitCode=child.status;
@@ -274,7 +294,11 @@ if(mode==='native'||mode==='tls'){
   process.env.PATH = directory;
   const stage = 'firewall-candidate-https-dns-hairpin';
   for (const [operation, mode, reason, details] of [
-    ['install', 'native', 'rules-install-kernel-apply-failed', { exitCode: 1 }],
+    ['install', 'native', 'rules-install-kernel-check-failed', { exitCode: 1 }],
+    ['install', 'kernel-logging', 'rules-install-kernel-check-policy-logging-failed', { exitCode: 1 }],
+    ['install', 'kernel-commit', 'rules-install-kernel-commit-fixture-translation-failed', { exitCode: 1 }],
+    ['install', 'kernel-ambiguous', 'rules-install-kernel-check-failed', { exitCode: 1 }],
+    ['install', 'kernel-near-match', 'rules-install-kernel-check-failed', { exitCode: 1 }],
     ['controller', 'native', 'controller-probe-dns-request-failed', { exitCode: 1 }],
     ['controller', 'tls', 'controller-probe-gitlab-tls-request-failed', { exitCode: 1 }],
     ['controller', 'foreign', 'controller-probe-unrecognized-exit', { exitCode: 1 }],
@@ -288,6 +312,7 @@ if(mode==='native'||mode==='tls'){
     example: fs.readFileSync(path.join(__dirname, '../../infrastructure/system/.docker.env.example'), 'utf8') };
     const execute = new Candidate(spec).exec;
     process.env.FIREWALL_WEB_FIXTURE_MODE = mode;
+    fs.rmSync(trace, { force: true });
     Object.assign(candidate, { stage: Candidate.prototype.stage, results: [], checkpoint() {} });
     const inner = candidate.inner;
     candidate.inner = (args, options) => {
@@ -320,6 +345,13 @@ if(mode==='native'||mode==='tls'){
     candidate.report(report);
     const raw = fs.readFileSync(path.join(report, 'results.json'), 'utf8');
     assert(!raw.includes(secret) && !raw.includes('fixture certificate') && !raw.includes(target));
+    if (mode.startsWith('kernel-')) {
+      const calls = fs.readFileSync(trace, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+      const expected = [['-c', '-f', '-'], ...(mode === 'kernel-commit' ? [['-f', '-']] : [])];
+      assert.deepEqual(calls.map(call => call.args), expected);
+      assert.equal(new Set(calls.map(call => call.sha256)).size, 1);
+      assert(!raw.includes('add rule') && !raw.includes('log prefix'));
+    }
     const receipt = JSON.parse(raw);
     const failed = { name: stage, milliseconds: 0, status: 'failed', reason: expected, ...details };
     assert.deepEqual(receipt.results[0], failed);
@@ -328,6 +360,40 @@ if(mode==='native'||mode==='tls'){
       reason: 'firewall-web-rules-clean-transport-failed', systemCode: 'EACCES',
     });
     assert.deepEqual(recover(receipt).results, receipt.results);
+  }
+});
+
+test('translation removal and table cleanup mark the existing nft check and commit', async t => {
+  const modules = path.resolve(__dirname, '../../apps/bootstrapper/dist');
+  const { nativeProcess } = require(path.join(modules, 'common/runtime/process'));
+  const { FirewallKernel } = require(path.join(modules, 'modules/firewall/kernel'));
+  const { firewallTable } = require(path.join(modules, 'modules/firewall/rules'));
+  const id = 'a'.repeat(24), table = 'sb_candidate_' + id;
+  const input = { id, netns: fs.readlinkSync('/proc/self/ns/net'), destination: target, source: controllerAddress, gateway };
+  t.mock.method(FirewallKernel.prototype, 'inspect', () => ({ present: true }));
+  for (const [action, expected] of [['hairpin', ['kernel-check']], ['clean', ['kernel-check', 'kernel-commit']]]) {
+    const phases = [], calls = [], rejected = Error('fixture native rejection');
+    const native = t.mock.method(nativeProcess, 'run', (binary, args, options) => {
+      assert.equal(binary, 'nft');
+      if (args[0] === '-j') {
+        const tableRow = { family: 'ip', name: table, comment: 'system-bootstrapper candidate ' + id };
+        const rows = { tables: [{ table: tableRow }, { table: { family: 'inet', name: firewallTable } }],
+          table: [{ table: tableRow }], counter: [{ counter: { family: 'ip', table, name: 'translated', packets: 1 } }] };
+        return { stdout: JSON.stringify({ nftables: rows[args[2]] }) };
+      }
+      calls.push({ args, input: options.input });
+      assert.equal(options.controlledFailureCodes, undefined);
+      if (action === 'hairpin' || args[0] === '-f') throw rejected;
+      return { stdout: '' };
+    });
+    try {
+      await assert.rejects(manage({ ...input, action }, modules, phase => phases.push(phase)), error => error === rejected);
+      assert.deepEqual(phases.filter(phase => phase === 'kernel-check' || phase === 'kernel-commit'), expected);
+      assert.deepEqual(calls.map(call => call.args), [['-c', '-f', '-'], ...(action === 'clean' ? [['-f', '-']] : [])]);
+      assert.equal(new Set(calls.map(call => call.input)).size, 1);
+    } finally {
+      native.mock.restore();
+    }
   }
 });
 

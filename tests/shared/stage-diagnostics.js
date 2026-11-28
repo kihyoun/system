@@ -19,19 +19,23 @@ const operationalCliTransportReasons = Object.freeze({
 });
 const peerWebChecks = ['namespace', 'dns-request', 'dns-answer', 'gitlab-tls-request', 'gitlab-https-proof'];
 const rulesOwnerChecks = ['runtime', 'namespace', 'table-inventory', 'managed-table', 'table-ownership'];
+const kernelTransaction = ['kernel-check', 'kernel-commit'];
+const installTransactionReasons = kernelTransaction.flatMap(phase =>
+  ['policy-logging', 'fixture-translation'].map(category => phase + '-' + category));
 const firewallWebPhases = {
   'outer-networks': [], 'outer-containers': [], 'outer-engine': [], 'inner-engine': [], 'outer-namespace': [],
   'inner-bridge': [], 'inner-containers': [], 'verifier-image': [], 'gitlab-trust': [],
   'rules-check': ['runtime', 'namespace', 'table-inventory', 'tables-absent'],
   'rules-install': ['runtime', 'namespace', 'table-inventory', 'tables-absent', 'interface-inventory',
-    'interface-ownership', 'network-discovery', 'policy-render', 'kernel-apply', 'managed-table', 'translation-counter'],
+    'interface-ownership', 'network-discovery', 'policy-render', 'kernel-apply', ...kernelTransaction,
+    ...installTransactionReasons, 'managed-table', 'translation-counter'],
   'controller-probe': peerWebChecks,
-  'rules-hairpin': [...rulesOwnerChecks, 'translation-counter', 'hairpin-remove', 'hairpin-absence'],
+  'rules-hairpin': [...rulesOwnerChecks, 'translation-counter', 'hairpin-remove', ...kernelTransaction, 'hairpin-absence'],
   'host-probe': [...peerWebChecks, 'gitlab-http-request', 'gitlab-http-proof', 'authority-tls-request', 'authority-proof'],
   'bridge-probe': peerWebChecks,
   'runner-probe': peerWebChecks,
   'rules-active': rulesOwnerChecks,
-  'rules-clean': [...rulesOwnerChecks, 'kernel-delete', 'tables-absent'],
+  'rules-clean': [...rulesOwnerChecks, 'kernel-delete', ...kernelTransaction, 'tables-absent'],
 };
 const firewallWebReason = (operation, failure) => 'firewall-web-' + operation + '-' + failure;
 const firewallWebMarkers = Object.fromEntries(Object.entries(firewallWebPhases).map(([operation, phases]) => [

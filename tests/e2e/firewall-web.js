@@ -131,7 +131,7 @@ async function manage(input, modules = '/system/apps/bootstrapper/dist', mark = 
   const { defaultPolicy } = require(modules + '/modules/firewall/policy');
   const { FirewallNetworkDiscovery } = require(modules + '/modules/firewall/networkDiscovery');
   const { renderFirewall, firewallTable } = require(modules + '/modules/firewall/rules');
-  const { nativeProcess } = require(modules + '/common/runtime/process');
+  const { nativeProcess, ProcessFailure } = require(modules + '/common/runtime/process');
   if (input.action === 'module-smoke') {
     assert([FirewallKernel, defaultPolicy, FirewallNetworkDiscovery, renderFirewall, nativeProcess.run]
       .every(helper => typeof helper === 'function') && typeof firewallTable === 'string');
@@ -158,7 +158,25 @@ async function manage(input, modules = '/system/apps/bootstrapper/dist', mark = 
   }).stdout);
   const tables = () => run('nft', ['-j', 'list', 'tables']).nftables.flatMap(row => row.table ? [row.table] : []);
   const owned = () => tables().filter(row => row.name === table || row.name === firewallTable);
-  const kernel = new FirewallKernel();
+  let controlledFailureCodes;
+  const kernel = new FirewallKernel({
+    run(program, args, options) {
+      const command = program === 'nft' && args.join(' ');
+      const phase = command === '-c -f -' ? 'kernel-check' : command === '-f -' ? 'kernel-commit' : undefined;
+      if (!phase) return nativeProcess.run(program, args, options);
+      mark(phase);
+      try {
+        return nativeProcess.run(program, args, controlledFailureCodes ? { ...options, controlledFailureCodes } : options);
+      } catch (error) {
+        if (controlledFailureCodes && error instanceof ProcessFailure && !error.uncertain &&
+          error.signal === null && Number.isInteger(error.status) && error.status > 0 &&
+          ['policy-logging', 'fixture-translation'].includes(error.controlledCode)) {
+          mark(phase + '-' + error.controlledCode);
+        }
+        throw error;
+      }
+    },
+  });
   const counter = () => {
     const records = run('nft', ['-j', 'list', 'counter', 'ip', table, 'translated']).nftables;
     const named = records.filter(row => row.counter?.name === 'translated');
@@ -193,19 +211,26 @@ async function manage(input, modules = '/system/apps/bootstrapper/dist', mark = 
     mark('network-discovery');
     const { network } = new FirewallNetworkDiscovery().discover('/nonexistent', []);
     mark('policy-render');
-    const rules = renderFirewall(defaultPolicy(), {
+    const managed = renderFirewall(defaultPolicy(), {
       interfaces: [...network.interfaces, ingress[0].ifname],
       self: [...network.self, input.destination],
-    }) + [
+    });
+    const translation = [
       'add table ip ' + table + ' { comment "' + comment + '"; }',
       'add counter ip ' + table + ' translated',
       'add chain ip ' + table + ' hairpin { type nat hook prerouting priority -101; policy accept; }',
       'add rule ip ' + table + ' hairpin iifname "' + bridge[0].ifname + '" ip saddr ' + input.source +
         ' ip daddr ' + input.destination + ' tcp dport 443 counter name translated dnat to ' + input.gateway + ':443',
-      '',
-    ].join('\n');
+    ];
+    // nft can echo an issued transaction line after a rejection. Match whole lines
+    // and retain only the category of the rejected statement.
+    controlledFailureCodes = Object.fromEntries([
+      ...managed.split('\n').filter(line => / log prefix "sb-firewall (?:block|ban) "/.test(line))
+        .map(line => [line, 'policy-logging']),
+      ...translation.map(line => [line, 'fixture-translation']),
+    ].filter(([line]) => line.length <= 256));
     mark('kernel-apply');
-    kernel.apply(rules);
+    kernel.apply(managed + translation.join('\n') + '\n');
     mark('managed-table');
     assert(kernel.inspect().present);
     mark('translation-counter');
