@@ -118,7 +118,7 @@ SYSTEM_TEST_ISOLATED=1 SYSTEM_TEST_BACKUP_MOUNT=/backup-medium \
   node --test tests/bootstrapper/backup-receiver-ssh.js
 ```
 
-Der Test erzeugt temporäre SSH-Schlüssel, startet einen eigenen Server auf Loopback und hängt das Testziel aus, um die Verweigerung bei fehlendem Medium zu prüfen. Er verwendet den installierten erzwungenen Befehl und echte rsync-Gegenstellen. Verwenden Sie dafür ausschließlich ein entbehrliches Ziel ohne echte Sicherungen.
+Der Test erzeugt temporäre SSH-Schlüssel, startet einen eigenen Server auf Loopback und hängt das Testziel aus, um die Verweigerung bei fehlendem Medium zu prüfen. Er verwendet den installierten erzwungenen Befehl und echte rsync-Gegenstellen. Verwenden Sie dafür ausschließlich ein entbehrliches Ziel ohne echte Sicherungen. Jeder Sendevorgang verwendet für Vorbereitung, Übertragung und Verifikation das Abbruchsignal des auf 180 Sekunden begrenzten Node-Tests. Für den Gast gelten insgesamt 240 Sekunden, im Testmanifest sind 270 Sekunden vorgesehen.
 
 `guided-upgrade.test.cjs` prüft das kompilierte Hostmodul, genehmigte direkte Übergänge, die geschützte Sicherung vor der Migration, getrennte Rollback-Grenzen, die Wiederholung der abschließenden Sicherung und den Abgleich temporärer Zugangsdaten. Kontrollierte Testadapter stellen Release-, GitLab- und Sicherungszugriffe bereit.
 

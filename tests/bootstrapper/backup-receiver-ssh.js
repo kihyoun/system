@@ -192,8 +192,13 @@ test('installed receiver restricts the actual SSH key and verifies native delta,
     }
   });
   const nativeChild = new ManagedChildProcess();
+  const transferPhases = new Set();
   const service = new BackupTransferService({
     async run(binary, args, options) {
+      const operation = args.includes('prepare') ? 'prepare' : args.includes('verify') ?
+        'verify' : 'transfer';
+      assert.equal(options.signal, t.signal, operation + ' must use the test cancellation signal');
+      transferPhases.add(operation);
       let stderr = '';
       try {
         return await nativeChild.run(binary, args, {
@@ -204,14 +209,12 @@ test('installed receiver restricts the actual SSH key and verifies native delta,
         });
       } catch (error) {
         const code = /^System Bootstrapper: ([a-z][a-z-]{1,60})$/m.exec(stderr)?.[1];
-        const operation = args.includes('prepare') ? 'prepare' : args.includes('verify') ?
-          'verify' : 'transfer';
         throw Error('native SSH fixture ' + operation + ' failed: ' + (code || error.failureKind));
       }
     },
   });
   const send = entry => service.send(entry.snapshot, entry.pair, entry.bytes,
-    alias + ':offsite', AbortSignal.timeout(30000));
+    alias + ':offsite', t.signal);
   const entries = [];
   let basisTransfer;
   for (let index = 1; index <= 4; index++) {
@@ -221,7 +224,9 @@ test('installed receiver restricts the actual SSH key and verifies native delta,
       const pairs = path.join(catalog, 'pairs');
       const before = fs.readdirSync(pairs).sort();
       const current = fs.readlinkSync(path.join(catalog, 'current'));
-      await assert.rejects(send({ ...entry, bytes: Buffer.from('damaged fixture archive') }));
+      await assert.rejects(send({ ...entry, bytes: Buffer.from('damaged fixture archive') }), {
+        message: 'native SSH fixture prepare failed: remote-configuration-checksum-mismatch',
+      });
       assert.deepEqual(fs.readdirSync(pairs).sort(), before);
       assert.equal(fs.readlinkSync(path.join(catalog, 'current')), current);
     }
@@ -251,6 +256,7 @@ test('installed receiver restricts the actual SSH key and verifies native delta,
     latest.pair.seed.manifestSha256);
   const retry = await send(latest);
   assert.equal(retry.matchedBytes, undefined, 'verified idempotent retry should send no rsync payload');
+  assert.deepEqual([...transferPhases], ['prepare', 'transfer', 'verify']);
   assert.equal(JSON.parse(verify(latest.pair.operation).stdout).verified, true);
 
   fs.writeFileSync(config, JSON.stringify({ ...selector, uuid: 'different-uuid' }));

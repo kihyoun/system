@@ -143,6 +143,9 @@ The test creates temporary SSH keys, starts its own loopback server, and
 unmounts the disposable destination to verify fail-closed behavior. It
 exercises the installed forced command and real rsync peers. Never run it
 against a configured receiver or mounted backup medium holding real data.
+Each send uses the 180-second Node test's cancellation signal for preparation,
+transfer and verification. The enclosing guest and manifest limits are 240
+and 270 seconds, respectively.
 
 `guided-upgrade.test.cjs` checks the compiled host module, approved direct
 transitions, protected pre-migration backup, separate rollback boundaries,
