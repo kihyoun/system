@@ -120,6 +120,8 @@ const REASONS = new Set([
   'public-upgrade-guided-backup-offer-missing',
   'public-upgrade-guided-backup-refusal-changed-upgrade',
   'public-upgrade-guided-backup-unverified',
+  'public-upgrade-configuration-changed',
+  'public-upgrade-configuration-unreadable',
   'public-upgrade-guided-backup-status-not-durable',
   ...Object.values(require('../e2e/cleanup-native').failureCodes),
   'cleanup-native-private-owner-required',

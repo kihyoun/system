@@ -120,9 +120,30 @@ function archiveConfigDigest(archive, execute = execFileSync) {
     return digest;
   } catch { throw Error('public-upgrade-candidate-archive-config-invalid'); }
 }
+function readConfiguration(state, bindingRequired) {
+  const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+  const projects = path.join(state, '.projects.env');
+  const names = fs.readdirSync(projects).filter(name => /^\.[A-Za-z0-9_.-]+\.env$/.test(name)).sort();
+  const files = Object.fromEntries(['.docker.env', ...names.map(name => '.projects.env/' + name)]
+    .map(name => [name, fs.readFileSync(path.join(state, name), 'utf8')]));
+  const binding = path.join(projects, '.wizard.env.system-beta.json');
+  const stat = fs.lstatSync(binding, {throwIfNoEntry: false});
+  if (stat) {
+    if (!stat.isFile()) throw Error('public-upgrade-configuration-changed');
+    files.systemBetaBindingSha256 = crypto.createHash('sha256').update(fs.readFileSync(binding)).digest('hex');
+  } else if (bindingRequired) {
+    throw Error('public-upgrade-configuration-changed');
+  }
+  return files;
+}
 async function configuration(candidate) {
-  return JSON.parse(await candidate.inner(['exec', 'system_bootstrapper_1', 'node', '-e',
-    "const fs=require('fs'),c=require('crypto');const files=['.docker.env',...fs.readdirSync('/state/.projects.env').filter(n=>/^\\.[A-Za-z0-9_.-]+\\.env$/.test(n)).sort().map(n=>'.projects.env/'+n)];process.stdout.write(JSON.stringify(Object.fromEntries(files.map(n=>[n,fs.readFileSync('/state/'+n,'utf8')]))));"]));
+  const bindingRequired = candidate.guidedBindingRestored === true && candidate.spec?.sourceLayout === 'system-monorepo-v2';
+  const script = 'try { process.stdout.write(JSON.stringify((' + readConfiguration.toString() +
+    ')("/state",' + JSON.stringify(bindingRequired) + '))); } catch (error) {' +
+    ' console.error(error.message === "public-upgrade-configuration-changed" ? "Upgrade configuration changed" : "Upgrade configuration unreadable"); process.exitCode=1; }';
+  const failureCodes = {'Upgrade configuration changed': 'public-upgrade-configuration-changed',
+    'Upgrade configuration unreadable': 'public-upgrade-configuration-unreadable'};
+  return JSON.parse(await candidate.inner(['exec', 'system_bootstrapper_1', 'node', '-e', script], {failureCodes}));
 }
 function preserved(files) {
   return hash(JSON.stringify(Object.fromEntries(Object.entries(files).map(([name, raw]) => [name,
@@ -788,4 +809,4 @@ async function prepareGitlabMigration(candidate,expected) {
   candidate.publicUpgradeNative=native;
   return native;
 }
-module.exports = {sanitizeGitlabFailure, prepareGitlabMigration, publishedSource, download, prepare, archiveConfigDigest, prepareSource, configuration, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI, run};
+module.exports = {sanitizeGitlabFailure, prepareGitlabMigration, publishedSource, download, prepare, archiveConfigDigest, prepareSource, readConfiguration, configuration, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI, run};

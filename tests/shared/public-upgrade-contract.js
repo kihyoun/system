@@ -6,11 +6,30 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const {execFileSync} = require('node:child_process');
-const {publishedSource, download, prepare, archiveConfigDigest, prepareSource, run, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI} = require('../e2e/public-upgrade');
+const {publishedSource, download, prepare, archiveConfigDigest, prepareSource, readConfiguration, run, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI} = require('../e2e/public-upgrade');
 const {preparationFailure} = require('../e2e/prepare-images');
 const edge = require('../../infrastructure/releases/upgrade-paths.json').transitions.find(row => row.to === fs.readFileSync(path.join(__dirname, '../../VERSION'), 'utf8').trim());
 const guidedEdge = edge.from === '2.0.1' && edge.to === '2.1.0';
 const id = char => 'sha256:' + char.repeat(64);
+test('paired upgrade and rollback compare the restored Beta authorization without returning its payload', t => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'paired-upgrade-binding-'));
+  t.after(() => fs.rmSync(state, {recursive: true, force: true}));
+  const projects = path.join(state, '.projects.env');
+  fs.mkdirSync(projects);
+  fs.writeFileSync(path.join(state, '.docker.env'), 'example');
+  fs.writeFileSync(path.join(projects, '.wizard.env'), 'wizard');
+  const before = readConfiguration(state, false);
+  assert.deepEqual(before, {'.docker.env': 'example', '.projects.env/.wizard.env': 'wizard'});
+  assert.throws(() => readConfiguration(state, true), /public-upgrade-configuration-changed/);
+  const binding = path.join(projects, '.wizard.env.system-beta.json'), content = '{"candidateJobId":42}';
+  fs.writeFileSync(binding, content, {mode: 0o600});
+  const original = readConfiguration(state, true);
+  assert.deepEqual(original, {...before, systemBetaBindingSha256: crypto.createHash('sha256').update(content).digest('hex')});
+  fs.writeFileSync(binding, content + '\n');
+  assert.notEqual(preserved(readConfiguration(state, true)), preserved(original));
+  fs.unlinkSync(binding);
+  assert.throws(() => readConfiguration(state, true), /public-upgrade-configuration-changed/);
+});
 function fixture() {
   const metadata = {format: 'system-accepted-release-v1', version: edge.from, tag: 'v' + edge.from, platform: 'linux/amd64',
     source: {repository: 'https://github.com/example/system.git', revision: 'a'.repeat(40), tree: 'b'.repeat(40), wizardRevision: 'c'.repeat(40)},
