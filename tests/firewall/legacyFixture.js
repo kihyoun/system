@@ -9,14 +9,17 @@ const {FirewallLegacyMigration}=require(native+'legacyMigration');
 const {FirewallStore}=require(native+'state');
 const {firewallTable}=require(native+'rules');
 
-function migrationFixture() {
+function migrationFixture({kernel,network,rules}={}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'firewall-migration-'));
   const source=path.join(root,'etc/nftables.d/portguard.conf');
   const unit=path.join(root,'etc/systemd/system/portguard.service');
   const jail=path.join(root,'etc/fail2ban/jail.d/zzz-portguard.local');
   const parent=path.join(root,'state');
   fs.mkdirSync(parent);
-  for(const [filename,bytes] of [[source,'fixture nft rules'],[unit,'fixture reviewed unit'],[jail,'[portguard]\n']]) {
+  const unitBytes=kernel?
+    '[Unit]\nDescription=Legacy Portguard\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/sbin/nft -f /etc/nftables.d/portguard.conf\n':
+    'fixture reviewed unit';
+  for(const [filename,bytes] of [[source,rules??'fixture nft rules'],[unit,unitBytes],[jail,'[portguard]\n']]) {
     fs.mkdirSync(path.dirname(filename),{recursive:true});
     fs.writeFileSync(filename,bytes,{mode:0o600});
   }
@@ -38,7 +41,9 @@ function migrationFixture() {
   ]};
   const fake=(binary,args,options={})=>{
     let stdout='';
-    if(binary==='nft'&&args.includes('tables')) {
+    if(binary==='nft'&&kernel) {
+      return kernel.process.run(binary,args,options);
+    } else if(binary==='nft'&&args.includes('tables')) {
       stdout=JSON.stringify({nftables:['fixture_foreign',methods.old&&table,methods.own&&firewallTable]
         .filter(Boolean).map((name)=>({table:{family,name}}))});
     } else if(binary==='nft'&&args[0]==='-j') {
@@ -77,13 +82,13 @@ function migrationFixture() {
     return {stdout,status:0,stderr:''};
   };
   const adapter=new FirewallLegacyMigration({run:fake},root);
-  const now=()=>Date.parse('2026-01-01T00:00:00.000Z');
+  const now=kernel?Date.now:()=>Date.parse('2026-01-01T00:00:00.000Z');
   const service={store:new FirewallStore(parent),
-    now,kernel:{inspect:()=>({present:methods.own}),apply:(input)=>fake('nft',['-f','-'],{input})},
-    discovery:{discover:()=>({network:{interfaces:['edge0'],self:['192.0.2.44']},resolved:[]})},
+    now,kernel:kernel??{inspect:()=>({present:methods.own}),apply:(input)=>fake('nft',['-f','-'],{input})},
+    discovery:{discover:()=>({network:network??{interfaces:['edge0'],self:['192.0.2.44']},resolved:[]})},
     layers:{verifyCompatible(){},checkpoint(){return {};},restore(){},apply(){if(methods.fail)throw methods.fail;}},
   };
-  return {root,source,adapter,service,methods,transactions};
+  return {root,source,unit,jail,adapter,service,methods,transactions};
 }
 
 function run() {
@@ -132,4 +137,109 @@ function run() {
     }
   }
 }
-module.exports={run};
+
+// Only called by the guarded private namespace after its packet tests. The
+// foreign table is the separate fixture's existing DNAT table.
+function runNative(kernel,network) {
+  const legacy='portguard',foreign='fixture_dnat';
+  const banned='192.0.2.22',expiring='192.0.2.23';
+  const trusted='198.51.100.0/24',trusted6='2001:db8:42::/64';
+  const expiryTolerance=2500;
+  const rules=[
+    'table inet '+legacy+' {',
+    '  set whitelist4 { type ipv4_addr; flags interval; elements = { '+trusted+' }; }',
+    '  set whitelist6 { type ipv6_addr; flags interval; elements = { '+trusted6+' }; }',
+    '  set banned4 { type ipv4_addr; flags dynamic,timeout; timeout 15m; size 1024;',
+    '    elements = { '+banned+' timeout 15m expires 12m, '+expiring+' timeout 15m expires 4s }; }',
+    '  set banned6 { type ipv6_addr; flags dynamic,timeout; timeout 15m; size 1024; }',
+    '  chain ingress { type filter hook prerouting priority -151; policy accept; jump inspect; }',
+    '  chain inspect { ip saddr @whitelist4 return; ip6 saddr @whitelist6 return;',
+    '    ip saddr @banned4 jump ban; ip6 saddr @banned6 jump ban; }',
+    '  chain ban { drop; }',
+    '}',
+    '',
+  ].join('\n');
+  const nft=(...args)=>JSON.parse(kernel.process.run('nft',['-j',...args],{
+    timeout:5000,maxBuffer:262144,
+  }).stdout).nftables;
+  const has=(family,name)=>nft('list','tables').some(row=>row.table?.family===family&&row.table.name===name);
+  const set=(table,name)=>{
+    const result=nft('list','set','inet',table,name).find(row=>row.set?.name===name)?.set;
+    assert(result&&result.family==='inet'&&result.table===table);
+    return result.elem??[];
+  };
+  const containsBan=(table,address)=>set(table,'banned4').some(row=>row.elem?.val===address);
+  const bansExpire=(table)=>{
+    const now=Date.now();
+    const elem=set(table,'banned4').find(row=>row.elem?.val===banned)?.elem;
+    assert(elem,'the long-lived ban is present in the kernel set');
+    assert(Number.isSafeInteger(elem.expires)&&elem.expires>0&&elem.expires<=720);
+    return now+elem.expires*1000;
+  };
+  const allow4=[{prefix:{addr:'198.51.100.0',len:24}}];
+  const allow6=[{prefix:{addr:'2001:db8:42::',len:64}}];
+  assert(!has('inet',legacy)&&kernel.inspect().present&&has('ip',foreign));
+  const foreignBefore=nft('list','table','ip',foreign);
+  const assertForeign=()=>assert.deepEqual(nft('list','table','ip',foreign),foreignBefore);
+  const fixture=migrationFixture({kernel,network,rules});
+  const {root,source,unit,jail,adapter,service,methods}=fixture;
+  const retired=path.join(path.dirname(source),'.system-bootstrapper-retired-portguard');
+  const ownerBytes=[source,unit,jail].map(file=>fs.readFileSync(file));
+  const initialState=service.store.read();
+  try {
+    // Remove only the modern table created and verified by this namespace test.
+    kernel.apply('delete table inet '+firewallTable+'\n'+fs.readFileSync(source,'utf8'));
+    const originalExpiry=bansExpire(legacy);
+    const assertExpiry=actual=>assert(Math.abs(actual-originalExpiry)<=expiryTolerance,
+      'the native migration retains the original ban deadline within nftables rounding');
+    const plan=adapter.plan();
+    assert.deepEqual(plan.tables.map(table=>table.name),[legacy]);
+    assert.equal(plan.files.length,3);
+    const refused=Error('fixture-native-provision-refused');
+    const origin={sshConnection:'198.51.100.2 50003 192.0.2.1 2222'};
+    assert.throws(()=>adapter.apply(plan,service,origin,()=>{
+      assert(kernel.inspect().present&&!has('inet',legacy));
+      assert(containsBan(firewallTable,expiring),'the short-lived ban was adopted before it expired');
+      assert(!fs.existsSync(source)&&fs.readFileSync(retired).equals(ownerBytes[0]));
+      assertForeign();
+      // Provisioning can fail after the temporary replacement has been active.
+      // The settle callback is synchronous. Elapse real kernel time here.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5500);
+      assert(!containsBan(firewallTable,expiring),'the short-lived ban expired before rollback');
+      throw refused;
+    }),error=>error===refused);
+
+    assert(has('inet',legacy)&&!kernel.inspect().present);
+    assert.deepEqual(set(legacy,'whitelist4'),allow4);
+    assert.deepEqual(set(legacy,'whitelist6'),allow6);
+    const rollbackDrift=bansExpire(legacy)-originalExpiry;
+    assert.deepEqual({
+      deadlineRetained:Math.abs(rollbackDrift)<=expiryTolerance,
+      expiredBanAbsent:!containsBan(legacy,expiring),
+    },{deadlineRetained:true,expiredBanAbsent:true},
+    'rollback must not extend or revive a timed ban (deadline drift '+rollbackDrift+' ms)');
+    assert.deepEqual([source,unit,jail].map(file=>fs.readFileSync(file)),ownerBytes);
+    assert(!fs.existsSync(retired));
+    assert.deepEqual(service.store.read(),initialState);
+    assert(methods.enabled&&methods.active);
+    assertForeign();
+
+    const freshPlan=adapter.plan();
+    assert.deepEqual(adapter.apply(freshPlan,service,origin),freshPlan);
+    assert(kernel.inspect().present&&!has('inet',legacy));
+    assert.deepEqual(set(firewallTable,'trusted4'),allow4);
+    assert.deepEqual(set(firewallTable,'trusted6'),allow6);
+    assertExpiry(bansExpire(firewallTable));
+    assert(!containsBan(firewallTable,expiring));
+    const state=service.store.read();
+    assert.deepEqual(state.active.whitelist.map(entry=>entry.network).sort(),[trusted,trusted6].sort());
+    assertExpiry(Date.parse(state.bans.find(ban=>ban.address===banned).expiresAt));
+    assert(!fs.existsSync(source)&&fs.readFileSync(retired).equals(ownerBytes[0]));
+    assert.deepEqual([unit,jail].map(file=>fs.readFileSync(file)),ownerBytes.slice(1));
+    assert(!methods.enabled&&!methods.active);
+    assertForeign();
+  } finally {
+    fs.rmSync(root,{recursive:true,force:true});
+  }
+}
+module.exports={run,runNative};

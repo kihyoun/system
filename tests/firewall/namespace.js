@@ -196,7 +196,9 @@ async function verify() {
     assert(status.packets>0);
     assert.equal(new Set(status.blocked).size,5);
     assert(inNamespace('nft',['list','table','ip','fixture_dnat']).includes('15432'));
-    require('./legacyFixture').run();
+    const legacy=require('./legacyFixture');
+    legacy.run();
+    legacy.runNative(kernel,observed);
     console.log(JSON.stringify({format:'system-firewall-native-v1',dualStack:true,preDnat:true,
       repliesAndDhcp:true,selfExemption:true,originalBanExpiry:true,whitelistIsolation:true,localOriginBlocked:true,migrationRollback:true}));
   } finally {
