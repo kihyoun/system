@@ -2,7 +2,11 @@ import { bootstrapperRuntimeRoot } from '../../common/runtime/installationPaths'
 import { Injectable } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
+import {
+  ManagedChildFailure,
+  ManagedChildProcess,
+  type LifecycleProcess,
+} from '../../common/runtime/managedChild';
 import { readEnvironment } from '../host-lifecycle/lifecycle.service';
 import { HostPersistenceService } from '../host-lifecycle/persistence.service';
 function canonical(filename: string): string {
@@ -150,10 +154,70 @@ export class HostCertificateService {
       data = await this.validate(env, signal);
     const lock = path.join(data, 'host/letsencrypt/.system-bootstrapper-certificate-lock');
     fs.mkdirSync(lock, { mode: 0o700 });
+    // Pin the acquired directory so its inode cannot be reused while Certbot is running.
+    let descriptor: number;
     try {
+      descriptor = fs.openSync(
+        lock,
+        fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
+      );
+    } catch {
+      throw Error('certificate-lease-owner-changed');
+    }
+    let owned: fs.BigIntStats | undefined;
+    let primary: { error: unknown } | undefined;
+    try {
+      owned = fs.fstatSync(descriptor, { bigint: true });
       return await this.run('/usr/bin/certbot', args, env, signal, 7200000);
+    } catch (error) {
+      primary = { error };
+      throw error;
     } finally {
-      fs.rmdirSync(lock);
+      let cleanup: string | undefined;
+      try {
+        // An unsettled process can still use the certificate files after this call returns.
+        if (
+          owned &&
+          (!(primary?.error instanceof ManagedChildFailure) || primary.error.terminationConfirmed())
+        ) {
+          const current = fs.lstatSync(lock, { bigint: true, throwIfNoEntry: false });
+
+          if (
+            current?.isDirectory() &&
+            current.dev === owned.dev &&
+            current.ino === owned.ino &&
+            current.uid === owned.uid &&
+            current.gid === owned.gid &&
+            current.mode === owned.mode
+          ) {
+            fs.rmdirSync(lock);
+          } else {
+            cleanup = 'certificate-lease-owner-changed';
+          }
+        }
+      } catch {
+        cleanup = 'certificate-lease-cleanup-failed';
+      }
+
+      try {
+        fs.closeSync(descriptor);
+      } catch {
+        cleanup ??= 'certificate-lease-cleanup-failed';
+      }
+
+      if (cleanup) {
+        const failure = Error(cleanup);
+
+        if (primary) {
+          throw new AggregateError(
+            [primary.error, failure],
+            'certificate-renewal-and-lease-cleanup-failed',
+            { cause: primary.error },
+          );
+        }
+
+        throw failure;
+      }
     }
   }
 
