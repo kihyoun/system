@@ -52,6 +52,38 @@ Docker-Befehl fehl, nennt der Prüfbericht den Vorgang. So bezeichnet
 `operational-cli-logs-json-failed` die Abfrage der Protokolle im JSON-Format.
 Befehlsausgaben und Protokollinhalte bleiben außerhalb des Prüfberichts.
 
+Nach der geführten HTTPS-Konfiguration führt der ursprüngliche Kandidat
+`firewall-candidate-https-dns-hairpin` aus. Die Prüfung bestätigt zunächst
+die Identität des inneren Docker-Daemons und seines Netzwerk-Namensraums sowie
+von Controller, Runner, Webproxy und privatem ACME-Netzwerk. Sie installiert
+die produktiven Firewallregeln im Netzwerk-Namensraum dieses Daemons. Der
+Controller löst den GitLab-Namen über den DNS-Server der Testumgebung auf und
+ruft `/users/sign_in` per TLS mit dem Stammzertifikat der ausstellenden Stelle
+ab. Ein Kernelzähler muss die Adressumsetzung zum privaten Bridge-Gateway
+bestätigen. Nach dem Entfernen der Umsetzung wiederholt die Prüfung den
+GitLab-Aufruf vom inneren Daemon, von einem Container an der Bridge und aus dem
+Netzwerk-Namensraum des Runners. Der Daemon prüft zusätzlich die HTTP-Anmelderoute
+und das ACME-Verzeichnis. Der ACME-Client identifiziert sich bei der Anfrage
+und prüft die Antwort auf das Feld `newNonce`. Siehe [RFC 8555, Abschnitt 6.1](https://www.rfc-editor.org/rfc/rfc8555.html#section-6.1).
+
+Die Firewallregeln bleiben während Einrichtung, Deployment und Stopp der
+geführten Beta aktiv. `firewall-candidate-rules-active-through-ci` prüft sie
+anschließend erneut. `firewall-candidate-rules-cleanup` bestätigt auch nach
+einem fehlgeschlagenen Routenaufruf, dass beide Tabellen der Testumgebung
+entfernt wurden. Bricht die Prüfung früher ab, können spätere Stufen im
+Prüfbericht fehlen.
+
+Bei einem Fehler steht der Grund unter `reason` in der jeweiligen Stufe von
+`results.json`. `firewall-web-rules-install-kernel-check-failed` bezeichnet
+die nft-Prüfung vor dem Schreiben. Ein `kernel-commit`-Fehler tritt beim
+Schreiben auf. Meldet nft eine exakt übereinstimmende Regel, kann der Grund
+auch die Anweisung zur Protokollierung oder Adressumsetzung benennen.
+`firewall-web-controller-probe-dns-request-failed` bezeichnet die
+DNS-Abfrage des Controllers. Die Endung `unrecognized-exit` kennzeichnet
+eine bestätigte Prozessbeendigung ohne passende Diagnose. Bei einem
+Transportfehler kann ein Systemfehler wie `ETIMEDOUT` hinzukommen. Scheitert
+auch die Bereinigung, erscheint deren eigener Fehlergrund in der Bereinigungsstufe.
+
 Bevor der ursprüngliche Kandidat GitLabs TLS-Konfiguration ändert, wartet er auf
 den Abschluss der asynchronen Registrierung des Standard-Wizards. Die HTTPS-
 Beta-Basisprüfung bestätigt die Registrierung erneut. Ein abgelehnter Commit für

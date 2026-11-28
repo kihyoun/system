@@ -49,6 +49,35 @@ GitLab과 Runner가 준비되면 `operational-cli-observation`은 설치된 CLI�
 조회 실패를, `operational-cli-logs-json-failed`는 CLI의 JSON 로그 요청 실패를
 나타냅니다. 명령 출력과 로그 내용은 검증 기록에 포함하지 않습니다.
 
+안내에 따라 HTTPS 구성을 마치면 원본 후보는 `firewall-candidate-https-dns-hairpin`을
+실행합니다. 검증기는 먼저 내부 Docker 데몬과 네트워크 네임스페이스, 컨트롤러,
+Runner, 웹 프록시, 비공개 ACME 네트워크가 모두 이 테스트의 리소스인지 확인합니다.
+그런 다음 내부 데몬의 네트워크 네임스페이스에 운영용 방화벽 규칙을 설치합니다.
+컨트롤러는 테스트 DNS 서버에서 GitLab의 주소를 조회하고, 발급 기관의 루트
+인증서로 TLS를 검증하면서 `/users/sign_in`을 요청합니다. 커널 카운터에는
+목적지 주소가 비공개 브리지 게이트웨이로 변환된 기록이 있어야 합니다. 검증기는
+주소 변환 규칙을 제거한 뒤 내부 데몬, 브리지에 연결된 컨테이너, Runner의
+네트워크 네임스페이스에서 GitLab 접속을 다시 확인합니다. 내부 데몬에서는 HTTP
+로그인 경로와 ACME 디렉터리도 확인합니다. ACME 요청은 클라이언트 식별 정보를
+보내고 디렉터리 응답에 `newNonce` 필드가 있는지 검사합니다.
+[RFC 8555 제6.1절](https://www.rfc-editor.org/rfc/rfc8555.html#section-6.1)을 참고하세요.
+
+Beta 설정, 배포, 중지 중에는 운영용 방화벽 규칙이 계속 적용됩니다.
+`firewall-candidate-rules-active-through-ci`는 이후에도 규칙이 유지되는지 확인합니다.
+`firewall-candidate-rules-cleanup`은 경로 확인이 실패한 경우에도 테스트가 소유한
+테이블 두 개가 제거되었는지 확인합니다. 앞 단계에서 실패하면 이후 단계는 검증
+기록에 나타나지 않을 수 있습니다.
+
+검사가 실패하면 해당 단계의 `reason` 값을 `results.json`에서 확인하세요.
+`firewall-web-rules-install-kernel-check-failed`는 규칙을 쓰기 전 nft 검증에서
+실패했음을 뜻합니다. `kernel-commit` 오류는 규칙을 쓰는 중에 발생합니다.
+nft가 제출한 규칙과 정확히 일치하는 내용을 보고하면 오류 사유에서 로깅 규칙과
+주소 변환 규칙을 구별할 수 있습니다. `firewall-web-controller-probe-dns-request-failed`는
+컨트롤러의 DNS 조회 실패를 가리킵니다. `unrecognized-exit`으로 끝나면 프로세스
+종료는 확인되었지만 일치하는 진단 정보가 없다는 뜻입니다. 전송 오류에는
+`ETIMEDOUT` 같은 시스템 오류가 포함될 수 있습니다. 정리까지 실패하면 정리
+단계에 별도의 사유가 기록됩니다.
+
 원본 후보는 GitLab의 TLS 설정을 변경하기 전에 기본 Wizard의 비동기 등록이
 완료될 때까지 기다립니다. HTTPS Beta 기준선에서 등록을 다시 확인합니다.
 관리 CI 커밋이 거부되어도 기존 공개 오류 메시지는 유지되며, Sync는 검증된
