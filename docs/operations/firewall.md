@@ -77,6 +77,11 @@ kernel ban sets as denied connections. GitLab SSH log monitoring activates when
 the supported local log appears. Missing GitLab logs do not disable packet
 protection or host SSH monitoring.
 
+The host calculates the remaining lifetime of an imported Fail2Ban ticket or a
+restored ban immediately before submitting it to nftables. It omits tickets
+that expired during validation. A manual ban's configured duration starts when
+the host submits its rule.
+
 The reviewed `infrastructure/firewall/` directory contains the ordered nftables
 rule expressions in `nftables.json` and the supported UFW allowances in
 `ufw.json`, alongside the Fail2Ban and systemd definitions. The build validates
@@ -263,6 +268,9 @@ verification), or `reboot-services-ready` (post-reboot verification). The suffix
 names the last operation reported from the interval's fixed list, such as
 `probe-traffic-counter` or `check-ban-deadlines` after reboot. Operation messages
 are diagnostic only. The verified milestone and both deadlines stay in effect.
+If the private uplink fails before the second boot reaches its first milestone,
+the code can append an operation to `-after-no-milestone`, for example
+`-during-uplink-create-veth` when creating the test link.
 
 Allocate the same runner lease used for other guest checks on that verifier. The guest has no virtual NIC,
 shared host filesystems or Docker socket. It creates its own veth link and uses
