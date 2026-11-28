@@ -132,6 +132,81 @@ test('certificate publication retains private key mode and refuses destination e
   await assert.rejects(service.publish(f.root,f.env),/escape/);assert.deepEqual(fs.readdirSync(outside),[]);
  }finally{fs.rmSync(f.root,{recursive:true,force:true});}
 });
+test('publication copies the certificate before proxy startup and reloads only a running proxy',async t=>{
+ const f=fixture();t.after(()=>fs.rmSync(f.root,{recursive:true,force:true}));
+ const lineage=path.join(f.root,'etc/letsencrypt/live/example.test');
+ fs.mkdirSync(lineage,{recursive:true});
+ fs.writeFileSync(path.join(lineage,'fullchain.pem'),'synthetic certificate');
+ fs.writeFileSync(path.join(lineage,'privkey.pem'),'synthetic private file');
+ f.env.RENEWED_LINEAGE=lineage;
+ const target=path.join(f.data,'ssl/live/example.test');
+ const missing=new ManagedChildFailure('docker',1,null,false,undefined,'nonzero-exit',[],undefined,true);
+ const inspect=['--host=unix:///var/run/docker.sock','inspect','--type=container','--format','{{with index . "State"}}{{json (index . "Running")}}{{else}}null{{end}}','system_web_1'];
+ const list=['--host=unix:///var/run/docker.sock','container','ls','--all','--filter',
+  'name=^/system_web_1$','--format','{{.ID}}'];
+ for(const state of ['true','false','absent']){
+  const actions=[];
+  const service=new HostCertificateService(runner(f.env,async(binary,args)=>{
+   assert.equal(binary,'docker');actions.push(args);
+   assert.equal(fs.readFileSync(path.join(target,'fullchain.pem'),'utf8'),'synthetic certificate');
+   if(args[1]==='inspect'){
+    if(state==='absent')throw missing;
+    return state+'\n';
+   }
+   return '';
+  }),f.root);
+  await service.publish(f.root,f.env);
+  assert.equal(fs.statSync(path.join(target,'privkey.pem')).mode&0o777,0o600);
+  assert.deepEqual(actions,state==='true'?[
+   inspect,
+   ['--host=unix:///var/run/docker.sock','exec','system_web_1','nginx','-t'],
+   ['--host=unix:///var/run/docker.sock','exec','system_web_1','nginx','-s','reload'],
+  ]:state==='absent'?[inspect,list]:[inspect]);
+ }
+});
+
+test('publication reports an unknown Docker observation or cancellation without claiming reload',async t=>{
+ const f=fixture();t.after(()=>fs.rmSync(f.root,{recursive:true,force:true}));
+ const lineage=path.join(f.root,'etc/letsencrypt/live/example.test');
+ fs.mkdirSync(lineage,{recursive:true});
+ fs.writeFileSync(path.join(lineage,'fullchain.pem'),'synthetic certificate');
+ fs.writeFileSync(path.join(lineage,'privkey.pem'),'synthetic private file');
+ f.env.RENEWED_LINEAGE=lineage;
+ const settled=new ManagedChildFailure('docker',1,null,false,undefined,'nonzero-exit',[],undefined,true);
+ const uncertain=new ManagedChildFailure('docker',null,null,true,undefined,'timeout',
+  ['leader-exit-unconfirmed'],undefined,true);
+ const canceled=new ManagedChildFailure('docker',null,'SIGTERM',true,undefined,'cancelled',[],undefined,true);
+ const invalid='synthetic-private-output';
+ const invalidInspection={message:'certificate-proxy-inspection-invalid'};
+ const cases=[
+  {inspect:invalid,expected:invalidInspection},
+  {inspect:'',expected:invalidInspection},
+  {inspect:settled,list:settled,expected:settled,usesList:true},
+  {inspect:settled,list:invalid,expected:settled,usesList:true},
+  {inspect:settled,list:'  \n',expected:settled,usesList:true},
+  {inspect:settled,list:'a'.repeat(64),expected:settled,usesList:true},
+  {inspect:settled,list:uncertain,expected:uncertain,usesList:true},
+  {inspect:uncertain,expected:uncertain},
+  {inspect:canceled,expected:canceled},
+  {inspect:settled,list:canceled,expected:canceled,usesList:true},
+ ];
+ for(const item of cases){
+  const abort=new AbortController(),actions=[];
+  const service=new HostCertificateService(runner(f.env,async(binary,args,options)=>{
+   assert.equal(binary,'docker');assert.equal(options.signal,abort.signal);
+   const operation=args[1];
+   actions.push(operation);
+   const result=operation==='inspect'?item.inspect:item.list;
+   if(result===canceled)abort.abort();
+   if(result instanceof Error)throw result;
+   return result;
+  }),f.root);
+  await assert.rejects(service.publish(f.root,f.env,abort.signal),error=>
+   item.expected instanceof Error?error===item.expected:error.message===item.expected.message);
+  assert.deepEqual(actions,item.usesList?['inspect','container']:['inspect']);
+ }
+});
+
 test('renewal rebind changes only webroot authenticator mappings and leaves other sections',t=>{
  const input='authenticator = webroot\nwebroot_path = /old,\n[[webroot_map]]\nexample.test = /old\n[other]\noption = /retain\n';
  assert.equal(rebindRenewal(input,'/new'),input.replaceAll('/old','/new'));

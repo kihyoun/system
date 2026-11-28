@@ -7,6 +7,7 @@ import {
   ManagedChildProcess,
   type LifecycleProcess,
 } from '../../common/runtime/managedChild';
+import { ProcessFailure } from '../../common/runtime/process';
 import { readEnvironment } from '../host-lifecycle/lifecycle.service';
 import { HostPersistenceService } from '../host-lifecycle/persistence.service';
 function canonical(filename: string): string {
@@ -221,6 +222,81 @@ export class HostCertificateService {
     }
   }
 
+  private async proxyRunning(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<boolean> {
+    const socket = '--host=unix:///var/run/docker.sock';
+    let running: string;
+    try {
+      running = (
+        await this.run(
+          'docker',
+          [
+            socket,
+            'inspect',
+            '--type=container',
+            '--format',
+            '{{with index . "State"}}{{json (index . "Running")}}{{else}}null{{end}}',
+            'system_web_1',
+          ],
+          env,
+          signal,
+        )
+      ).trim();
+    } catch (error) {
+      if (
+        signal?.aborted ||
+        !(error instanceof ProcessFailure) ||
+        error.uncertain ||
+        error.signal !== null ||
+        error.status !== 1
+      ) {
+        throw error;
+      }
+
+      // An inspect exit can mean either absent container or failed daemon access.
+      // Only a successful empty inventory for the exact proxy name proves absence.
+      let inventory: string;
+      try {
+        inventory = await this.run(
+          'docker',
+          [
+            socket,
+            'container',
+            'ls',
+            '--all',
+            '--filter',
+            'name=^/system_web_1$',
+            '--format',
+            '{{.ID}}',
+          ],
+          env,
+          signal,
+        );
+      } catch (observation) {
+        if (signal?.aborted || (observation instanceof ProcessFailure && observation.uncertain)) {
+          throw observation;
+        }
+
+        throw error;
+      }
+
+      if (inventory !== '') {
+        throw error;
+      }
+
+      running = 'false';
+    }
+
+    if (signal?.aborted) {
+      throw new ProcessFailure('docker', null, 'SIGTERM', true);
+    }
+
+    if (running !== 'true' && running !== 'false') {
+      throw Error('certificate-proxy-inspection-invalid');
+    }
+
+    return running === 'true';
+  }
+
   async publish(checkout: string, input: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
     const env = await this.selection(checkout, input, signal),
       data = await this.validate(env, signal);
@@ -264,30 +340,8 @@ export class HostCertificateService {
     for (const filename of ['fullchain.pem', 'privkey.pem']) {
       fs.renameSync(path.join(target, filename + '.next'), path.join(target, filename));
     }
-    let running = false;
-    try {
-      running =
-        (
-          await this.run(
-            'docker',
-            [
-              '--host=unix:///var/run/docker.sock',
-              'inspect',
-              '--format',
-              '{{.State.Running}}',
-              'system_web_1',
-            ],
-            env,
-            signal,
-          )
-        ).trim() === 'true';
-    } catch (error) {
-      if (signal?.aborted) {
-        throw error;
-      }
-    }
 
-    if (running) {
+    if (await this.proxyRunning(env, signal)) {
       for (const args of [
         ['nginx', '-t'],
         ['nginx', '-s', 'reload'],
