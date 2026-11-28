@@ -79,6 +79,26 @@ test('coordinated export binds completed generation to exact ENV bytes through o
     assert.deepEqual(JSON.parse(await zip.file('bootstrapper.json').async('string')).previewSetup,previewSetup);
     assert.deepEqual(JSON.parse(await zip.file('bootstrapper.json').async('string')).recovery,metadata);
     assert.deepEqual(Object.keys(zip.files).sort(), ['.docker.env', '.projects.env/', '.projects.env/.demo.env', 'RECOVERY.md', 'bootstrapper.json', 'recovery.json'].sort());
+    const content=JSON.stringify({version:2});
+    const matched={...association,configurationFiles:[association.configurationFiles[0],
+      {filename:'.projects.env/.wizard.env',sha256:digest(project)}],
+      systemBetaBinding:{content,sha256:digest(content)}};
+    const bound=path.join(root,'bound.zip');
+    const exportInput=()=>fs.writeFileSync(input,JSON.stringify({main:{data:main},
+      projects:[{filename:'.wizard.env',data:project}],seedAssociation:matched}));
+    exportInput();
+    assert.equal(spawnSync(process.execPath,[cli,input,bound]).status,0);
+    const boundZip=await JSZip.loadAsync(fs.readFileSync(bound));
+    const boundMetadata=JSON.parse(await boundZip.file('recovery.json').async('string'));
+    assert.deepEqual(boundMetadata.seed,matched);
+    assert.equal(boundMetadata.recoveryTools.minimumSystemProductVersion,'2.1.0');
+    assert.deepEqual(JSON.parse(await boundZip.file('bootstrapper.json').async('string')).recovery,boundMetadata);
+    assert.match(await boundZip.file('RECOVERY.md').async('string'),/specific System Beta candidate/);
+    matched.systemBetaBinding.sha256='d'.repeat(64);
+    exportInput();
+    const invalid=path.join(root,'invalid-binding.zip');
+    assert.equal(spawnSync(process.execPath,[cli,input,invalid]).status,1);
+    assert(!fs.existsSync(invalid));
     association.configurationFiles[0].sha256='c'.repeat(64);
     fs.writeFileSync(input,JSON.stringify({main:{data:main},projects:[{filename:'.demo.env',data:project}],seedAssociation:association}));
     assert.equal(spawnSync(process.execPath,[cli,input,path.join(root,'rejected.zip')]).status,1);

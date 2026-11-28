@@ -27,6 +27,24 @@ dem aufbewahrten Seed-Manifest und den ZIP-Einträgen vergleichen. Der ZIP-Downl
 hat zusätzlich einen angezeigten SHA-256. Konfigurationsgeheimnisse und
 Konfigurationsdateien werden nicht in das Seed-Manifest übernommen.
 
+Wenn der verwaltete Wizard eine ausdrückliche System-Beta-Bindung hat, enthält
+das koordinierte ZIP auch die Freigabe für genau diesen Kandidaten und ihren
+SHA-256-Prüfwert. Wählen Sie für die native Wiederherstellung das
+vertrauenswürdige ZIP und den darin angegebenen Seed. Vor dem Einspielen prüft
+die Wiederherstellung die Bindung anhand des gespeicherten Wizard-Projekts und
+seiner Beta-Reservierung. Eine abweichende Bindung auf dem Ersatzsystem stoppt
+den Import. Ältere Sicherungen ohne diesen Eintrag bleiben verwendbar. Wird
+eine neue Bindung benötigt, planen und bestätigen Sie diese über den üblichen
+System-Beta-Ablauf. Das Öffnen oder Übertragen einer Konfiguration im Wizard
+erteilt diese Freigabe nicht.
+
+Meldet die Sicherung `invalid-system-beta-backup-binding`, prüfen Sie die
+gespeicherte Reservierung und den Kandidaten mit den Planungswerkzeugen für
+System Beta. Enthält eine ältere Bindung zusätzliche Felder, erstellen Sie
+einen neuen Plan mit den dokumentierten Kandidatenfeldern. Prüfen Sie die
+Identität des Kandidaten und wenden Sie den Plan nach den üblichen Beta-Regeln
+an, bevor Sie die koordinierte Sicherung wiederholen.
+
 ## Host-CLI
 
 Führen Sie die Befehle auf dem Host mit der registrierten CLI-Installation aus.

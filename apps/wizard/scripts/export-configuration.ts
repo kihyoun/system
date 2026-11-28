@@ -36,6 +36,10 @@ export async function exportConfiguration(inputPath: string, outputPath: string)
     const actual = files.map(file => ({filename: file.filename,
       sha256: crypto.createHash('sha256').update(file.data).digest('hex')}));
     if (JSON.stringify(actual) !== JSON.stringify(input.seedAssociation.configurationFiles)) throw new Error('Backup pair checksum mismatch');
+    const binding = input.seedAssociation.systemBetaBinding;
+    if (binding && crypto.createHash('sha256').update(binding.content).digest('hex') !== binding.sha256) {
+      throw new Error('Backup binding checksum mismatch');
+    }
     main.backupSeedAssociation = input.seedAssociation;
     sourceFiles = {main: input.main.data, projects: input.projects};
   }

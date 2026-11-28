@@ -55,9 +55,11 @@ Ein erneuter Export nach Öffnen behält einen Datensatz `importedBackup` bei, d
 beschreibende Versionsnachweise enthält. Dies sind historische Daten, keine neue Beobachtung. Sie können
 weder eine Laufzeit auswählen noch eine behauptete Seed-Übereinstimmung beibehalten.
 
-`recoveryTools.minimumSystemProductVersion` ist `1.0.0`: Verwenden Sie einen akzeptierten
-Controller für Wiederherstellungswerkzeuge mit ausdrücklicher Unterstützung für dieses
-erweiterte ZIP-Format und den ausgewählten Seed. Ältere Controller können `recovery.json` /
+Beachten Sie bei der Auswahl des Wiederherstellungscontrollers den Wert
+`recoveryTools.minimumSystemProductVersion`. Gewöhnliche Konfigurations-ZIPs
+erfordern `1.0.0` oder neuer. Enthält ein koordiniertes ZIP eine System-Beta-Bindung,
+benötigen Sie `2.1.0` oder neuer, um diese Freigabe wiederherzustellen. Verwenden
+Sie einen akzeptierten Controller, der den gewählten Seed unterstützt. Ältere Controller können `recovery.json` /
 `RECOVERY.md` bei nativer Wiederherstellung zurückweisen. Diese Anforderung ist von den
 gespeicherten Laufzeitfestlegungen getrennt: Der Import alter Konfiguration und Export
 eines neuen Pakets aktualisieren deren Laufzeit nicht. Beziehen Sie kompatiblen Werkzeug-

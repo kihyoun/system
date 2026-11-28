@@ -1,5 +1,10 @@
 import Main from './Main';
-import { importedRecovery, recoveryMetadata, validSeedAssociation } from './Recovery';
+import {
+  importedRecovery,
+  recoveryGuide,
+  recoveryMetadata,
+  validSeedAssociation,
+} from './Recovery';
 import Helper from './Helper';
 const association = {
   format: 'system-backup-pair-v1',
@@ -27,6 +32,30 @@ test('old exports require manual matching and imported metadata never reasserts 
   main.importEnvData(Helper.textLogo);
   expect(main.asJson.recovery.seed.verified).toBe(false);
 });
+test('a coordinated Beta binding declares its required recovery tools and is discarded on Open', () => {
+  const main = new Main();
+  main.backupSeedAssociation = association;
+  expect(main.asJson.recovery.recoveryTools.minimumSystemProductVersion).toBe('1.0.0');
+  const bound = {
+    ...association,
+    configurationFiles: [
+      ...association.configurationFiles,
+      { filename: '.projects.env/.wizard.env', sha256: 'e'.repeat(64) },
+    ],
+    systemBetaBinding: { content: '{"version":2}', sha256: 'd'.repeat(64) },
+  };
+  main.backupSeedAssociation = bound;
+  const backup = main.asJson;
+  expect(backup.recovery.recoveryTools.minimumSystemProductVersion).toBe('2.1.0');
+  expect(recoveryGuide(backup.recovery)).toContain('specific System Beta candidate');
+  main.importJson(new File([], 'backup.json'), JSON.stringify(backup));
+  const reopened = main.asJson.recovery;
+  expect(reopened.seed.verified).toBe(false);
+  expect(reopened.seed.systemBetaBinding).toBeUndefined();
+  expect(reopened.importedBackup.seed).toBeUndefined();
+  expect(reopened.recoveryTools.minimumSystemProductVersion).toBe('1.0.0');
+});
+
 test('association rejects unsafe manifest paths and non-generation claims', () => {
   expect(validSeedAssociation(association)).toBe(true);
   expect(validSeedAssociation({ ...association, manifest: '../manifest.json' })).toBe(false);

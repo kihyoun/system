@@ -49,9 +49,10 @@ retains one `importedBackup` record marked `imported-unverified`, with the origi
 backup timestamp and descriptive version evidence; this is historical data, not a
 fresh observation. It cannot select a runtime or retain an asserted Seed match.
 
-`recoveryTools.minimumSystemProductVersion` is `1.0.0`: use an accepted recovery-tool
-controller with explicit support for this extended ZIP format and the selected
-Seed. Older controllers can reject `recovery.json` / `RECOVERY.md` during native
+Read `recoveryTools.minimumSystemProductVersion` when selecting the recovery
+controller. Ordinary configuration ZIPs require `1.0.0` or later. A coordinated
+ZIP carrying a System Beta binding requires `2.1.0` or later to restore that
+authorization. Select an accepted controller with support for the selected Seed. Older controllers can reject `recovery.json` / `RECOVERY.md` during native
 restore. This requirement is separate from the backup's saved runtime pins:
 importing old configuration and exporting a new bundle does not upgrade its runtime.
 Obtain the compatible tool checkout/controller independently; do not blindly use an

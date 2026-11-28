@@ -26,6 +26,22 @@ ENV file. Compare these with the retained Seed manifest and ZIP entries before
 recovery. The ZIP download also has its own displayed SHA-256. No configuration
 secrets or configuration payload are added to the Seed manifest.
 
+When a managed Wizard has an explicit System Beta binding, the coordinated ZIP
+also preserves the authorization for that exact candidate and its SHA-256.
+During native recovery, select the trusted ZIP and its recorded Seed. Restore
+checks the binding against the saved Wizard project and its Beta reservation
+before installing it. A conflicting binding on the replacement host stops the
+import. Older backups that lack this record remain usable. If the recovered
+installation needs a new Beta binding, use the normal System Beta plan and
+apply workflow. Opening or pushing a configuration in the Wizard cannot grant
+this authorization.
+
+If capture reports `invalid-system-beta-backup-binding`, inspect the saved
+reservation and its candidate with the System Beta planning tools. An older
+binding with extra fields needs a fresh plan using the documented candidate
+fields. Review the candidate identity and apply the plan under the normal
+Beta lifecycle rules before repeating the coordinated backup.
+
 ## Host CLI
 
 Run these commands on the host with the registered CLI installation. The CLI start
