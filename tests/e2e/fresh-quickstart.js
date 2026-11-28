@@ -385,9 +385,11 @@ async function run(candidate) {
 
     phase = 'carrier-invocation';
     const {runtimeVolumes} = require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeTransport.service');
+    // Mount the private media exactly once even though it sits beneath the workspace.
     const command = ['run', '--rm', '--name', owned.helperName, '--label', ownerLabel + '=' + candidate.id,
       '--network', 'host', '--user', '0:0', '--memory', '768m', '--cpus', '1', '--entrypoint', runtime + '/node',
-      '--volume', fixture + ':' + fixture, '--mount', 'type=bind,src=' + owned.media + ',dst=' + owned.media,
+      '--mount', 'type=bind,src=' + fixture + ',dst=' + fixture + ',bind-recursive=disabled',
+      '--mount', 'type=bind,src=' + owned.media + ',dst=' + owned.media,
       '--volume', '/var/run/docker.sock:/var/run/docker.sock', ...gitlabVolumes(owned),
       ...runtimeVolumes(fixture).flatMap(value => ['--volume', value]), image,
       fixture + '/source/tests/e2e/fresh-quickstart.js', 'private-fresh-quickstart', candidate.id];

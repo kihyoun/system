@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { HostLifecycleService } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/lifecycle.service');
 const { HostLifecycleModule } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/hostLifecycle.module');
 const { HostPersistenceService } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/persistence.service');
@@ -62,6 +63,41 @@ test('host lifecycle Nest context provides shared services without starting host
     assert(app.get(HostLifecycleService) instanceof HostLifecycleService);
     assert(app.get(HostPersistenceService) instanceof HostPersistenceService);
   } finally { await app.close(); }
+});
+
+test('the storage preflight accepts one visible media bind and refuses a stacked mount', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-media-mountinfo-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const workspace = path.join(root, 'workspace'), media = path.join(workspace, 'media');
+  const data = path.join(media, 'live'), table = path.join(root, 'mountinfo');
+  fs.mkdirSync(media, { recursive: true });
+  const mounts = [
+    '10 0 0:41 / / rw - overlay overlay rw',
+    '11 10 0:42 /workspace ' + workspace + ' rw - ext4 /dev/fixture rw',
+    '12 11 0:43 / ' + media + ' rw - tmpfs tmpfs rw',
+  ];
+  const service = new HostPersistenceService({
+    async run(binary, args) {
+      if (binary === 'mountpoint') {
+        assert.deepEqual(args, ['-q', '--', media]);
+        return '';
+      }
+      if (binary === 'findmnt') {
+        return execFileSync(binary, ['--kernel', '--tab-file', table, ...args], { encoding: 'utf8', timeout: 5000 });
+      }
+      if (binary === 'realpath') return path.resolve(args.at(-1)) + '\n';
+      if (binary === 'stat') return 'tmpfs\n';
+      assert.equal(binary, 'df');
+      return 'Available\n2147483648\n';
+    },
+  });
+  const environment = { PERSISTENCE_MODE: 'volume', PERSISTENT_MOUNT: media, PERSISTENT_DIR: data, PERSISTENCE_CHECK_ONLY: '1' };
+  fs.writeFileSync(table, [...mounts, '13 12 0:43 / ' + media + ' rw - tmpfs tmpfs rw'].join('\n') + '\n');
+  await assert.rejects(service.prepare(environment, 0), { message: 'Persistent storage: mountpoint mismatch.' });
+  assert(!fs.existsSync(data));
+  fs.writeFileSync(table, mounts.join('\n') + '\n');
+  assert.equal((await service.prepare(environment, 0)).PERSISTENT_DIR, data);
+  assert(!fs.existsSync(data));
 });
 
 test('configuration adapter accepts data and refuses execution or cancelled work', async t => {

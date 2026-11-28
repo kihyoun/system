@@ -139,7 +139,7 @@ function freshDiagnosticFixture(source, stopAt, failure, cleanupFailure) {
     }},
   }));
   const observed=[];
-  let media=false, cleanupStarted=false;
+  let media=false, cleanupStarted=false, carrierArgs;
   const step=(phase,value='')=>{
     observed.push(phase);
     if(phase===stopAt)throw failure;
@@ -169,10 +169,12 @@ function freshDiagnosticFixture(source, stopAt, failure, cleanupFailure) {
       if(kind==='run') {
         if(inner.at(-2)==='prepare')return step('runtime-preparation');
         if(inner.includes('serve'))return step('registry-start');
-        if(inner.includes('private-fresh-quickstart'))return step('carrier-invocation',
-          stopAt==='final-evidence'?'private-fresh-fixture-output':JSON.stringify({
+        if(inner.includes('private-fresh-quickstart')){
+          carrierArgs=args;
+          return step('carrier-invocation',stopAt==='final-evidence'?'private-fresh-fixture-output':JSON.stringify({
             freshFirstAccess:true,version:freshProof.version,packageSha256:freshProof.packageSha256,
           }));
+        }
         assert(cleanupStarted&&inner.includes('-e'));
         return '';
       }
@@ -201,7 +203,7 @@ function freshDiagnosticFixture(source, stopAt, failure, cleanupFailure) {
     if(args.at(-1).endsWith('/accepted-release.json'))return step('release-metadata');
     return '';
   };
-  return {instance,observed,cleanupStarted:()=>cleanupStarted};
+  return {instance,observed,cleanupStarted:()=>cleanupStarted,carrierArgs:()=>carrierArgs};
 }
 
 (async()=>{
@@ -340,6 +342,15 @@ function freshDiagnosticFixture(source, stopAt, failure, cleanupFailure) {
     const proof=await fresh.run(completed.instance);
     assert.equal(completed.cleanupStarted(),true);
     assert.equal(fresh.sanitize(proof)?.cleanupVerified,true);
+    const argv=completed.carrierArgs();
+    const {fixture:workspace,media}=fresh.paths(completed.instance.id);
+    assert.deepEqual(argv.slice(0,5),['exec','-i',completed.instance.daemon,'docker','run']);
+    const mounts=argv.flatMap((flag,index)=>['--mount','--volume'].includes(flag)?[[flag,argv[index+1]]]:[]);
+    const destination=([flag,value])=>flag==='--mount'?/(?:^|,)dst=([^,]+)/.exec(value)?.[1]:value.split(':')[1];
+    assert.deepEqual(mounts.filter(mount=>[workspace,media].includes(destination(mount))),[
+      ['--mount','type=bind,src='+workspace+',dst='+workspace+',bind-recursive=disabled'],
+      ['--mount','type=bind,src='+media+',dst='+media],
+    ],'The daemon must mount the media exactly once');
   } finally {
     fs.rmSync(quickstartInputs,{recursive:true,force:true});
   }
