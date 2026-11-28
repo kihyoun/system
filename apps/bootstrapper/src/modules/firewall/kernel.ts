@@ -1,7 +1,14 @@
 import { nativeProcess, type ProcessRunner } from '../../common/runtime/process';
 import { firewallRequire, networkAddress } from './address';
 import { firewallObject } from './policy';
-import { banCommand, firewallOwner, firewallSetCapacity, firewallTable } from './rules';
+import {
+  banCommand,
+  banUntilCommand,
+  firewallOwner,
+  firewallSetCapacity,
+  firewallTable,
+  type KernelBan,
+} from './rules';
 
 type Row = Record<string, unknown>;
 export interface ObservedBan {
@@ -174,6 +181,25 @@ export class FirewallKernel {
 
   ban(address: string, seconds: number): void {
     this.apply(banCommand('add', address, seconds));
+  }
+
+  banUntil(ban: KernelBan, now: () => number): boolean {
+    const check = banUntilCommand(ban, now());
+
+    if (!check) {
+      return false;
+    }
+
+    this.command(['-c', '-f', '-'], check);
+    // The check can consume part or all of the ticket's remaining lifetime.
+    const write = banUntilCommand(ban, now());
+
+    if (!write) {
+      return false;
+    }
+
+    this.command(['-f', '-'], write);
+    return true;
   }
 
   unban(address: string): void {

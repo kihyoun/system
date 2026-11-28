@@ -449,15 +449,13 @@ export class FirewallService {
         continue;
       }
 
-      const remaining = expiry(ban, now);
       observedTickets.set(ban.address, ban.createdAt);
 
       if (
-        remaining > 0 &&
         !byAddress.has(ban.address) &&
-        knownTickets.get(ban.address) !== ban.createdAt
+        knownTickets.get(ban.address) !== ban.createdAt &&
+        this.kernel.banUntil(ban, () => this.now())
       ) {
-        this.kernel.ban(ban.address, remaining);
         byAddress.set(ban.address, remembered.get(ban.address) ?? ban);
       }
     }

@@ -28,6 +28,12 @@ function fixture() {
     apply(transaction){applied.push(transaction);present=true;},
     ban(address,seconds){banMap.set(address,{address,createdAt:new Date(milliseconds).toISOString(),
       expiresAt:new Date(milliseconds+seconds*1000).toISOString()});},
+    banUntil({address,expiresAt},now){
+      const at=now();
+      if(Date.parse(expiresAt)<=at)return false;
+      banMap.set(address,{address,createdAt:new Date(at).toISOString(),expiresAt});
+      return true;
+    },
     unban(address){removed.push(address);banMap.delete(address);},
   };
   const layers={
@@ -301,6 +307,76 @@ test('a previously imported Fail2Ban ticket cannot extend an original kernel exp
   f.jails.set(address,next);
   f.service.refresh();
   assert.deepEqual(f.run('banned').map((ban)=>ban.expiresAt),[next.expiresAt]);
+});
+
+test('Fail2Ban imports keep absolute ticket deadlines across scan and native validation delays', () => {
+  const { FirewallKernel } = require(source + 'kernel');
+  const f = fixture();
+  f.run('apply');
+  const start = f.time();
+  const ticket = (address, remaining) => ({
+    address, createdAt: new Date(start).toISOString(), expiresAt: new Date(start + remaining).toISOString(),
+    source: 'fail2ban', reason: 'ssh-authentication',
+  });
+  const tickets = [
+    ticket('192.0.2.61', 1000), ticket('192.0.2.62', 3000),
+    ticket('192.0.2.63', 6000), ticket('2001:db8::63', 5000),
+  ];
+  f.service.journal.read = () => { f.delay(750); return { events: [] }; };
+  f.service.layers.bans = () => { f.delay(1750); return tickets; };
+  const checked = [];
+  const writes = new Map();
+  const kernel = new FirewallKernel({
+    run(binary, args, { input }) {
+      assert.equal(binary, 'nft');
+      const match = /^add element inet system_bootstrapper_firewall banned[46] \{ (\S+) timeout (\d+)s(?: expires (\d+)s(\d+)ms)? \}\n$/.exec(input);
+      assert(match, input);
+      const [, address, timeout, seconds, fraction] = match;
+      const remaining = Number(seconds ?? timeout) * 1000 + Number(fraction ?? 0);
+      assert(remaining > 0 && remaining <= Number(timeout) * 1000);
+      if (args[0] === '-c') {
+        assert.deepEqual(args, ['-c', '-f', '-']);
+        checked.push(address);
+        f.delay(625);
+      } else {
+        assert.deepEqual(args, ['-f', '-']);
+        assert(checked.includes(address));
+        writes.set(address, f.time() + remaining);
+        f.delay(200);
+      }
+      return { stdout: '', stderr: '', status: 0 };
+    },
+  });
+  kernel.inspect = f.kernel.inspect;
+  f.service.kernel = kernel;
+  f.service.refresh();
+  assert.deepEqual([...writes], tickets.slice(2).map(ban => [ban.address, Date.parse(ban.expiresAt)]));
+  assert.deepEqual(checked, tickets.slice(1).map(ban => ban.address));
+  assert.deepEqual(f.store.read().bans, tickets.slice(2));
+  assert.deepEqual(f.run('logs', { kind: 'automatic-ban' }).map(event => event.address),
+    tickets.slice(2).map(ban => ban.address));
+});
+
+test('dated kernel ban writes retain the duration limit and native validation', () => {
+  const { FirewallKernel } = require(source + 'kernel');
+  const at = Date.parse('2026-11-01T00:00:00.000Z');
+  const maxDuration = 90 * 24 * 60 * 60 * 1000;
+  const address = '192.0.2.64';
+  const calls = [];
+  const rejected = Error('native validation refused the transaction');
+  const kernel = new FirewallKernel({
+    run(binary, args) {
+      assert.equal(binary, 'nft');
+      calls.push(args);
+      throw rejected;
+    },
+  });
+  const write = duration => kernel.banUntil({ address, expiresAt: new Date(at + duration).toISOString() }, () => at);
+  assert.equal(write(0), false);
+  assert.throws(() => write(maxDuration + 1), /invalid-firewall-ban-duration/);
+  assert.deepEqual(calls, []);
+  assert.throws(() => write(maxDuration), error => error === rejected);
+  assert.deepEqual(calls, [['-c', '-f', '-']]);
 });
 
 test('Fail2Ban reload uses the scoped configuration and reconciles lost acknowledgements', t => {

@@ -1,4 +1,4 @@
-import { firewallRequire, networkAddress } from './address';
+import { firewallRequire, networkAddress, type NetworkAddress } from './address';
 import { firewallNftables, renderFirewallExpression } from './definitions';
 import { parsePolicy, type FirewallPolicy } from './policy';
 
@@ -18,6 +18,17 @@ export interface KernelBan {
 const table = 'inet ' + firewallTable;
 const familyName = { 4: 'ip', 6: 'ip6' } as const;
 const named = (name: string) => ' inet ' + firewallTable + ' ' + name;
+const maxBanSeconds = 90 * 24 * 60 * 60;
+
+function banLifetime(remainingMs: number): string {
+  // nft's JSON readback reports the nominal timeout in whole seconds.
+  const seconds = Math.ceil(remainingMs / 1000);
+  const fraction = remainingMs % 1000;
+  const expiry = fraction
+    ? ' expires ' + Math.floor(remainingMs / 1000) + 's' + fraction + 'ms'
+    : '';
+  return ' timeout ' + seconds + 's' + expiry;
+}
 
 function declareSet(name: string, type: string, flags?: string): string {
   return 'add set' + named(name) + ' { type ' + type + ';' + (flags ? ' ' + flags : '') + ' }';
@@ -165,16 +176,7 @@ export function renderFirewall(
       lines.push(
         ...elements(
           'banned' + family,
-          active.map(({ ip, remainingMs }) => {
-            // nft's JSON readback reports the nominal timeout in whole seconds.
-            // An explicit expiry preserves the remaining fraction at activation.
-            const seconds = Math.ceil(remainingMs / 1000);
-            const fraction = remainingMs % 1000;
-            const expiry = fraction
-              ? ' expires ' + Math.floor(remainingMs / 1000) + 's' + fraction + 'ms'
-              : '';
-            return ip.address + ' timeout ' + seconds + 's' + expiry;
-          }),
+          active.map(({ ip, remainingMs }) => ip.address + banLifetime(remainingMs)),
         ),
       );
     }
@@ -186,6 +188,10 @@ export function renderFirewall(
   return lines.join('\n') + '\n';
 }
 
+function banElementCommand(action: 'add' | 'delete', ip: NetworkAddress, lifetime: string): string {
+  return action + ' element' + named('banned' + ip.family) + ' { ' + ip.address + lifetime + ' }\n';
+}
+
 export function banCommand(action: 'add' | 'delete', address: string, seconds?: number): string {
   const ip = networkAddress(address, false);
   firewallRequire(
@@ -193,16 +199,22 @@ export function banCommand(action: 'add' | 'delete', address: string, seconds?: 
       (seconds !== undefined &&
         Number.isSafeInteger(seconds) &&
         seconds > 0 &&
-        seconds <= 90 * 24 * 60 * 60),
+        seconds <= maxBanSeconds),
     'invalid-firewall-ban-duration',
   );
-  return (
-    action +
-    ' element' +
-    named('banned' + ip.family) +
-    ' { ' +
-    ip.address +
-    (action === 'add' ? ' timeout ' + seconds + 's' : '') +
-    ' }\n'
+  return banElementCommand(action, ip, action === 'add' ? ' timeout ' + seconds + 's' : '');
+}
+
+export function banUntilCommand(ban: KernelBan, now: number): string | undefined {
+  const remainingMs = Date.parse(ban.expiresAt) - now;
+  firewallRequire(
+    Number.isSafeInteger(remainingMs) && remainingMs <= maxBanSeconds * 1000,
+    'invalid-firewall-ban-duration',
   );
+
+  if (remainingMs <= 0) {
+    return undefined;
+  }
+
+  return banElementCommand('add', networkAddress(ban.address, false), banLifetime(remainingMs));
 }
