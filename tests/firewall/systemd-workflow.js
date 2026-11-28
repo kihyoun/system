@@ -28,6 +28,7 @@ const milestone = name => console.log('\nfirewall-guest ' + name + ' at ' +
   fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0] + 's');
 const legacyOperation = name => console.log('\nfirewall-guest legacy-rollback-operation ' + name);
 const operation = name => console.log('\nfirewall-guest operation ' + name);
+const uplinkOperation = name => console.log('\nfirewall-guest uplink-operation ' + name);
 
 function run(binary, args, options = {}) {
   return execFileSync(binary, args, { encoding: 'utf8', timeout: 65_000, maxBuffer: 2 * 1024 ** 2, ...options }).trim();
@@ -126,13 +127,17 @@ async function timerContention(generation) {
   return true;
 }
 
-function addLink() {
+function addLink(report) {
   const ip = (...args) => run('ip', args);
+  report?.('uplink-create-namespace');
   ip('netns', 'add', 'firewall-peer');
+  report?.('uplink-create-veth');
   ip('link', 'add', 'fwedge0', 'type', 'veth', 'peer', 'name', 'fixture0', 'netns', 'firewall-peer');
+  report?.('uplink-configure-host');
   ip('addr', 'add', device + '/24', 'dev', 'fwedge0');
   ip('link', 'set', 'fwedge0', 'up');
   ip('route', 'add', 'default', 'dev', 'fwedge0');
+  report?.('uplink-configure-peer');
   ip('-n', 'firewall-peer', 'addr', 'add', peer + '/24', 'dev', 'fixture0');
   ip('-n', 'firewall-peer', 'link', 'set', 'fixture0', 'up');
 }
@@ -646,16 +651,20 @@ async function secondBoot() {
 const interfaces = () => JSON.parse(run('ip', ['-j', 'link'])).map(row => row.ifname);
 
 async function main() {
+  const uplink = process.argv[2] === '--uplink';
+  if (uplink) uplinkOperation('uplink-verify-guest');
   requireGuest();
   if (process.argv[2] === '--hold-state') {
     process.stdin.resume();
     console.log('state-lock-held');
     return;
   }
-  if (process.argv[2] === '--uplink') {
+  if (uplink) {
+    uplinkOperation('uplink-check-boot-input');
     assert(fs.existsSync(persisted));
+    uplinkOperation('uplink-read-interfaces');
     assert.deepEqual(interfaces(), ['lo']);
-    addLink();
+    addLink(uplinkOperation);
     return;
   }
   if (process.argv[2] === '--listener') {

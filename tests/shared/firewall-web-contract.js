@@ -543,6 +543,7 @@ test('guest failure preserves only the in-scope operation on complete serial lin
   const readyAfterReboot = 'firewall-guest reboot-services-ready at 20.00s\r\n';
   const legacy = name => 'firewall-guest legacy-rollback-operation ' + name;
   const operation = name => 'firewall-guest operation ' + name;
+  const uplink = name => 'firewall-guest uplink-operation ' + name;
   const failed = 'firewall-native-host-first-boot-failed-after-';
   const failedAfterReboot = 'firewall-native-host-second-boot-failed-after-';
   const privateText = 'private-serial-marker';
@@ -562,6 +563,15 @@ test('guest failure preserves only the in-scope operation on complete serial lin
     ['first', ready + operation('apply-manual-ban') + '\n' +
       'firewall-guest native-ban-readback at 50.00s\n' + operation('read-ban-policy') + '\n',
       failed + 'native-ban-readback'],
+    ['second', uplink('uplink-verify-guest') + '\r\n' + uplink('uplink-create-veth') + '\r\n' +
+      uplink('uplink-configure-host ' + privateText) + '\n' + uplink(privateText) + '\n' +
+      uplink('uplink-configure-peer'),
+      failedAfterReboot + 'no-milestone-during-uplink-create-veth'],
+    ['second', 'prefix ' + uplink('uplink-verify-guest') + '\n', failedAfterReboot + 'no-milestone'],
+    ['first', uplink('uplink-create-veth') + '\n', failed + 'no-milestone'],
+    ['second', uplink('uplink-create-veth') + '\n' +
+      'firewall-guest second-boot-started at 1.00s\n' + uplink('uplink-configure-host') + '\n',
+      failedAfterReboot + 'second-boot-started'],
     ['second', 'firewall-guest second-boot-started at 1.00s\n' + offline + legacy('apply-migration') + '\n',
       failedAfterReboot + 'second-boot-started'],
     ['second', readyAfterReboot + operation('stop-management') + '\r\n' +
@@ -589,6 +599,7 @@ test('native host boot diagnostics survive confirmed Docker exits and candidate 
   const duringCheckpoint = 'firewall-native-host-first-boot-failed-after-initial-runtime-ready-during-checkpoint-bans';
   const second = 'firewall-native-host-second-boot-failed-after-reboot-services-ready';
   const duringTraffic = second + '-during-probe-traffic-counter';
+  const duringUplink = 'firewall-native-host-second-boot-failed-after-no-milestone-during-uplink-check-boot-input';
   const previousPath = process.env.PATH;
   const secret = 'private-guest-transport-stderr';
   try {
@@ -598,6 +609,7 @@ test('native host boot diagnostics survive confirmed Docker exits and candidate 
       [duringCheckpoint, 'exit 1', duringCheckpoint, { exitCode: 1 }],
       [second, 'exit 143', second, { exitCode: 143 }],
       [duringTraffic, 'exit 143', duringTraffic, { exitCode: 143 }],
+      [duringUplink, 'exit 1', duringUplink, { exitCode: 1 }],
       [second + ' ' + secret, 'exit 7', 'firewall-native-host-reboot-failed', { exitCode: 7 }],
       [first, 'exec sleep 2', 'firewall-native-host-reboot-failed', { systemCode: 'ETIMEDOUT' }],
       [first, 'exec sleep 2', 'candidate-overall-timeout', { systemCode: 'ETIMEDOUT' }],
@@ -688,6 +700,24 @@ test('guest noise cannot sustain an idle boot and the timed-out child is reaped'
   const pid = Number(fs.readFileSync(pidFile, 'utf8'));
   assert(Number.isSafeInteger(pid) && pid > 1);
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
+
+test('second boot uplink diagnostics do not advance or sustain guest progress', async () => {
+  const program = String.raw`
+    process.stdout.write('firewall-guest uplink-');
+    setTimeout(() => process.stdout.write('operation uplink-create-namespace\r\n'), 50);
+    setInterval(() => {
+      process.stdout.write('firewall-guest uplink-operation uplink-configure-host\n');
+      process.stderr.write('firewall-guest uplink-operation uplink-configure-peer\n');
+    }, 150);
+  `;
+  const progress = [];
+  await assert.rejects(runBootFixture('second', program, {
+    deadline: performance.now() + 5500, idleMs: 1500, onProgress: name => progress.push(name),
+  }), {
+    message: 'firewall-native-host-second-boot-timeout-after-no-milestone-during-uplink-configure-host', exitCode: 1,
+  });
+  assert.deepEqual(progress, []);
 });
 
 test('both guest boots consume the same absolute deadline', async () => {

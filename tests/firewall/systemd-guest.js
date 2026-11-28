@@ -33,6 +33,13 @@ const operationsByMilestone = {
     },
   },
   second: {
+    'no-milestone': {
+      prefix: 'firewall-guest uplink-operation ',
+      operations: [
+        'uplink-verify-guest', 'uplink-check-boot-input', 'uplink-read-interfaces',
+        'uplink-create-namespace', 'uplink-create-veth', 'uplink-configure-host', 'uplink-configure-peer',
+      ],
+    },
     'reboot-services-ready': {
       prefix: operationPrefix,
       operations: [
@@ -149,7 +156,8 @@ function prepare(rootfs, input, nonce) {
   write(rootfs, '/etc/systemd/system/firewall-fixture-uplink.service', [
     '[Unit]', 'After=local-fs.target', 'Before=network-online.target', 'FailureAction=poweroff',
     'ConditionPathExists=' + guestState + '/verified-before-reboot.json', '[Service]',
-    'Type=oneshot', 'ExecStart=/opt/firewall-successor/node ' + guestTest + ' --uplink', '',
+    'Type=oneshot', 'ExecStart=/opt/firewall-successor/node ' + guestTest + ' --uplink',
+    'StandardOutput=tty', 'StandardError=journal', 'TTYPath=/dev/ttyS0', '',
   ].join('\n'));
   const uplink = guestPath(rootfs, '/etc/systemd/system/network-online.target.wants/firewall-fixture-uplink.service');
   fs.symlinkSync('../firewall-fixture-uplink.service', uplink);
@@ -172,7 +180,8 @@ function observeBootLine(phase, progress, line) {
     progress.operation = undefined;
     return true;
   }
-  const interval = operationsByMilestone[phase][milestones[phase][progress.index]];
+  const marker = milestones[phase][progress.index] ?? 'no-milestone';
+  const interval = operationsByMilestone[phase][marker];
   if (interval && line.startsWith(interval.prefix)) {
     const operation = line.slice(interval.prefix.length);
     if (interval.operations.includes(operation)) progress.operation = operation;
