@@ -42,7 +42,7 @@ test('local preparation invokes committed host-root guard without backup medium 
 test('missing backup refusal must preserve the running service and never treats transport failure as success',async()=>{
   const calls=[],candidate={daemon:'owned',call:async args=>{calls.push(args);return 'absent';},inner:async args=>{
     if(args[0]==='inspect')return 'a'.repeat(64)+' true 0';
-    throw Error('seed-target-unavailable');
+    throw Object.assign(Error('seed-target-unavailable'),{exitCode:1});
   }};
   await storage.refuseMissingTarget(candidate);
   assert.equal(candidate.missingBackupGuardVerified,true);
@@ -131,10 +131,10 @@ function corruptionFixture(t,failure) {
   assert.equal(prior[0].metadata[proofIndex].ino,prior[1].metadata[proofIndex].ino);
   assert.equal(prior[0].metadata[proofIndex].nlink,2n);
   const real=value=>value.replaceAll(storage.MOUNT,medium).replaceAll(base,live);
-  const operations=[];
+  const operations=[],preexisting='a'.repeat(64),unresolved='b'.repeat(64);
   let isolated;
   const candidate={
-    daemon:'owned',stage:async(_name,action)=>action(),
+    daemon:'owned',stage:Candidate.prototype.stage,results:[],now:()=>0,checkpoint:()=>{},
     async call(args){
       const [,daemon,command,...operands]=args;
       assert.equal(daemon,'owned');
@@ -143,18 +143,33 @@ function corruptionFixture(t,failure) {
         isolated=execFileSync(command,operands.map(real),{encoding:'utf8'}).trim();
         return isolated.replace(medium,storage.MOUNT);
       }
-      if(command==='rm'){
-        assert.deepEqual(operands,['-rf',isolated.replace(medium,storage.MOUNT)]);
+      if(command==='sh'&&operands[1].includes('rm -rf --')){
+        assert.equal(operands[3],isolated.replace(medium,storage.MOUNT));
+        assert.match(operands[4],/^[0-9]+:[0-9]+$/);
         operations.push('cleanup');
-        if(failure==='cleanup')throw Error('docker-exec-failed');
+        if(failure==='cleanup')throw Object.assign(Error('private-cleanup-path'),{exitCode:1});
       }
-      return execFileSync(command,operands.map(real),{encoding:'utf8'}).trim();
+      if(command==='sh'&&operands[1].includes('contents=$(ls')&&failure==='missing-live')
+        fs.rmdirSync(path.join(live,'gitlab/data'));
+      try{return execFileSync(command,operands.map(real),{encoding:'utf8'}).trim();}
+      catch(error){throw Object.assign(error,{exitCode:error.status});}
     },
     async inner(args,options){
       if(args[0]==='container'){
-        assert.deepEqual(args,['container','ls','--all','--quiet','--filter','label=org.system-bootstrapper.storage-operation']);
+        const corruptRan=operations.some(step=>Array.isArray(step)&&step.join(':')==='restore:isolated');
+        if(args[1]==='inspect'){
+          const id=args.at(-1),label='system-storage-restore-'+id.slice(0,24);
+          assert.deepEqual(args.slice(2,3),['--format']);
+          assert(args[3].includes('.Config.Labels')&&args[3].includes('.HostConfig.RestartPolicy.Name'));
+          return JSON.stringify({id,name:'/'+label,label,state:id===unresolved&&failure==='running-helper'?'running':'exited',
+            exit:1,running:id===unresolved&&failure==='running-helper',paused:false,restarting:false,dead:false,restartPolicy:'no'});
+        }
+        assert.deepEqual(args,['container','ls','--all','--quiet','--no-trunc','--filter','label=org.system-bootstrapper.storage-operation']);
         operations.push('helper-inventory');
-        return failure==='helper-cleanup'?'a'.repeat(64):'';
+        const prior=['preexisting-helper','helper-cleanup','running-helper'].includes(failure)?[preexisting]:[];
+        if(corruptRan&&['helper-cleanup','running-helper'].includes(failure))prior.unshift(unresolved);
+        if(corruptRan&&failure==='unknown-helper')return 'private-inventory-token';
+        return prior.join('\n');
       }
       if(args[0]==='image'){
         assert.deepEqual(args,['image','inspect','--format','{{.Id}}',image]);
@@ -176,22 +191,32 @@ function corruptionFixture(t,failure) {
       const target=override?real(override.slice('SEED_DIR='.length)):seed;
       const checkOnly=args.includes('--check-only');
       operations.push([checkOnly?'check':'restore',target===seed?'original':'isolated']);
-      restoreEmpty(live);
-      if(failure==='transport'&&!checkOnly&&operations.length>1)throw Object.assign(Error('docker-exec-failed'),{systemCode:'ETIMEDOUT'});
+      if(failure==='nonempty-success'&&!override||failure==='corrupt-success'&&override&&!checkOnly)return '';
+      if(failure==='transport'&&override&&!checkOnly)throw Object.assign(Error('private-transfer-token'),{systemCode:'ETIMEDOUT',noRetry:true});
+      if(failure==='unconfirmed-refusal'&&override&&!checkOnly)
+        throw Object.assign(Error('seed-payload-invalid'),{exitCode:1,uncertain:true});
       if(checkOnly)assert.equal(options.timeout,null);
       if(override&&!checkOnly)assert.equal(options.failureCodes['Seed operation failed: seed-payload-invalid.'],'seed-payload-invalid');
-      const result=native.inspectGeneration(target,undefined,true);
-      assert.equal(result.identity.gitlabImage,image);
-      assert.equal(result.identity.gitlabImageId,imageId);
-      assert(result.record.publication?.mtimeNs.length>0);
-      assert(checkOnly,'the native verifier should refuse corrupt payload before restore can write');
+      try{
+        restoreEmpty(live);
+        const result=native.inspectGeneration(target,undefined,true);
+        assert.equal(result.identity.gitlabImage,image);
+        assert.equal(result.identity.gitlabImageId,imageId);
+        assert(result.record.publication?.mtimeNs.length>0);
+        assert(checkOnly,'the native verifier should refuse corrupt payload before restore can write');
+      }catch(error){throw Object.assign(error,{exitCode:1});}
     },
   };
-  const unchanged=()=>{
+  const unchanged=(markerRetained=false)=>{
     assert.deepEqual(inspect(),prior);
     assert.equal(fs.readlinkSync(path.join(seed,'current')),originalCurrent);
     assert.equal(native.current(seed),generations[1].root);
-    restoreEmpty(live);
+    if(markerRetained){
+      assert.equal(fs.readFileSync(path.join(live,'gitlab/data/.storage-existing'),'utf8'),'retained');
+      assert.deepEqual(fs.readdirSync(path.join(live,'gitlab/data')),['.storage-existing']);
+    }else if(failure==='missing-live'){
+      assert.equal(fs.existsSync(path.join(live,'gitlab/data')),false);
+    }else restoreEmpty(live);
   };
   return {candidate,unchanged,operations,isolated:()=>isolated};
 }
@@ -202,20 +227,49 @@ test('corrupt restore uses a fully verified isolated Seed and preserves two nati
   // Both publications, their files/directories, and the current link must still
   // pass the same native checks used by a subsequent valid restore.
   f.unchanged();
-  assert.deepEqual(f.operations,[['restore','original'],['check','isolated'],['restore','isolated'],'helper-inventory','cleanup']);
+  assert.deepEqual(f.operations,['helper-inventory',['restore','original'],'helper-inventory',
+    ['check','isolated'],'helper-inventory',['restore','isolated'],'helper-inventory','cleanup']);
   assert.equal(f.candidate.invalidRestoreGuardVerified,true);
   assert.equal(fs.existsSync(f.isolated()),false);
 });
 
-test('uncertain corrupt restore or failed cleanup never credits the guard and retains only the isolated fixture',async t=>{
-  for(const failure of ['transport','helper-cleanup','cleanup'])await t.test(failure,async t=>{
+test('corrupt restore settles independently from a previously exited original-Seed helper',async t=>{
+  const f=corruptionFixture(t,'preexisting-helper');
+  await storage.refuseInvalidRestore(f.candidate,'/recovered-data/platform');
+  f.unchanged();
+  assert.equal(f.candidate.invalidRestoreGuardVerified,true);
+  assert.equal(fs.existsSync(f.isolated()),false);
+});
+
+test('negative restore reports the failed phase and retains unresolved inputs',async t=>{
+  const {recover}=require('./disposable-candidate');
+  const cases=[
+    ['nonempty-success','storage-restore-nonempty-not-refused'],
+    ['corrupt-success','storage-restore-corrupt-not-refused'],
+    ['transport','storage-restore-corrupt-transport-failed',{systemCode:'ETIMEDOUT'}],
+    ['unconfirmed-refusal','storage-restore-corrupt-transport-failed'],
+    ['helper-cleanup','storage-restore-helper-settlement-unverified'],
+    ['running-helper','storage-restore-helper-inventory-unverified'],
+    ['unknown-helper','storage-restore-helper-inventory-unverified'],
+    ['missing-live','storage-restore-live-readback-unrecognized-exit',{exitCode:1}],
+    ['cleanup','storage-restore-isolated-cleanup-unrecognized-exit',{exitCode:1}],
+  ];
+  for(const [failure,reason,details={}]of cases)await t.test(failure,async t=>{
     const f=corruptionFixture(t,failure);
-    const message=failure==='helper-cleanup'?'storage-refusal-not-enforced':'docker-exec-failed';
-    await assert.rejects(()=>storage.refuseInvalidRestore(f.candidate,'/recovered-data/platform'),{message});
+    await assert.rejects(()=>storage.refuseInvalidRestore(f.candidate,'/recovered-data/platform'),error=>{
+      assert.equal(error.message,reason);
+      if(failure==='unconfirmed-refusal')assert.equal(error.uncertain,true);
+      if(failure==='transport')assert.equal(error.noRetry,true);
+      return true;
+    });
     assert.equal(f.candidate.invalidRestoreGuardVerified,undefined);
-    assert.equal(fs.existsSync(f.isolated()),true);
     assert.equal(f.operations.includes('cleanup'),failure==='cleanup');
-    f.unchanged();
+    if(failure==='nonempty-success')assert.equal(f.isolated(),undefined);
+    else assert.equal(fs.existsSync(f.isolated()),true);
+    f.unchanged(failure==='nonempty-success');
+    const receipt=recover({runId:'a'.repeat(24),resources:[],results:f.candidate.results});
+    assert.deepEqual(receipt.results,[{name:'storage-refuse-nonempty-and-corrupt-restore',status:'failed',milliseconds:0,reason,...details}]);
+    assert(!JSON.stringify(receipt.results).includes('private-'));
   });
 });
 
@@ -226,21 +280,34 @@ test('restored receipts retain only the bounded native storage proof fields',()=
   assert.deepEqual(recover(receipt).evidence.storage,expected);
 });
 
-test('fresh restore checks the same live lease even before a GitLab container exists',async()=>{
+test('fresh restore takes a real owned startup lease and proves settlement before releasing it',async t=>{
+  const {startupBegin,startupFinish,helperLeaseReleased}=require('../../apps/bootstrapper/dist/modules/storage/lease');
+  const state=fs.mkdtempSync(path.join(os.tmpdir(),'candidate-startup-lease-'));
+  t.after(()=>fs.rmSync(state,{recursive:true,force:true}));
+  const lock=path.join(state,'.storage-operation-lock'),helper='system-storage-restore-'+'a'.repeat(24);
+  fs.mkdirSync(lock,{mode:0o700});
+  assert.equal(helperLeaseReleased(state,helper),false,'the previous bare barrier leaves the helper unresolved');
+  fs.rmdirSync(lock);
   const calls=[],candidate={inner:async args=>{
     calls.push(args);
-    if(args[0]==='ps')return '';
-    if(args.includes('/system/dist/modules/storage/entry.js')){
+    if(args.includes('startup-begin'))return startupBegin(state,args.at(-1));
+    if(args.includes('startup-finish')){
+      startupFinish(state,args.find(arg=>arg.startsWith('SYSTEM_STARTUP_OPERATION=')).split('=')[1]);
+      return '';
+    }
+    if(args.includes('launch')){
       assert.deepEqual(args.slice(-3),['/system/dist/modules/storage/entry.js','launch','restore']);
-      throw Error('storage-operation-busy');
+      assert(fs.existsSync(path.join(lock,'startup-owner.json')));
+      assert.equal(helperLeaseReleased(state,helper),true);
+      throw Object.assign(Error('storage-operation-busy'),{exitCode:1});
     }
     return '';
   }};
   await storage.refuseLockedLive(candidate,'restore');
   assert.equal(candidate.globalLeaseVerified,true);
-  assert.equal(calls.filter(args=>args[0]==='ps').length,2);
-  assert.equal(calls.filter(args=>args.includes('mkdir')).length,1);
-  assert.equal(calls.filter(args=>args.includes('rmdir')).length,1);
+  assert.equal(fs.existsSync(lock),false);
+  assert.deepEqual(calls.map(args=>args.includes('launch')?'launch':args[0]==='exec'?args.find(arg=>arg.startsWith('startup-')):args[0]),
+    ['ps','container','startup-begin','launch','container','ps','startup-finish']);
 });
 
 function restartedControlFixture(responses={},readinessMilliseconds=5000,deadline=20000,control={}) {
@@ -366,17 +433,18 @@ test('full acceptance waits for native storage refusal and retains a shared dead
   const example=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8');
   const id='sha256:'+'a'.repeat(64),archive=path.resolve('fixture.tar'),calls=[];
   let clock=0,lock=false;
+  const operation='startup-'+'a'.repeat(32);
   const candidate=new Candidate({example,daemonImage:'docker:29-dind@'+id,fullAcceptance:true,
     guidedPreviewAcceptance:true,gitlabUpgradeAcceptance:true,publicUpgrade:{},
     images:Object.fromEntries(['candidate','wizard','gitlab','runner','nginx'].map(role=>[role,{id,archive}]))},
     {now:()=>clock,sleep:async ms=>{clock+=ms;},docker:(args,options)=>{
       calls.push({args,timeout:options.timeout});
-      if(args.includes('mkdir')){lock=true;return '';}
-      if(args.includes('rmdir')){assert(lock);lock=false;return '';}
+      if(args.includes('startup-begin')){lock=true;return operation;}
+      if(args.includes('startup-finish')){assert(lock&&args.includes('SYSTEM_STARTUP_OPERATION='+operation));lock=false;return '';}
       if(args.includes('launch')){
         assert(lock);assert(options.timeout>3600000,'native helper must not be cut off by transport');
         clock+=35000;
-        throw Error('storage-operation-busy');
+        throw Object.assign(Error('storage-operation-busy'),{exitCode:1});
       }
       return '';
     }});
@@ -403,15 +471,31 @@ test('full acceptance waits for native storage refusal and retains a shared dead
   assert.equal(calls.length,count);
 });
 
-test('an uncertain storage refusal never releases the fixture lock or publishes acceptance',async()=>{
-  const calls=[],candidate={inner:async(args,options)=>{
-    calls.push({args,options});
-    if(args.includes('launch'))throw Object.assign(Error('docker-exec-failed'),{systemCode:'ETIMEDOUT'});
-    return '';
-  }};
-  await assert.rejects(()=>storage.refuseLockedLive(candidate,'restore'),/docker-exec-failed/);
-  assert.equal(calls.find(call=>call.args.includes('launch')).options.timeout,null);
-  assert.equal(calls.filter(call=>call.args.includes('launch')).length,1);
-  assert.equal(calls.some(call=>call.args.includes('rmdir')),false);
-  assert.equal(candidate.globalLeaseVerified,undefined);
+test('uncertain refusal or unresolved helper never releases the fixture lock or publishes acceptance',async t=>{
+  for(const failure of ['transport','unresolved-helper'])await t.test(failure,async()=>{
+    const calls=[];
+    let launched=false;
+    const id='b'.repeat(64),label='system-storage-restore-'+'a'.repeat(24);
+    const candidate={inner:async(args,options)=>{
+      calls.push({args,options});
+      if(args.includes('startup-begin'))return 'startup-'+'c'.repeat(32);
+      if(args.includes('launch')){
+        launched=true;
+        if(failure==='transport')throw Object.assign(Error('docker-exec-failed'),{systemCode:'ETIMEDOUT'});
+        throw Object.assign(Error('storage-operation-busy'),{exitCode:1});
+      }
+      if(args[0]==='container'&&launched){
+        if(args[1]==='ls')return id;
+        return JSON.stringify({id,name:'/'+label,label,state:'exited',exit:1,running:false,paused:false,
+          restarting:false,dead:false,restartPolicy:'no'});
+      }
+      return '';
+    }};
+    await assert.rejects(()=>storage.refuseLockedLive(candidate,'restore'),
+      {message:failure==='transport'?'docker-exec-failed':'storage-restore-helper-settlement-unverified'});
+    assert.equal(calls.find(call=>call.args.includes('launch')).options.timeout,null);
+    assert.equal(calls.filter(call=>call.args.includes('launch')).length,1);
+    assert.equal(calls.some(call=>call.args.includes('startup-finish')),false);
+    assert.equal(candidate.globalLeaseVerified,undefined);
+  });
 });

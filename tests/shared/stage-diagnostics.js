@@ -77,6 +77,18 @@ const seedRestoreFailureCodes = Object.freeze(Object.fromEntries([
   'seed-copy-failed', 'seed-image-identity-mismatch', 'seed-payload-invalid', 'incomplete-seed-generation',
   'seed-target-unavailable', 'restore-target-not-empty', 'seed-helper-operation-failed',
 ].map(code => ['Seed operation failed: ' + code + '.', code])));
+const restoreGuardReason = (phase, failure) => 'storage-restore-' + phase + '-' + failure;
+const restoreGuardReasons = [
+  ...['helper-inventory', 'original-seed-readback', 'nonempty-prepare', 'nonempty', 'nonempty-readback',
+    'isolated-prepare', 'isolated-check', 'isolated-corrupt', 'corrupt', 'live-readback', 'isolated-cleanup']
+    .flatMap(phase => ['transport-failed', 'unrecognized-exit'].map(outcome => restoreGuardReason(phase, outcome))),
+  ...['nonempty', 'corrupt'].map(phase => restoreGuardReason(phase, 'not-refused')),
+  'storage-restore-helper-inventory-unverified',
+  'storage-restore-helper-settlement-unverified',
+  'storage-restore-lease-identity-unverified',
+  'storage-restore-nonempty-identity-unverified',
+  'storage-restore-isolated-identity-unverified',
+];
 const REASONS = new Set([
   'candidate-build-metadata-required',
   'routed-controller-version-mismatch',
@@ -178,6 +190,7 @@ const REASONS = new Set([
   'storage-live-marker-invalid',
   'storage-permanent-backup-binding',
   'storage-refusal-not-enforced',
+  ...restoreGuardReasons,
   'storage-guard-changed-live-service',
   'storage-completed-seed-required',
   'storage-push-without-backup-failed',
@@ -497,4 +510,4 @@ function fixtureCleanupDetails(value,stage) {
 }
 module.exports={failureReason,stageCommandFailure,fixtureCleanupDetails,operationalCliTransportReasons,
   firewallWebPhases,firewallWebReason,firewallWebMarkers,seedPairReason,seedPairFailureCodes,seedPairFailureReasons,
-  selectedRestoreReason,selectedRestoreFailureCodes,seedRestoreFailureCodes};
+  selectedRestoreReason,selectedRestoreFailureCodes,seedRestoreFailureCodes,restoreGuardReason};

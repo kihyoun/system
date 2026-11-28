@@ -2,9 +2,16 @@
 // Storage acceptance stays inside owned disposable daemons. A separate outer
 // volume models removable backup media; live data remains on each daemon's root.
 const {LABEL}=require('../shared/disposable-candidate');
+const {stageCommandFailure,restoreGuardReason}=require('../shared/stage-diagnostics');
 const DEVICE='/seed-device';
 const MOUNT='/external-seed';
 const SEED=MOUNT+'/seed';
+const STORAGE_ENTRY='/system/dist/modules/storage/entry.js';
+const HELPER_LABEL='org.system-bootstrapper.storage-operation';
+const HELPER_INSPECT='{"id":{{json .Id}},"name":{{json .Name}},"label":{{json (index .Config.Labels "'+HELPER_LABEL+'")}},'+
+  '"state":{{json .State.Status}},"exit":{{json .State.ExitCode}},"running":{{json .State.Running}},'+
+  '"paused":{{json .State.Paused}},"restarting":{{json .State.Restarting}},"dead":{{json .State.Dead}},'+
+  '"restartPolicy":{{json .HostConfig.RestartPolicy.Name}}}';
 async function prepareOwner(candidate,dependencies={}) {
   const Owner=dependencies.Owner||require('../shared/disposable-candidate').Candidate;
   const owner=new Owner({...candidate.spec,fullAcceptance:false,recoveryAcceptance:false},
@@ -55,13 +62,44 @@ async function prepareLocal(candidate,base) {
 function failureCodes(code) {
   return {[code]:code,['Seed operation failed: '+code+'.']:code};
 }
-async function refused(candidate,code,operation='harvest',seed) {
+function guardCommandFailure(error,phase) {
+  if(['canceled-or-overall-timeout','candidate-overall-timeout','candidate-cleanup-timeout',
+    'storage-restore-helper-inventory-unverified'].includes(error?.message))return error;
+  return stageCommandFailure(error,phase,restoreGuardReason);
+}
+async function refused(candidate,code,operation='harvest',seed,phase) {
   try {
     await candidate.inner(['exec',...(seed?['--env','SEED_DIR='+seed]:[]),'-w','/system','system_bootstrapper_1',
-      'node','/system/dist/modules/storage/entry.js','launch',operation],
+      'node',STORAGE_ENTRY,'launch',operation],
       {timeout:null,failureCodes:failureCodes(code)});
-  } catch(error) {if(error.message===code)return;throw error;}
-  throw Error('storage-refusal-not-enforced');
+  } catch(error) {
+    if(error.message===code&&error.exitCode===1&&!error.systemCode&&!error.signal&&error.uncertain!==true)return;
+    if(phase)throw guardCommandFailure(error,phase);
+    throw error;
+  }
+  throw Error(phase?restoreGuardReason(phase,'not-refused'):'storage-refusal-not-enforced');
+}
+async function helperInventory(candidate) {
+  const readback=()=>Error('storage-restore-helper-inventory-unverified');
+  const raw=await candidate.inner(['container','ls','--all','--quiet','--no-trunc','--filter','label='+HELPER_LABEL]);
+  if(typeof raw!=='string')throw readback();
+  const ids=raw===''?[]:raw.split(/\r?\n/);
+  if(ids.length>16||new Set(ids).size!==ids.length||ids.some(id=>!/^[a-f0-9]{64}$/.test(id)))throw readback();
+  const entries=[];
+  for(const id of ids.sort()){
+    const raw=await candidate.inner(['container','inspect','--format',HELPER_INSPECT,id]);
+    let row;
+    try{row=JSON.parse(raw);}catch{throw readback();}
+    if(row?.id!==id||typeof row.label!=='string'||!/^system-storage-(?:restore|harvest)-[a-f0-9]{24}$/.test(row.label)||
+      row.name!=='/'+row.label||row.state!=='exited'||!Number.isInteger(row.exit)||row.exit<0||row.exit>255||
+      row.running!==false||row.paused!==false||row.restarting!==false||row.dead!==false||
+      !['','no'].includes(row.restartPolicy))throw readback();
+    entries.push([id,row.name,row.exit]);
+  }
+  return JSON.stringify(entries);
+}
+async function verifyHelperSettlement(candidate,before) {
+  if(await helperInventory(candidate)!==before)throw Error('storage-restore-helper-settlement-unverified');
 }
 async function serviceIdentity(candidate) {
   return candidate.inner(['inspect','--format','{{.Id}} {{.State.Running}} {{.RestartCount}}','system_gitlab_1']);
@@ -76,14 +114,18 @@ async function refuseMissingTarget(candidate) {
 }
 async function refuseLockedLive(candidate,operation='harvest') {
   const identity=operation==='restore'?()=>candidate.inner(['ps','-aq','--filter','name=^/system_gitlab_1$']):()=>serviceIdentity(candidate);
-  const before=await identity();
-  await candidate.inner(['exec','system_bootstrapper_1','mkdir','/state/.storage-operation-lock']);
-  // A timed-out transport does not prove that the helper stopped. Keep the
-  // fixture's barrier until the expected refusal is confirmed; the owned
-  // disposable daemon is cleaned up on failure.
+  const before=await identity(),helpers=await helperInventory(candidate);
+  // A bare directory has no owner the storage launcher can independently
+  // reconcile. Use the same owned lease as controller startup.
+  const entry=['-w','/system','system_bootstrapper_1','node',STORAGE_ENTRY];
+  const operationId=await candidate.inner(['exec',...entry,'startup-begin','1'],{timeout:null});
+  if(!/^startup-[a-f0-9]{32}$/.test(operationId))throw Error('storage-restore-lease-identity-unverified');
   await refused(candidate,'storage-operation-busy',operation);
-  await candidate.inner(['exec','system_bootstrapper_1','rmdir','/state/.storage-operation-lock']);
+  // A timed-out or unresolved helper can still start. Keep the lease until
+  // the refusal and absence of new helpers are independently verified.
+  await verifyHelperSettlement(candidate,helpers);
   if(await identity()!==before)throw Error('storage-guard-changed-live-service');
+  await candidate.inner(['exec','--env','SYSTEM_STARTUP_OPERATION='+operationId,...entry,'startup-finish'],{timeout:null});
   candidate.globalLeaseVerified=true;
 }
 function prepareCorruptSeed(seed) {
@@ -104,40 +146,56 @@ function prepareCorruptSeed(seed) {
 async function refuseInvalidRestore(candidate,base) {
   if(base!=='/recovered-data/platform')throw Error('storage-owned-root-required');
   await candidate.stage('storage-refuse-nonempty-and-corrupt-restore',async()=>{
-    const marker=base+'/gitlab/data/.storage-existing';
-    await candidate.call(['exec',candidate.daemon,'sh','-ec','printf retained > '+marker]);
-    await refused(candidate,'restore-target-not-empty','restore');
-    await candidate.call(['exec',candidate.daemon,'sh','-ec','test "$(cat '+marker+')" = retained; rm '+marker]);
-    const selected=()=>candidate.call(['exec',candidate.daemon,'readlink',SEED+'/current']);
+    const command=async(phase,action)=>{
+      try{return await action();}catch(error){
+        throw guardCommandFailure(error,phase);
+      }
+    };
+    const helpers=await command('helper-inventory',()=>helperInventory(candidate));
+    const settle=async()=>{
+      const actual=await command('helper-inventory',()=>helperInventory(candidate));
+      if(actual!==helpers)throw Error('storage-restore-helper-settlement-unverified');
+    };
+    const outer=(name,...args)=>candidate.call(['exec',candidate.daemon,name,...args]);
+    const selected=()=>command('original-seed-readback',()=>outer('readlink',SEED+'/current'));
     const current=await selected();
     if(!/^snapshots\/[A-Za-z0-9][A-Za-z0-9.-]{0,127}$/.test(current))throw Error('storage-completed-seed-required');
+    const marker=base+'/gitlab/data/.storage-existing';
+    const markerIdentity=await command('nonempty-prepare',()=>outer('sh','-ec',
+      'umask 077; set -C; test ! -e "$1"; test ! -L "$1"; printf retained > "$1"; stat -c %d:%i -- "$1"','sh',marker));
+    if(!/^[0-9]+:[0-9]+$/.test(markerIdentity))throw Error('storage-restore-nonempty-identity-unverified');
+    await refused(candidate,'restore-target-not-empty','restore',undefined,'nonempty');
+    await settle();
+    await command('nonempty-readback',()=>outer('sh','-ec',
+      'test -f "$1"; test ! -L "$1"; test "$(stat -c %d:%i -- "$1")" = "$2"; test "$(cat -- "$1")" = retained; rm -- "$1"',
+      'sh',marker,markerIdentity));
 
     // A published Seed can share file inodes across generations and verifies
     // nanosecond timestamps. The negative probe owns a separate tiny Seed.
-    const seed=await candidate.call(['exec',candidate.daemon,'mktemp','-d',MOUNT+'/.candidate-corrupt-seed.XXXXXX']);
+    const seed=await command('isolated-prepare',()=>outer('mktemp','-d',MOUNT+'/.candidate-corrupt-seed.XXXXXX'));
     if(!/^\/external-seed\/\.candidate-corrupt-seed\.[A-Za-z0-9]{6}$/.test(seed))throw Error('storage-owned-root-required');
+    const seedIdentity=await command('isolated-prepare',()=>outer('stat','-c','%d:%i','--',seed));
+    if(!/^[0-9]+:[0-9]+$/.test(seedIdentity))throw Error('storage-restore-isolated-identity-unverified');
     const image='candidate-gitlab:under-test';
-    const imageId=await candidate.inner(['image','inspect','--format','{{.Id}}',image]);
+    const imageId=await command('isolated-prepare',()=>candidate.inner(['image','inspect','--format','{{.Id}}',image]));
     if(!/^sha256:[a-f0-9]{64}$/.test(imageId))throw Error('seed-image-identity-mismatch');
-    const generation=await candidate.inner(['run','--rm','--pull','never','--network','none','--read-only','--entrypoint','node',
+    const generation=await command('isolated-prepare',()=>candidate.inner(['run','--rm','--pull','never','--network','none','--read-only','--entrypoint','node',
       '--mount','type=bind,src='+seed+',dst=/seed','--env','GITLAB_IMAGE='+image,'--env','GITLAB_IMAGE_ID='+imageId,
-      'system-candidate:under-test','-e','('+prepareCorruptSeed.toString()+')(process.argv[1]);','/seed']);
+      'system-candidate:under-test','-e','('+prepareCorruptSeed.toString()+')(process.argv[1]);','/seed']));
     if(!/^g-[a-f0-9]{32}-[A-Za-z0-9]{6}$/.test(generation))throw Error('storage-completed-seed-required');
-    await candidate.inner(['exec','--env','SEED_DIR='+seed,'-w','/system','system_bootstrapper_1','node',
-      '/system/dist/modules/storage/entry.js','launch','restore','--check-only'],{timeout:null});
+    await command('isolated-check',()=>candidate.inner(['exec','--env','SEED_DIR='+seed,'-w','/system','system_bootstrapper_1','node',
+      STORAGE_ENTRY,'launch','restore','--check-only'],{timeout:null}));
+    await settle();
     const proof=seed+'/snapshots/'+generation+'/srv/gitlab/config/.storage-acceptance-proof';
-    await candidate.call(['exec',candidate.daemon,'sh','-ec','printf corrupt > "$1"','sh',proof]);
-    await refused(candidate,'seed-payload-invalid','restore',seed);
-
-    // The helper can report a payload refusal before its removal is confirmed.
-    // Keep the sibling for owned-daemon cleanup if any worker remains.
-    const helpers=await candidate.inner(['container','ls','--all','--quiet',
-      '--filter','label=org.system-bootstrapper.storage-operation']);
-    if(helpers!=='')throw Error('storage-refusal-not-enforced');
-    await candidate.call(['exec',candidate.daemon,'rm','-rf',seed]);
-    await candidate.call(['exec',candidate.daemon,'sh','-ec',
-      'test -z "$(ls -A '+base+'/gitlab/data)"; test ! -e '+base+'/gitlab/data/.system-bootstrapper-restore-incomplete']);
+    await command('isolated-corrupt',()=>outer('sh','-ec','printf corrupt > "$1"','sh',proof));
+    await refused(candidate,'seed-payload-invalid','restore',seed,'corrupt');
+    await settle();
+    await command('live-readback',()=>outer('sh','-ec',
+      'test -d "$1"; test ! -L "$1"; contents=$(ls -A -- "$1"); test -z "$contents"; test ! -e "$1/.system-bootstrapper-restore-incomplete"','sh',base+'/gitlab/data'));
     if(await selected()!==current)throw Error('storage-completed-seed-required');
+    await command('isolated-cleanup',()=>outer('sh','-ec',
+      'test -d "$1"; test ! -L "$1"; test "$(stat -c %d:%i -- "$1")" = "$2"; rm -rf -- "$1"; test ! -e "$1"; test ! -L "$1"',
+      'sh',seed,seedIdentity));
     candidate.invalidRestoreGuardVerified=true;
   });
 }
