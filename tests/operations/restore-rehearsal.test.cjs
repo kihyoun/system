@@ -113,7 +113,10 @@ function fixture(t, mode) {
       assert.equal(args[0], '--host=unix:///var/run/docker.sock');
       const argv = args.slice(1);
       commands.push(argv.slice(0, 2).join(' '));
-      if (argv[0] === 'image') return imageId;
+      if (argv[0] === 'image') {
+        if (mode === 'image-inspect') throw nativeFailure;
+        return imageId;
+      }
       if (argv[1] === 'create') {
         name = argv[argv.indexOf('--name') + 1];
         assert.equal(argv.at(-1), imageId);
@@ -279,6 +282,14 @@ test('restore rehearsal reports a safe phase and retained workspace for each fai
     t.skip('requires namespace root and numeric ownership');
     return;
   }
+  const preflight = fixture(t, 'image-inspect');
+  await assert.rejects(preflight.worker.verify(preflight.options), (error) => {
+    assert.equal(error.message, 'restore-rehearsal-failed-at-verify-pair');
+    assert.equal(error.cause, preflight.nativeFailure);
+    return true;
+  });
+  assert.deepEqual(preflight.commands, ['image inspect']);
+  assert.deepEqual(fs.readdirSync(preflight.work), []);
   for (const [mode, phase] of [
     ['copy', 'restore-files'],
     ['start', 'start-isolated-gitlab'],
@@ -292,6 +303,7 @@ test('restore rehearsal reports a safe phase and retained workspace for each fai
       (error) => {
         assert.equal(error.message, 'restore-rehearsal-failed-at-' + phase);
         assert.equal(error.cause, f.nativeFailure);
+        assert.equal(error.uncertain, mode === 'uncertain-readiness');
         return true;
       },
     );
@@ -321,6 +333,7 @@ test('uncertain cleanup retains the workspace and the original restore rehearsal
     assert(error instanceof AggregateError);
     assert.equal(error.message, 'restore-rehearsal-cleanup-unconfirmed');
     assert.equal(error.cause, f.nativeFailure);
+    assert.equal(error.uncertain, true);
     assert.equal(error.errors[0], f.nativeFailure);
     assert.equal(error.errors[1].message, 'restore-rehearsal-cleanup-unconfirmed');
     return true;

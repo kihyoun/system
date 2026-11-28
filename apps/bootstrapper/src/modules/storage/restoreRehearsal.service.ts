@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
+import { uncertainFailure } from '../../common/runtime/operationError';
 import { ProcessFailure } from '../../common/runtime/process';
 import { readRecordFile } from './backupRecord';
 import { assertNoNestedSeedMount, durableDirectory, seedDirectory } from './manifest';
@@ -12,7 +13,7 @@ import {
   selectRehearsal,
   type RehearsalInput,
 } from './rehearsalInput';
-import { requireValue } from './types';
+import { requireValue, StorageError } from './types';
 
 const rehearsalProcess = Symbol('RESTORE_REHEARSAL_PROCESS');
 const label = 'org.system-bootstrapper.restore-rehearsal';
@@ -26,7 +27,9 @@ type RehearsalPhase =
   | 'verify-restored-gitlab-data';
 
 function failedAt(phase: RehearsalPhase, cause: unknown) {
-  return new Error('restore-rehearsal-failed-at-' + phase, { cause });
+  return new StorageError('restore-rehearsal-failed-at-' + phase, uncertainFailure(cause), {
+    cause,
+  });
 }
 
 const readyProbe = [
@@ -148,9 +151,14 @@ export class RestoreRehearsalService {
       timeout: number | null = 15000,
       data?: string,
     ) => execute('docker', ['--host=' + dockerHost, ...args], timeout, active, data);
-    const imageId = (
-      await docker(['image', 'inspect', '--format', '{{.Id}}', pair.seed.gitlabImage])
-    ).trim();
+    let imageId: string;
+    try {
+      imageId = (
+        await docker(['image', 'inspect', '--format', '{{.Id}}', pair.seed.gitlabImage])
+      ).trim();
+    } catch (error) {
+      throw failedAt('verify-pair', error);
+    }
     requireValue(imageId === pair.seed.gitlabImageId, 'seed-image-identity-mismatch');
     const { directory, stat } = privateWorkspace(input.work, name);
     let id: string | undefined;
@@ -355,10 +363,15 @@ export class RestoreRehearsalService {
         );
         requireValue(!found.trim(), 'restore-rehearsal-cleanup-unconfirmed');
       } catch (error) {
-        throw new AggregateError(
-          [...(failure ? [failure] : []), error],
-          'restore-rehearsal-cleanup-unconfirmed',
-          { cause: failure ?? error },
+        throw Object.assign(
+          new AggregateError(
+            [...(failure ? [failure] : []), error],
+            'restore-rehearsal-cleanup-unconfirmed',
+            {
+              cause: failure ?? error,
+            },
+          ),
+          { uncertain: true },
         );
       }
     }
