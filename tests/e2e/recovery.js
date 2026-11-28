@@ -527,8 +527,9 @@ async function selectedRestore(candidate,input) {
     if(result?.operation!==input.pairDescriptor.operation || result.configurationSha256!==input.configHash || result.manifestSha256!==input.pairDescriptor.seed.manifestSha256 ||
       result.ready!==true || result.data?.revisionVerified!==true || !(result.data.mergeRequests>0) || !(result.data.runners>0))throw Error('selected-recovery-data-unverified');
     if(result.gitlabImageId!==input.pairDescriptor.seed.gitlabImageId)throw Error('selected-recovery-image-mismatch');
-    candidate.evidence.selectedRestore={configurationSha256:result.configurationSha256,manifestSha256:result.manifestSha256,
-      gitlabImageId:result.gitlabImageId,ready:true,revisionVerified:true};
+    candidate.evidence={...candidate.evidence,selectedRestore:{
+      configurationSha256:result.configurationSha256,manifestSha256:result.manifestSha256,
+      gitlabImageId:result.gitlabImageId,ready:true,revisionVerified:true}};
   } catch(error) {
     primary=error;
     throw error;

@@ -24,11 +24,16 @@ function selectedPairFixture(t){
   const result={operation:input.pairDescriptor.operation,configurationSha256:input.configHash,
     manifestSha256:seed.manifestSha256,gitlabImageId:seed.gitlabImageId,ready:true,
     data:{revisionVerified:true,mergeRequests:1,runners:1}};
-  const candidate={id:'a'.repeat(24),daemon:'owned-daemon',deadline:200000,now:()=>0,
-    stage:Candidate.prototype.stage,checkpoint(){},results:[],evidence:{},
-    async call(args,options){calls.push({args,options});},
-    async inner(args,options){calls.push({args,options});return JSON.stringify(result);}
-  };
+  const digest='sha256:'+'a'.repeat(64);
+  const candidate=new Candidate({daemonImage:'docker:dind@'+digest,restore:input,
+    example:fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8'),
+    images:Object.fromEntries(['candidate','wizard','gitlab','runner','nginx'].map(role=>[role,{id:digest,archive:path.join(input.directory,role)}]))},
+  {now:()=>0,docker(args,options){
+    calls.push({args,options});
+    if(args[3]==='docker'&&args[4]==='run')return JSON.stringify(result);
+    return '';
+  }});
+  candidate.daemon='a'.repeat(64);
   const run=()=>candidate.stage('selected-pair-isolated-restore',()=>recovery.selectedRestore(candidate,input));
   return {input,candidate,calls,result,run};
 }
@@ -36,7 +41,7 @@ function selectedPairFixture(t){
 test('selected restore preserves a confirmed primary rejection when exact input cleanup also fails',async t=>{
   const {candidate,calls,run}=selectedPairFixture(t);
   const reason='restore-rehearsal-failed-at-verify-pair',secret='private-selected-restore-cleanup';
-  const original=candidate.call;
+  const original=candidate.call.bind(candidate);
   candidate.call=async(args,options)=>{
     await original(args,options);
     if(args[2]==='rm')throw Object.assign(Error(secret),{systemCode:'EACCES'});
@@ -102,14 +107,28 @@ test('selected restore records only exact compiled CLI marks on a confirmed exit
 
 test('selected restore keeps existing private mounts, evidence and exact input permissions',async t=>{
   const {candidate,run,calls,result}=selectedPairFixture(t);
+  const prior=Object.freeze({backupObserverDisconnectVerified:true});
+  candidate.evidence=prior;
   await run();
   const target='/candidate-restore-check-'+candidate.id;
-  const [{args:verify}]=calls.filter(({args})=>args[0]==='run');
+  const [{args:verify}]=calls.filter(({args})=>args[3]==='docker');
+  assert.deepEqual(verify.slice(0,5),['exec','-i',candidate.daemon,'docker','run']);
   assert(verify.includes('--read-only')&&verify.includes('type=bind,src='+target+'/inputs,dst=/chosen-inputs,readonly'));
   assert.deepEqual(calls.find(({args})=>args[2]==='chmod').args,
     ['exec',candidate.daemon,'chmod','600',target+'/inputs/pair.json',target+'/inputs/backup.zip']);
   assert.deepEqual(candidate.evidence.selectedRestore,{configurationSha256:result.configurationSha256,
     manifestSha256:result.manifestSha256,gitlabImageId:result.gitlabImageId,ready:true,revisionVerified:true});
+  assert.equal(candidate.evidence.backupObserverDisconnectVerified,true);
+  assert.notEqual(candidate.evidence,prior);
+});
+
+test('selected restore records its first evidence on a fresh Candidate',async t=>{
+  const {candidate,run,result}=selectedPairFixture(t);
+  assert.equal(candidate.evidence,undefined);
+  await run();
+  assert.deepEqual(candidate.evidence,{selectedRestore:{configurationSha256:result.configurationSha256,
+    manifestSha256:result.manifestSha256,gitlabImageId:result.gitlabImageId,ready:true,revisionVerified:true}});
+  assert.deepEqual(candidate.results,[{name:'selected-pair-isolated-restore',status:'passed',milliseconds:0}]);
 });
 
 function original() {
