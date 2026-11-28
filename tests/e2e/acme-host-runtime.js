@@ -100,13 +100,20 @@ async function runCommand(raw, dependencies = {}) {
   try {
     await run(JSON.parse(raw), {...dependencies, markPhase(next) { phase = next; }});
   } catch (error) {
-    const child = error?.[cleanupUnconfirmed] ? error.cause : error;
+    const operation = error?.[cleanupUnconfirmed] ? error.cause : error;
+    const combined = operation instanceof AggregateError &&
+      operation.message === 'certificate-renewal-and-lease-cleanup-failed';
+    const releaseFailed = combined || operation?.message === 'certificate-lease-owner-changed' ||
+      operation?.message === 'certificate-lease-cleanup-failed';
+    const child = combined ? operation.cause : operation;
     const native = child?.name === 'ProcessFailure';
     if (native && child.failureKind === 'cancelled') return outcome(codes.canceled);
-    if (error?.[cleanupUnconfirmed] || (native && child.uncertain)) return outcome(codes.unconfirmed);
     const exit = child?.status;
     const settled = native && child.spawned && child.failureKind === 'nonzero-exit' &&
       child.uncertain === false && child.signal === null && Number.isInteger(exit) && exit > 0 && exit <= 255;
+    if (error?.[cleanupUnconfirmed] || releaseFailed || (native && child.uncertain)) {
+      return outcome(codes.unconfirmed, settled ? exit : 1);
+    }
     if (phase === 'certbot' && settled && exit === 1) return outcome(codes.refused, exit);
     return outcome(codes[phase], settled ? exit : 1);
   }

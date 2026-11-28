@@ -130,7 +130,7 @@ test('native host integration holds the real lease through Certbot hook, private
   const lineage=path.join(root,'etc/letsencrypt/live/recovery-fixture');
   fs.writeFileSync(path.join(lineage,'fullchain.pem'),'actual-certbot-output');fs.writeFileSync(path.join(lineage,'privkey.pem'),'actual-private-key');
   const lock=path.join(state,'.system-bootstrapper-certificate-lock'),marker=path.join(state,'.fixture-deploy-fired');
-  const calls=[];let fail=false,fire=true,certbotError,publishError;
+  const calls=[];let fail=false,fire=true,obstructRelease=false,certbotError,publishError;
   const native={async run(binary,args,options){
     assert.equal(binary,'docker');assert(fs.existsSync(lock),'native service lease must protect Certbot and deploy hook');calls.push(args);
     assert(options.signal instanceof AbortSignal);
@@ -138,6 +138,7 @@ test('native host integration holds the real lease through Certbot hook, private
       assert(args.includes('acme-certbot:under-test'));assert(args.includes('REQUESTS_CA_BUNDLE=/fixture-tools/pebble.minica.pem'));
       assert(args.includes(paths.webroot+':'+paths.webroot));assert(args.includes('--deploy-hook'));
       assert(!args.includes('--no-verify-ssl'));assert(!args.includes('--dry-run'));
+      if(obstructRelease)fs.writeFileSync(path.join(lock,'retained-owner'),'fixture');
       if(fail)throw certbotError||Error('real-validation-failed');
       if(fire)fs.writeFileSync(marker,'');return 'Certbot completed';
     }
@@ -192,6 +193,19 @@ test('native host integration holds the real lease through Certbot hook, private
   publishError=undefined;
   assert.equal(await runCommand(JSON.stringify(input),dependencies),undefined);
   assert(!fs.existsSync(lock));assert(!fs.existsSync(dependencies.selector));
+  obstructRelease=true;
+  for(const [fault,diagnostic,exit] of [
+    [managed(1),'acme-native-outcome-unconfirmed',1],
+    [managed(125),'acme-native-outcome-unconfirmed',125],
+    [managed(1,'cancelled',true),'canceled-or-overall-timeout',1],
+    [undefined,'acme-native-outcome-unconfirmed',1],
+  ]){
+    certbotError=fault;fail=Boolean(fault);
+    await diagnose(diagnostic,exit);
+    assert.equal(fs.readFileSync(path.join(lock,'retained-owner'),'utf8'),'fixture');
+    fs.unlinkSync(path.join(lock,'retained-owner'));
+    fs.rmdirSync(lock);
+  }
 });
 test('candidate ACME transport accepts only a complete fixed marker on confirmed process failure',async t=>{
   const f=fixture(t),x=owners(f),bin=path.join(f.directory,'bin');
