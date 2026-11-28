@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { checkoutResource } from '../../common/runtime/checkoutLayout';
+import { checkoutResource, hasNestedSource } from '../../common/runtime/checkoutLayout';
 import { sourceBootstrapperRoot } from '../../common/runtime/installationPaths';
 import { Injectable } from '@nestjs/common';
 import { ManagedChildProcess, type LifecycleProcess } from '../../common/runtime/managedChild';
@@ -22,6 +22,14 @@ export class CandidateRuntimeService {
 
     const run = (binary: string, args: string[], cwd = root, inherit = true) =>
       this.process.run(binary, args, { cwd, env: environment, signal, timeout: null, inherit });
+
+    if (hasNestedSource(root)) {
+      await run(process.execPath, [
+        path.join(root, 'tests/e2e/acme-host-runtime.js'),
+        '--check-runtime',
+      ]);
+    }
+
     for (const script of ['format:check', 'lint', 'check']) {
       await run('npm', ['run', script], sourceBootstrapperRoot(root));
     }

@@ -4,6 +4,17 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
+
+function loadRuntime(layout) {
+  if (layout !== 'controller' && layout !== 'checkout') throw Error('Invalid ACME runtime layout.');
+  const root = path.resolve(__dirname, '../..');
+  const runtime = layout === 'controller' ? root : path.join(root, 'apps/bootstrapper');
+  const {NestFactory} = require(path.join(runtime, 'node_modules/@nestjs/core'));
+  const {HostCertificateService} = require(path.join(runtime, 'dist/modules/host-bootstrap/certificate.service.js'));
+  const {ManagedChildProcess} = require(path.join(runtime, 'dist/common/runtime/managedChild.js'));
+  return {NestFactory, HostCertificateService, ManagedChildProcess};
+}
+
 function basePaths(base){
   if(!['/candidate-data/platform','/recovered-data/platform'].includes(base))throw Error('acme-owned-data-root-required');
   return {base,parent:path.posix.dirname(base),state:base+'/host/letsencrypt',tools:base+'/acme-test-tools',webroot:base+'/ssl/acme-http01'};
@@ -14,9 +25,7 @@ async function run(input, dependencies = {}) {
       !Array.isArray(input.args) || input.args.some(value => typeof value !== 'string' || /[\0\r\n]/.test(value)))
     throw Error('Invalid isolated ACME host input.');
   const selectedPaths = basePaths(input.base), paths = dependencies.paths || selectedPaths;
-  const {NestFactory} = require('../../apps/bootstrapper/node_modules/@nestjs/core');
-  const {HostCertificateService} = require('../../apps/bootstrapper/dist/modules/host-bootstrap/certificate.service');
-  const {ManagedChildProcess} = require('../../apps/bootstrapper/dist/common/runtime/managedChild');
+  const {NestFactory, HostCertificateService, ManagedChildProcess} = loadRuntime(dependencies.runtimeLayout ?? 'checkout');
   const native = dependencies.native || new ManagedChildProcess();
   const checkout = dependencies.checkout || '/system';
   const selector = dependencies.selector || '/tmp/acme-persistence.env';

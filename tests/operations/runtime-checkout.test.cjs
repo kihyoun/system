@@ -82,18 +82,30 @@ test('candidate image checks the installed package manifest against this build b
   write('apps/bootstrapper/package.json', manifest);
   const calls = [];
   const service = new CandidateRuntimeService({
-    async run(binary, args) {
-      calls.push(binary);
+    async run(binary, args, options) {
+      calls.push({ binary, args, options });
       if (args[0] === '--version') return binary === 'npm' ? '11.19.1' : 'v24.22.0';
       return '';
     },
   });
-  const check = () => service.check(root, {});
+  const signal = new AbortController().signal;
+  const check = () => service.check(root, {}, signal);
   await assert.rejects(check, /candidate-runtime-package-mismatch/);
   write('package.json', '{"name":"@systembootstrapper/cli","version":"2.0.1"}\n');
   await assert.rejects(check, /candidate-runtime-package-mismatch/);
   assert.deepEqual(calls, []);
   write('package.json', manifest);
   await check();
-  assert(calls.includes('npm') && calls.includes('docker'));
+  const adapter = path.join(root, 'tests/e2e/acme-host-runtime.js');
+  assert.deepEqual(calls[0], {
+    binary: process.execPath,
+    args: [adapter, '--check-runtime'],
+    options: { cwd: root, env: {}, signal, timeout: null, inherit: true },
+  });
+  assert(calls.some(call => call.binary === 'npm') && calls.some(call => call.binary === 'docker'));
+
+  fs.unlinkSync(path.join(root, 'apps/bootstrapper/package.json'));
+  calls.length = 0;
+  await check();
+  assert(!calls.some(call => call.args.includes(adapter)));
 });
