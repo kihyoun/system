@@ -31,6 +31,49 @@ test('help and version work without host tools, configuration or services', () =
   assert.equal(version.stdout, require('../../apps/bootstrapper/package.json').version + '\n');
 });
 
+test('Backup group help works without resolving an installed host', async () => {
+  const args = ['backup', '--help'];
+  const help = run(args);
+  assert.equal(help.status, 0, help.stderr);
+  assert.equal(help.stderr, '');
+  for (const line of [
+    'system-bootstrapper backup [start] [--wait] [--json]',
+    'system-bootstrapper backup status [ID] [--json]',
+    'system-bootstrapper backup export ID --output /absolute/file.zip [--json]',
+    'system-bootstrapper backup sync ID --destination SSH_ALIAS:TARGET [--json]',
+    'system-bootstrapper backup verify-restore --configuration /absolute/file.zip',
+    '--descriptor /absolute/pair.json --seed /absolute/seed --work-dir /absolute/work',
+    '[--project GROUP/PROJECT --commit SHA] [--json]',
+    '--checkout /absolute/source [--persistence-env /absolute/selector]',
+  ]) {
+    assert(help.stdout.includes(line), line);
+  }
+
+  const { resolveHostArguments } = require('../../apps/bootstrapper/dist/cli/main.js');
+  assert.deepEqual(await resolveHostArguments(args, () => assert.fail('help resolved a host')), args);
+  assert.deepEqual(await resolveHostArguments(['backup'], storage => {
+    assert.equal(storage, false);
+    return { checkout: '/reviewed', persistenceEnv: '/private/persistence.env' };
+  }), ['backup', '--checkout', '/reviewed', '--persistence-env', '/private/persistence.env']);
+
+  const rehearsal = run(['backup', 'verify-restore', '--help']);
+  assert.equal(rehearsal.status, 0, rehearsal.stderr);
+  assert.match(rehearsal.stdout, /verify-restore --configuration .*--descriptor .*--seed .*--work-dir /);
+  const invalid = run(['backup', '--help', '--checkout', '/nonexistent']);
+  assert.equal(invalid.status, 1);
+  assert.equal(invalid.stdout, '');
+});
+
+test('firewall help shows the required reviewed migration plan file', () => {
+  for (const args of [['firewall'], ['firewall', '--help']]) {
+    const help = run(args);
+    assert.equal(help.status, 0, help.stderr);
+    assert.equal(help.stderr, '');
+    assert.match(help.stdout, /firewall migrate --file \/absolute\/migration-plan\.json/);
+    assert.match(help.stdout, /firewall migration-plan/);
+  }
+});
+
 test('bare startup greets the user without starting an operation', () => {
   const result = run([]);
   assert.equal(result.status, 0, result.stderr);
