@@ -499,13 +499,16 @@ die exakten HTTP-/HTTPS-Weiterleitungs- und direkten Challenge-Prüfungen besteh
 abnahme verzeichnet wird. Geprüftes HTTPS verwendet die unabhängig erzeugte
 Ausstellungswurzel, geladen über den authentifizierten Teststeuerungskanal.
 
-Die tatsächliche Erneuerungs-Lease sowie Zertifikatsinstallations-/Neuladeskripte aus neuem Quellcode
-laufen in einem ausschließlich Shell verwendenden GitLab-Image-Host-Testgerüst mit echten Bind-Mounts und Mount-
-Werkzeugen. Sein einziger Clientadapter transportiert Certbot über Docker; das echte
-Certbot-Deploy-Ereignis löst den unveränderten Installations-Hook aus dem Quellcode aus. Docker-
-CLI und deren musl-Lader stammen aus dem deklarierten neuen Controller-Image. Weder alte
-Host-Programme noch Paketinstallation, Production-Pfad oder Production-Socket werden
-verwendet. Dies bildet weder systemd-Timerplanung noch öffentliches Let's Encrypt nach.
+Die Prüfung des Kandidaten-Images lädt den ACME-Adapter aus dem gepackten
+Controller. Dabei ist das Netzwerk deaktiviert und kein Docker-Socket eingebunden.
+Der Adapter lädt NestJS aus `/system/node_modules` und den Zertifikatsdienst
+des Hosts aus `/system/dist`. Bei der Plattformprüfung ruft derselbe Adapter
+den Dienst mit den Speichereinstellungen des ursprünglichen und des
+wiederhergestellten Hosts auf. Der Dienst hält die Erneuerungssperre, während
+der festgelegte Certbot-Client die HTTP-01-Challenge löst. Nach dem Deploy-Hook
+installiert der Dienst Zertifikat und privaten Schlüssel, prüft die Konfiguration
+des laufenden NGINX und lädt sie neu. Beide Hosts verwenden den privaten
+Docker-Socket, das Kontoverzeichnis und den Webroot der Testplattform.
 
 Offline-Verträge prüfen Parameter/Vertrauen, kleine Ressourcengrenzen, Eigentümerschaft, Bereinigung,
 negative Validierungsschranken und echtes HTTPS-Vertrauen/SNI. Sie belegen keine erfolgreiche

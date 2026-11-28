@@ -71,6 +71,17 @@ step that was running. Its `code` records the sanitized failure. For
 `public-upgrade-source-archive-failed`, the preparer keeps any previously
 completed archive until its replacement has been written and checksummed.
 
+For a local ACME failure, read the candidate stage and its reason. The
+candidate-image check loads the packaged adapter before platform acceptance.
+An `acme-native-input-runtime-failed` reason points to the adapter input or
+runtime setup. `acme-native-certbot-invocation-failed` identifies a client
+invocation failure. `acme-native-certbot-refused` records a confirmed client
+exit of 1. The restored-host negative test requires that refusal with the
+deliberately blocked DNS target, then verifies successful renewal after DNS
+is restored. The deploy-marker and publish/reload reasons identify failures
+after Certbot returns. An unconfirmed outcome requires inspection of the owned
+candidate and its cleanup receipt.
+
 For a failed native firewall stage, the candidate's `results.json` identifies
 whether owner validation, archive loading, image identity verification, the module
 check, namespace verification or the host reboot failed. The read-only module check has a

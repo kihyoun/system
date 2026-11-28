@@ -476,13 +476,15 @@ pass the exact HTTP/HTTPS redirect and direct challenge checks before renewal
 acceptance is recorded. Verified HTTPS uses the independently generated
 issuance root fetched over the authenticated fixture control channel.
 
-The actual fresh-source renewal lease and certificate installation/reload scripts
-run in a shell-only GitLab-image host harness with real bind mounts and mount
-utilities. Its sole client adapter transports Certbot through Docker; the real
-Certbot deploy event triggers the unchanged source installation hook. The Docker
-CLI and its musl loader come from the declared fresh controller image. No old
-host executable, package installation, Production path or Production socket is
-used. This does not emulate systemd timer scheduling or public Let's Encrypt.
+The candidate-image check loads the ACME adapter from the packaged Controller
+with its network disabled and no Docker socket. The adapter loads NestJS from
+`/system/node_modules` and the host certificate service from `/system/dist`.
+During platform acceptance the same adapter calls that service with the original
+and restored storage selections. The service holds the renewal lease while the
+pinned Certbot client solves the HTTP-01 challenge. After the deploy hook runs,
+the service installs the certificate and private key, checks the running NGINX
+configuration and reloads it. Both hosts use the disposable platform's private
+Docker socket, account directory and webroot.
 
 Offline contracts verify inputs/trust, tiny resource bounds, ownership, cleanup,
 negative-validation gating and real HTTPS trust/SNI. They do not establish a passed

@@ -23,7 +23,7 @@
   "ci-cleanup": "35a3db3c0af231411daf5e16aaa27e22dfc4013c954db573b30fd9496796ba05",
   "recovery": "b8cbd252a8206bb978e29cc2e172878ec19afcb12ad673ab98a347f474943825",
   "storage": "7297fea7e5217adb813e72b1b98e7d6a7a03d4808fa39430e6d17ff3bb66e566",
-  "seed-recovery": "b29db80dfbfdcf362e9cd0f3bc6ca091af63b3c1eeb214107181ebf7425b406e",
+  "seed-recovery": "25da6d5be0b70db604a20ca4deeb98b94af0127a9249dfef546cda4cf60fe495",
   "coordinated-backup": "a268fd8ab264cb21214103a0571f28179968d452d98272797a74873332f389a3",
   "evolution": "bc5b8413f37afd548060b5a326ab4c315f4515449bdbfa404ec328d9a4cfd750",
   "git-mirror": "5be369ee2b4e4a610e2f986b1f3d406748ce32e1cffe78747cec3f234bf4c5f2",
@@ -41,7 +41,7 @@
   "development-previews": "b160e068d523f3533d36533f116d4edeeb4f735cf9aa436773e0f2cacad45210",
   "controller-reference": "c20dfb80ad745d8e6103bf9721177cf0bd1aaa58d7c485f3ac7a3867bea238a0",
   "verification": "da0be19f02e2f3dad2cd01245953bf9f970f85db674c66c9a47ef6efe80de63f",
-  "candidate-testing": "04cd2a50a8710e7fa0e6edaa94cff70edd686aedee1f1c85241ca78960c83156",
+  "candidate-testing": "0c1c68903976e40cb19c7c68ecef4eee4a55595bc9c222f55ed95dd818d08fb3",
   "guided-preview-acceptance": "01b2b0ab0c00514148d2b2219f7c5a13263b73e7675e87843968d2d6ab6ee63a",
   "host-firewall": "669d7a7ce290094ef458630c5698ac8c01a65a88029ea7b49fe8c785179a8011"
 }

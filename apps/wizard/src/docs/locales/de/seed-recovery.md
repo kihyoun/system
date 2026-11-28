@@ -184,6 +184,14 @@ daemonverwalteter Hilfscontainer, alle GitLab-Stopp- oder Übertragungsvorgänge
 Erneuerungen beendet sind, bevor Sie GitLab wieder aufnehmen oder eine eigene veraltete
 Sperre entfernen. Erheben Sie kein Zwischenverzeichnis `.harvest-*` zu `current` .
 
+Kann die Erneuerung das Ende der Certbot-Prozessgruppe nicht bestätigen, bleibt
+die Zertifikatssperre bestehen. Ein weiterer Erneuerungs-, Sicherungs- oder
+Wiederherstellungsversuch trifft auf die belegte Sperre. Prüfen Sie vor dem
+Aufheben einer verwaisten Sperre, ob Certbot und sein Deploy-Hook beendet sind
+und wem die Sperre gehört. Schlägt die Bereinigung nach einem Certbot-Fehler
+fehl, prüfen Sie beide Fehler. Ein ausgetauschtes Sperrverzeichnis bleibt für
+seinen aktuellen Besitzer bestehen.
+
 ### Seed-Integrität und Aufbewahrung
 
 Harvest prüft die vorherige verwaltete Generation, bevor es unveränderte

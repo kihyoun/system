@@ -162,6 +162,13 @@ begin later. Verify that the launcher, daemon-owned helper, any GitLab stop or
 transfer, and any renewal have ended before resuming GitLab or clearing an owned
 stale lease. Do not promote a `.harvest-*` staging directory to `current`.
 
+If renewal cannot confirm that the Certbot process group has stopped, it
+retains the certificate lease. A second renewal, backup or restore then finds
+the lease occupied. Confirm that Certbot and its deploy hook have stopped and
+identify the holder before clearing a stale lease. If cleanup fails after a
+Certbot error, inspect both failures. A changed lease directory stays in place
+for its current holder.
+
 ### Seed integrity and retention
 
 Harvest verifies the previous managed generation before using it to share unchanged
