@@ -90,9 +90,18 @@ Save the selected live storage's private `configuration/.firewall` directory
 when moving the installation; retain its root ownership and restrictive modes.
 Reuse that state when provisioning the replacement host. On reboot the
 checkpoint restores unexpired bans with their original deadlines. Adjusting ban
-duration affects future bans. The refresh timer and orderly shutdown provide
-checkpoints; an abrupt loss can discard changes made since the last successful
-checkpoint. Avoid relying on firewall state for authentication or recovery.
+duration affects future bans. The refresh timer and orderly shutdown save
+checkpoints. The timer targets its first refresh 15 seconds after boot and
+later refreshes 15 seconds after the previous refresh service finishes.
+Actual start times depend on systemd timer accuracy. An abrupt loss can
+discard changes made since the last successful checkpoint. Avoid relying on
+firewall state for authentication or recovery.
+
+If a ban or unban command reports `firewall-state-busy`, it could not acquire
+the state lock and changed no bans. If a long refresh holds the lock, wait for
+the refresh to finish before retrying the rejected command. If the command's
+outcome is unclear, check `system-bootstrapper firewall banned` before deciding
+whether to retry.
 
 Blocked packets are kernel counters. Unique blocked IPs are addresses observed
 in the rolling 24-hour set. Active bans count each address once, even if it
