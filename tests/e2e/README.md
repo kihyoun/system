@@ -594,17 +594,31 @@ The original v2 candidate first runs `fresh-quickstart-prebuilt-first-access`
 inside its existing private daemon, before the configured platform starts.
 The stage checks the accepted npm artifact and the exact Git source tree,
 then invokes the packaged Quickstart and CLI registration commands. A separate
-mounted filesystem provides empty live storage. The private loopback registry
-serves actual digest-addressed manifests for the prepared Controller and Wizard
-images. The installer pulls both through Docker, starts the real containers and
-checks their image IDs and the versions served through the first-access NGINX
-routes. It authenticates with the generated local credentials, confirms no
-configuration is saved, and verifies the authenticated suggestions endpoint.
+mounted filesystem provides empty live storage. The carrier binds the workspace
+with `bind-recursive=disabled` and binds the selected media separately. Storage
+validation therefore sees exactly one mount at the selected path. The private
+loopback registry serves actual digest-addressed manifests for the prepared
+Controller and Wizard images. The installer pulls both through Docker, starts
+the real containers and checks their image IDs and the versions served through
+the first-access NGINX routes. It authenticates with the generated local
+credentials, confirms no configuration is saved, and verifies the authenticated
+suggestions endpoint.
 Compose builds are disabled, and the image inventory and build cache are
 checked against the initial state. The fixture removes its own containers,
 storage and image references and verifies the prior daemon inventory before
 the configured platform starts. The native result is recorded in
 `evidence.freshQuickstart` in the original run.
+
+During installation, the report uses `fresh-quickstart-install-<operation>-failed`
+only for an exact allowlisted error in the primary cause chain or a matching
+failure from an allowlisted native command. For example,
+`fresh-quickstart-install-storage-selection-failed` identifies storage selection
+and `fresh-quickstart-install-start-platform-failed` identifies platform startup.
+Other install errors report `fresh-quickstart-install-failed`. An outer failure
+without a recognized reason uses the recorded fixture phase when available and
+`fresh-quickstart-native-failed` otherwise. If cleanup also fails, the report
+keeps the primary reason and sets `fixtureCleanup` to `unverified`. When cleanup
+is the only failure, the report uses `fresh-quickstart-cleanup-unverified`.
 
 This rehearsal starts at the Quickstart's packaged Node handoff. It uses a
 local Git transport and registry, with fixture providers for Ubuntu preflight,
