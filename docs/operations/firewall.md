@@ -214,9 +214,12 @@ networkless container using its private test disk.
 offline x86-64 QEMU guest. Use a Linux verifier with QEMU and its BIOS,
 `e2fsprogs` with libarchive support, GNU tar with XZ support, Node and two CPU slots. The check starts
 one VM at a time with 896 MiB of memory and a private sparse 2 GiB disk. It
-boots twice, with an eight-minute first boot and a five-minute second boot limit.
-Allocate the same runner
-lease used for other guest checks on that verifier. The guest has no virtual NIC,
+boots twice within a shared 13-minute limit. The first boot has four minutes to
+reach its next verified milestone and the second boot has three. Each new
+milestone restarts that boot's inactivity timer. Repeated messages leave the
+timer running. On failure, the report identifies the boot, the last verified
+milestone, and whether the inactivity timer or the combined limit expired.
+Allocate the same runner lease used for other guest checks on that verifier. The guest has no virtual NIC,
 shared host filesystems or Docker socket. It creates its own veth link and uses
 only documentation addresses for the permitted TCP health connections.
 

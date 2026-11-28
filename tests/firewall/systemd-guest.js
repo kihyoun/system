@@ -6,13 +6,13 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync, spawnSync } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '../..');
 const guestTest = '/opt/firewall-fixture/systemd-workflow.js';
 const guestState = '/var/lib/system-bootstrapper/firewall-fixture';
-const firstBootTimeout = 480_000;
-const secondBootTimeout = 300_000;
+const totalBootBudgetMs = 780_000;
+const bootIdleMs = { first: 240_000, second: 180_000 };
 const rebootMarker = 'firewall-systemd-guest-rebooting';
 const milestones = {
   first: ['first-boot-started', 'offline-packages-installed', 'enforcing-while-waiting-for-gitlab-logs',
@@ -21,14 +21,11 @@ const milestones = {
   second: ['second-boot-started', 'reboot-services-ready', 'reboot-history-and-native-unban-verified'],
 };
 const proofFormat = 'system-firewall-host-reboot-v1';
-const proofFields = ['freshSshGuard', 'nativeUfw', 'nativeFail2Ban', 'successorRuntime',
-  'rejectedRuntimeRolledBack', 'restarted', 'rebooted', 'originalBanExpiry', 'whitelistPreserved',
-  'permittedHealth', 'timerContention'];
 
 const failureCode = (phase, outcome, milestone) => 'firewall-native-host-' + phase + '-boot-' + outcome + '-after-' + milestone;
 const failureLine = code => 'Firewall systemd guest boot failure: ' + code;
 const bootFailureCodes = Object.freeze(Object.fromEntries(Object.entries(milestones).flatMap(([phase, markers]) =>
-  ['timeout', 'failed'].flatMap(outcome => ['no-milestone', ...markers].map(marker => {
+  ['timeout', 'budget-exhausted', 'canceled', 'failed', 'termination-unconfirmed'].flatMap(outcome => ['no-milestone', ...markers].map(marker => {
     const code = failureCode(phase, outcome, marker);
     return [failureLine(code), code];
   })))));
@@ -107,16 +104,17 @@ function prepare(rootfs, input, nonce) {
   write(rootfs, '/etc/machine-id', '');
   write(rootfs, '/etc/cloud/cloud-init.disabled', '');
   write(rootfs, '/etc/systemd/system/firewall-fixture.service', [
-    '[Unit]', 'After=multi-user.target', '', '[Service]', 'Type=oneshot',
+    '[Unit]', 'After=multi-user.target', 'FailureAction=poweroff', '', '[Service]', 'Type=oneshot',
     'ExecStart=/opt/firewall-successor/node ' + guestTest,
     'StandardOutput=tty', 'StandardError=tty', 'TTYPath=/dev/ttyS0',
     'Environment=PERSISTENCE_MIN_FREE_BYTES=67108864',
-    'TimeoutStartSec=445', '',
+    // The host owns the bounded QEMU process and observes progress across both boots.
+    'TimeoutStartSec=infinity', '',
   ].join('\n'));
   const wants = guestPath(rootfs, '/etc/systemd/system/graphical.target.wants/firewall-fixture.service');
   fs.symlinkSync('../firewall-fixture.service', wants);
   write(rootfs, '/etc/systemd/system/firewall-fixture-uplink.service', [
-    '[Unit]', 'After=local-fs.target', 'Before=network-online.target',
+    '[Unit]', 'After=local-fs.target', 'Before=network-online.target', 'FailureAction=poweroff',
     'ConditionPathExists=' + guestState + '/verified-before-reboot.json', '[Service]',
     'Type=oneshot', 'ExecStart=/opt/firewall-successor/node ' + guestTest + ' --uplink', '',
   ].join('\n'));
@@ -129,19 +127,16 @@ function prepare(rootfs, input, nonce) {
   }
 }
 
-function lastMilestone(phase, output) {
-  // Only full serial lines can identify a milestone, even after a truncated boot.
-  let last = 'no-milestone';
-  for (const line of output.split(/\r?\n/).slice(0, -1)) {
-    const name = line === rebootMarker ? 'rebooting' : /^firewall-guest ([a-z-]+) at [0-9]{1,15}\.[0-9]{2}s$/.exec(line)?.[1];
-    if (milestones[phase].includes(name)) last = name;
-  }
-  return last;
+function milestoneIndex(phase, line) {
+  const name = line === rebootMarker ? 'rebooting' : /^firewall-guest ([a-z-]+) at [0-9]{1,15}\.[0-9]{2}s$/.exec(line)?.[1];
+  return milestones[phase].indexOf(name);
 }
 
 class BootFailure extends Error {
-  constructor(phase, result, output) {
-    super(failureCode(phase, result.error?.code === 'ETIMEDOUT' ? 'timeout' : 'failed', lastMilestone(phase, output)));
+  constructor(phase, result, marker) {
+    const outcome = result.outcome ?? (result.error?.code === 'ETIMEDOUT' ? 'timeout' : 'failed');
+    super(failureCode(phase, outcome, marker));
+    this.preserveWorkspace = outcome === 'termination-unconfirmed';
     const signal = os.constants.signals[result.signal];
     // Use the confirmed native exit or conventional signal exit status. A
     // timeout or missing proof is a failure even if QEMU exited with status 0.
@@ -159,20 +154,69 @@ function bootProof(phase, result) {
       if (receipt) {
         try {
           const proof = JSON.parse(receipt);
-          if (proof.format === proofFormat && proofFields.every(field => proof[field] === true)) {
-            return JSON.stringify({ format: proofFormat, ...Object.fromEntries(proofFields.map(field => [field, true])) });
-          }
+          const { firewallHostReceipt } = require('../../apps/bootstrapper/dist/modules/firewall/proof');
+          const verified = firewallHostReceipt(proof);
+          if (verified) return JSON.stringify(verified);
         } catch {
           // An incomplete or malformed receipt is an ordinary boot failure.
         }
       }
     }
   }
-  throw new BootFailure(phase, result, output);
+  const index = output.split(/\r?\n/).slice(0, -1).reduce((last, line) => Math.max(last, milestoneIndex(phase, line)), -1);
+  throw new BootFailure(phase, result, milestones[phase][index] ?? 'no-milestone');
 }
 
-function boot(input, disk, nonce, timeout, phase) {
-  const result = spawnSync(input.qemu, [
+async function runBootProcess(phase, binary, args, { cwd, env, deadline, idleMs, signal, onProgress }) {
+  const { ManagedChildProcess } = require('../../apps/bootstrapper/dist/common/runtime/managedChild');
+  const remaining = Math.ceil(deadline - performance.now());
+  if (remaining <= 0) throw new BootFailure(phase, { outcome: 'budget-exhausted' }, 'no-milestone');
+  const idle = new AbortController();
+  const idleReason = Symbol('boot-idle');
+  const cancellation = signal ? AbortSignal.any([signal, idle.signal]) : idle.signal;
+  let timer;
+  let latest = -1;
+  let partial = '';
+  function arm() {
+    clearTimeout(timer);
+    timer = setTimeout(() => idle.abort(idleReason), idleMs);
+  }
+  function observe(chunk, stream) {
+    if (stream !== 'stdout') return;
+    // The process adapter bounds both streams. Never forward arbitrary console text.
+    const lines = (partial + chunk.toString('latin1')).split('\n');
+    partial = lines.pop();
+    for (const row of lines) {
+      const index = milestoneIndex(phase, row.replace(/\r$/, ''));
+      if (index <= latest) continue;
+      latest = index;
+      arm();
+      onProgress?.(milestones[phase][index]);
+    }
+  }
+  let output;
+  arm();
+  try {
+    output = await new ManagedChildProcess().run(binary, args, {
+      cwd, env, signal: cancellation, timeout: remaining, maxBuffer: 256 * 1024, output: observe,
+    });
+  } catch (cause) {
+    let outcome = 'failed';
+    if (cause.failureKind === 'timeout') outcome = 'budget-exhausted';
+    if (cause.failureKind === 'cancelled') outcome = cancellation.reason === idleReason ? 'timeout' : 'canceled';
+    if (typeof cause.terminationConfirmed === 'function' && !cause.terminationConfirmed()) outcome = 'termination-unconfirmed';
+    const result = { outcome, status: cause.status, signal: cause.signal };
+    if (outcome !== 'failed') result.error = cause;
+    throw new BootFailure(phase, result, milestones[phase][latest] ?? 'no-milestone');
+  } finally {
+    clearTimeout(timer);
+  }
+  return bootProof(phase, { status: 0, stdout: output });
+}
+
+function boot(input, disk, nonce, phase, deadline, signal) {
+  const started = performance.now();
+  return runBootProcess(phase, input.qemu, [
     '-no-user-config', '-nodefaults', '-no-reboot', '-machine', 'pc',
     '-accel', input.accelerator === 'kvm' ? 'kvm' : 'tcg,thread=multi,tb-size=128', '-smp', '2', '-m', '896',
     '-display', 'none', '-serial', 'stdio', '-monitor', 'none', '-nic', 'none',
@@ -180,14 +224,18 @@ function boot(input, disk, nonce, timeout, phase) {
     '-smbios', 'type=1,serial=' + nonce,
     '-append', 'root=/dev/vda rw rootwait console=ttyS0 quiet panic=1 systemd.unit=graphical.target',
     '-drive', 'file=' + disk + ',format=raw,if=virtio',
-  ], { encoding: 'utf8', timeout, maxBuffer: 256 * 1024, env: {
-    PATH: process.env.PATH,
-    ...(process.env.SYSTEM_TEST_GUEST_QEMU_LIBRARIES ? { LD_LIBRARY_PATH: selected('SYSTEM_TEST_GUEST_QEMU_LIBRARIES', 'dir') } : {}),
-  } });
-  return bootProof(phase, result);
+  ], {
+    cwd: path.dirname(disk), signal, deadline, idleMs: bootIdleMs[phase],
+    onProgress: marker => console.error('firewall-guest verified ' + phase + ' ' + marker +
+      ' after ' + Math.round(performance.now() - started) + 'ms'),
+    env: {
+      PATH: process.env.PATH,
+      ...(process.env.SYSTEM_TEST_GUEST_QEMU_LIBRARIES ? { LD_LIBRARY_PATH: selected('SYSTEM_TEST_GUEST_QEMU_LIBRARIES', 'dir') } : {}),
+    },
+  });
 }
 
-function run() {
+async function run() {
   assert.equal(process.env.SYSTEM_TEST_ISOLATED, '1', 'Select isolated guest verification explicitly');
   const accelerator = process.env.SYSTEM_TEST_GUEST_ACCELERATOR || 'tcg';
   assert(['tcg', 'kvm'].includes(accelerator), 'Select either TCG or KVM for the verifier');
@@ -208,10 +256,17 @@ function run() {
   assert(!/[\x00-\x1f,]/.test(os.tmpdir()), 'Unsafe filesystem path for private guest disk');
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'firewall-systemd-guest-'));
   const nonce = 'system-firewall-' + crypto.randomBytes(16).toString('hex');
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  process.once('SIGTERM', cancel);
+  process.once('SIGINT', cancel);
+  let primaryFailure;
   try {
     const rootfs = path.join(workspace, 'root'), disk = path.join(workspace, 'root.ext4');
     const archive = path.join(workspace, 'guest-root.tar');
     fs.mkdirSync(rootfs);
+    // This directory becomes / in the guest. The private parent protects it on the verifier.
+    fs.chmodSync(rootfs, 0o755);
     prepare(rootfs, input, nonce);
     native('tar', ['--create', '--file', archive, '--numeric-owner', '--owner=0', '--group=0', '-C', rootfs, '.']);
     fs.rmSync(rootfs, { recursive: true });
@@ -219,21 +274,32 @@ function run() {
     fs.truncateSync(disk, 2 * 1024 ** 3);
     native('mkfs.ext4', ['-q', '-m', '0', '-L', 'cloudimg-rootfs', '-d', archive, disk]);
     fs.unlinkSync(archive);
-    boot(input, disk, nonce, firstBootTimeout, 'first');
-    console.log(boot(input, disk, nonce, secondBootTimeout, 'second'));
+    const deadline = performance.now() + totalBootBudgetMs;
+    await boot(input, disk, nonce, 'first', deadline, controller.signal);
+    console.log(await boot(input, disk, nonce, 'second', deadline, controller.signal));
+  } catch (error) {
+    primaryFailure = error;
+    throw error;
   } finally {
-    fs.rmSync(workspace, { recursive: true, force: true });
+    process.off('SIGTERM', cancel);
+    process.off('SIGINT', cancel);
+    if (!primaryFailure?.preserveWorkspace) {
+      try {
+        fs.rmSync(workspace, { recursive: true, force: true });
+      } catch (cleanupError) {
+        if (!primaryFailure) throw cleanupError;
+        console.error('Firewall guest workspace cleanup failed.');
+      }
+    }
   }
 }
 
 if (require.main === module) {
-  try {
-    run();
-  } catch (error) {
+  run().catch(error => {
     if (!(error instanceof BootFailure)) throw error;
     console.error(failureLine(error.message));
     process.exitCode = error.exitCode;
-  }
+  });
 }
 
-module.exports = { bootProof, bootFailureCodes };
+module.exports = { bootProof, bootFailureCodes, runBootProcess };

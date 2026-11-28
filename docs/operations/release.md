@@ -78,6 +78,13 @@ check, namespace verification or the host reboot failed. The read-only module ch
 uses the candidate's overall deadline. A Docker client timeout leaves the remote
 outcome uncertain. The candidate records the failure and cleans up its owned daemon.
 
+The offline reboot verifier reports which boot failed and its last verified
+milestone. A `timeout` reason means the guest exceeded its time to make further
+progress. A `budget-exhausted` reason means the two boots used their combined
+13 minutes. A `failed` reason covers a native failure or missing proof. A
+`termination-unconfirmed` reason retains the private workspace while the
+verifier lacks confirmation that its process has stopped.
+
 For a public upgrade, inspect `system-bootstrapper upgrade --operation status`
 with the saved plan directory. An interrupted or failed apply records
 `lastActivePhase` and, when available, a structured native failure. The CLI
