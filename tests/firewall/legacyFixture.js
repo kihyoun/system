@@ -138,10 +138,9 @@ function run() {
   }
 }
 
-// Only called by the guarded private namespace after its packet tests. The
-// foreign table is the separate fixture's existing DNAT table.
+// Only called by the guarded private namespace after its packet tests.
 function runNative(kernel,network) {
-  const legacy='portguard',foreign='fixture_dnat';
+  const legacy='portguard',foreign='fixture_legacy_foreign',dnat='fixture_dnat';
   const banned='192.0.2.22',expiring='192.0.2.23';
   const trusted='198.51.100.0/24',trusted6='2001:db8:42::/64';
   const expiryTolerance=2500;
@@ -178,9 +177,8 @@ function runNative(kernel,network) {
   };
   const allow4=[{prefix:{addr:'198.51.100.0',len:24}}];
   const allow6=[{prefix:{addr:'2001:db8:42::',len:64}}];
-  assert(!has('inet',legacy)&&kernel.inspect().present&&has('ip',foreign));
-  const foreignBefore=nft('list','table','ip',foreign);
-  const assertForeign=()=>assert.deepEqual(nft('list','table','ip',foreign),foreignBefore);
+  assert(!has('inet',legacy)&&!has('inet',foreign)&&kernel.inspect().present&&has('ip',dnat));
+  const dnatBefore=nft('list','table','ip',dnat);
   const fixture=migrationFixture({kernel,network,rules});
   const {root,source,unit,jail,adapter,service,methods}=fixture;
   const retired=path.join(path.dirname(source),'.system-bootstrapper-retired-portguard');
@@ -188,7 +186,14 @@ function runNative(kernel,network) {
   const initialState=service.store.read();
   try {
     // Remove only the modern table created and verified by this namespace test.
-    kernel.apply('delete table inet '+firewallTable+'\n'+fs.readFileSync(source,'utf8'));
+    kernel.apply('delete table inet '+firewallTable+'\n'+
+      'add table inet '+foreign+' { comment "Private migration fixture"; }\n'+
+      'add counter inet '+foreign+' observed\n'+fs.readFileSync(source,'utf8'));
+    const foreignBefore=nft('list','table','inet',foreign);
+    const assertForeign=()=>{
+      assert.deepEqual(nft('list','table','inet',foreign),foreignBefore);
+      assert.deepEqual(nft('list','table','ip',dnat),dnatBefore);
+    };
     const originalExpiry=bansExpire(legacy);
     const assertExpiry=actual=>assert(Math.abs(actual-originalExpiry)<=expiryTolerance,
       'the native migration retains the original ban deadline within nftables rounding');
