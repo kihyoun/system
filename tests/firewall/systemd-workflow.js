@@ -178,8 +178,8 @@ async function reconcileJails(label) {
   }, label);
 }
 
-function activeJails() {
-  const list = /^.*Jail list:[ \t]*(.*)$/m.exec(f2b('status'));
+function activeJails(client = f2b) {
+  const list = /^.*Jail list:[ \t]*(.*)$/m.exec(client('status'));
   assert(list, 'Fail2Ban did not report its active jail list');
   return list[1].split(/[,\s]+/).filter(Boolean).sort();
 }
@@ -259,7 +259,7 @@ async function verifyUnban(proof) {
   assert.deepEqual(await historicalEvents(), proof.events);
 }
 
-function verifyLegacyRollback() {
+async function verifyLegacyRollback() {
   const runtime = successor + '/apps/bootstrapper/dist/modules/firewall';
   const { FirewallKernel } = require(runtime + '/kernel');
   const { FirewallLegacyMigration } = require(runtime + '/legacyMigration');
@@ -278,6 +278,14 @@ function verifyLegacyRollback() {
   const rulesPath = rulesDir + '/portguard.conf';
   const retiredRules = rulesDir + '/.system-bootstrapper-retired-portguard';
   const jailPath = '/etc/fail2ban/jail.d/zzz-portguard.local';
+  const retiredJail = '/etc/fail2ban/jail.d/zzzz-system-bootstrapper-firewall.local';
+  const fail2banUnit = 'fail2ban.service';
+  const defaultSocket = '/run/fail2ban/fail2ban.sock';
+  const fixtureFilter = 'system-bootstrapper-legacy-fixture';
+  const filterPath = '/etc/fail2ban/filter.d/' + fixtureFilter + '.conf';
+  const unrelatedJail = 'fixture-unrelated';
+  const unrelatedBan = '198.51.100.45';
+  const legacyF2b = (...args) => run('fail2ban-client', ['-s', defaultSocket, ...args]);
   const unitBytes = Buffer.from([
     '[Unit]', 'Description=Fixture legacy Portguard',
     '[Service]', 'Type=oneshot', 'RemainAfterExit=yes',
@@ -297,7 +305,6 @@ function verifyLegacyRollback() {
   chain ban { drop; }
 }
 `);
-  const jailBytes = Buffer.from('[portguard]\nenabled = false\n');
   const nft = (...args) => JSON.parse(run('nft', ['-j', '-a', ...args])).nftables;
   const table = name => nft('list', 'tables').find(row =>
     row.table?.family === 'inet' && row.table.name === name)?.table;
@@ -310,11 +317,13 @@ function verifyLegacyRollback() {
     return sampledAt + element.expires * 1000;
   };
 
-  for (const filename of [unitPath, rulesPath, retiredRules, jailPath]) {
+  for (const filename of [unitPath, rulesPath, retiredRules, jailPath, retiredJail, filterPath, defaultSocket]) {
     assert(!fs.lstatSync(filename, { throwIfNoEntry: false }), filename);
   }
   for (const name of [legacy, foreign, firewallTable]) assert(!table(name), name);
   assert.equal(systemctl('list-unit-files', unit, '--no-legend'), '');
+  assert.equal(property(fail2banUnit, 'ActiveState'), 'inactive');
+  assert.equal(property(fail2banUnit, 'UnitFileState'), 'disabled');
   const ownedFiles = new Map();
   const write = (filename, bytes) => {
     fs.writeFileSync(filename, bytes, { flag: 'wx', mode: 0o600 });
@@ -329,6 +338,12 @@ function verifyLegacyRollback() {
     run('nft', ['delete', 'table', 'inet', 'handle', String(handle)]);
   };
   const localState = fs.mkdtempSync(live + '/legacy-rollback-');
+  const jailNames = [unrelatedJail, legacy];
+  const jailBytes = Buffer.from('[sshd]\nenabled = false\n\n' + jailNames.map(jail => [
+    '[' + jail + ']', 'enabled = true', 'backend = polling', 'filter = ' + fixtureFilter,
+    'logpath = ' + localState + '/' + jail + '.log', 'bantime = 120', 'maxretry = 5',
+    'action = dummy[target=' + localState + '/' + jail + '.actions]', '',
+  ].join('\n')).join('\n'));
   const store = new FirewallStore(localState);
   const emptyState = store.read();
   const service = {
@@ -337,13 +352,34 @@ function verifyLegacyRollback() {
     layers: { verifyCompatible() {}, checkpoint() {}, apply() {}, restore() {} },
   };
   const madeRulesDirectory = !fs.existsSync(rulesDir);
+  let startedFail2Ban = false;
   let foreignHandle;
   let candidateHandle;
   try {
     if (madeRulesDirectory) fs.mkdirSync(rulesDir);
     write(unitPath, unitBytes);
     write(rulesPath, ruleBytes);
+    write(filterPath, Buffer.from('[Definition]\nfailregex = ^Fixture denied <HOST>$\n'));
+    for (const jail of jailNames) write(localState + '/' + jail + '.log', Buffer.alloc(0));
     write(jailPath, jailBytes);
+    startedFail2Ban = true;
+    systemctl('start', fail2banUnit);
+    await until(() => activeJails(legacyF2b).length === jailNames.length, 'private default-socket Fail2Ban jails');
+    assert.deepEqual(activeJails(legacyF2b), jailNames);
+    const fail2banPid = property(fail2banUnit, 'MainPID');
+    assert(Number(fail2banPid) > 1);
+    legacyF2b('set', unrelatedJail, 'maxretry', '7');
+    legacyF2b('set', unrelatedJail, 'banip', unrelatedBan);
+    const ticket = () => legacyF2b('get', unrelatedJail, 'banip', '--with-time');
+    const originalTicket = await until(() => {
+      const value = ticket();
+      return value.includes(unrelatedBan) ? value : undefined;
+    }, 'unrelated Fail2Ban ticket');
+    const assertUnrelatedJail = () => {
+      assert.equal(property(fail2banUnit, 'MainPID'), fail2banPid);
+      assert.equal(legacyF2b('get', unrelatedJail, 'maxretry'), '7');
+      assert.equal(ticket(), originalTicket);
+    };
     run('nft', ['-f', '-'], { input: `create table inet ${foreign} { comment "${fixtureOwner}"; }\nadd counter inet ${foreign} untouched\n` });
     const foreignBefore = tableRows(foreign);
     foreignHandle = foreignBefore.find(row => row.table?.name === foreign).table.handle;
@@ -356,14 +392,18 @@ function verifyLegacyRollback() {
     assert.deepEqual(plan.units, [{ unit, enabled: true, active: true }]);
     assert.deepEqual(plan.files.map(file => file.path), [rulesPath, jailPath, unitPath]);
     assert.deepEqual(plan.tables.map(row => row.name), [legacy]);
+    assert.deepEqual(plan.jails, [legacy]);
     const refused = Error('fixture-native-legacy-provision-refused');
     assert.throws(() => migration.apply(plan, service, {}, () => {
       assert(!table(legacy));
       const observed = kernel.inspect();
       assert(observed.present && observed.bans.some(ban => ban.address === shortBan));
       candidateHandle = table(firewallTable).handle;
+      assert.equal(property(unit, 'UnitFileState'), 'disabled');
       assert(sameFile(retiredRules, ruleBytes));
       assert.deepEqual(tableRows(foreign), foreignBefore);
+      assert.deepEqual(activeJails(legacyF2b), [unrelatedJail]);
+      assertUnrelatedJail();
       // Real nftables time advances while the failing provision step settles.
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, shortDeadline - Date.now()) + 1500);
       assert(!kernel.inspect().bans.some(ban => ban.address === shortBan));
@@ -378,16 +418,24 @@ function verifyLegacyRollback() {
     assert(!banElements().some(row => row.elem?.val === shortBan), 'Legacy startup revived an expired ban');
     assert(!kernel.inspect().present);
     assert(!fs.existsSync(retiredRules));
+    assert(!fs.existsSync(retiredJail));
+    assert.deepEqual(activeJails(legacyF2b), jailNames);
+    assertUnrelatedJail();
     for (const [filename, bytes] of ownedFiles) assert(sameFile(filename, bytes), filename);
     assert.deepEqual(tableRows(foreign), foreignBefore);
-    assert.deepEqual(store.read(), emptyState);
-    milestone('native-legacy-unit-rollback-preserved-deadlines');
+    assert.deepEqual(JSON.parse(fs.readFileSync(store.filename, 'utf8')), emptyState);
+    console.log('Native legacy rollback preserved the original deadlines and unrelated Fail2Ban state');
   } finally {
+    if (startedFail2Ban) systemctl('stop', fail2banUnit);
     if (sameFile(unitPath, unitBytes) && ownedFiles.has(unitPath)) systemctl('disable', '--now', unit);
     for (const [filename, bytes] of ownedFiles) {
       if (sameFile(filename, bytes)) fs.unlinkSync(filename);
     }
     if (ownedFiles.has(rulesPath) && sameFile(retiredRules, ruleBytes)) fs.unlinkSync(retiredRules);
+    if (ownedFiles.has(jailPath) && sameFile(retiredJail,
+      Buffer.from('# Managed by System Bootstrapper firewall v1\n[portguard]\nenabled = false\n'))) {
+      fs.unlinkSync(retiredJail);
+    }
     systemctl('daemon-reload');
     const restored = table(legacy);
     if (restored && tableRows(legacy).some(row => row.table?.comment === fixtureOwner)) removeTable(restored.handle);
@@ -419,7 +467,7 @@ async function firstBoot() {
   }), /firewall-would-lock-out-ssh/);
   assert(!run('nft', ['list', 'tables']).includes('system_bootstrapper_firewall'));
   assert.match(run('ufw', ['status']), /^Status: inactive/);
-  verifyLegacyRollback();
+  await verifyLegacyRollback();
   const gitlabLog = live + '/gitlab/logs/sshd/current';
   const alternateLog = live + '/gitlab/logs/gitlab-sshd/current';
   assert(!fs.existsSync(gitlabLog) && !fs.existsSync(alternateLog));
@@ -578,7 +626,7 @@ async function main() {
   } catch (error) {
     console.error(error.stack ?? String(error));
     console.error(run('journalctl', ['-u', base + '.service', '-u', base + '-control.service', '-u', base + '-fail2ban.service',
-      '-u', base + '-refresh.service', '--no-pager', '-n', '50']));
+      '-u', base + '-refresh.service', '-u', 'portguard.service', '-u', 'fail2ban.service', '--no-pager', '-n', '50']));
     systemctl('--no-block', 'poweroff');
   }
 }
