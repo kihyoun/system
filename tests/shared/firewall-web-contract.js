@@ -536,25 +536,43 @@ test('guest boot result requires a completed QEMU process and fully verified rec
   }
 });
 
-test('guest failure preserves only the in-scope legacy operation on complete serial lines', () => {
+test('guest failure preserves only the in-scope operation on complete serial lines', () => {
   const { bootProof, bootFailureCodes } = require('../firewall/systemd-guest');
   const offline = 'firewall-guest offline-packages-installed at 20.00s\r\n';
-  const operation = name => 'firewall-guest legacy-rollback-operation ' + name;
+  const ready = 'firewall-guest initial-runtime-ready at 40.00s\r\n';
+  const readyAfterReboot = 'firewall-guest reboot-services-ready at 20.00s\r\n';
+  const legacy = name => 'firewall-guest legacy-rollback-operation ' + name;
+  const operation = name => 'firewall-guest operation ' + name;
   const failed = 'firewall-native-host-first-boot-failed-after-';
+  const failedAfterReboot = 'firewall-native-host-second-boot-failed-after-';
   const privateText = 'private-serial-marker';
   const duringMigration = failed + 'offline-packages-installed-during-apply-migration';
-  assert.equal(bootFailureCodes['Firewall systemd guest boot failure: ' + duringMigration], duringMigration);
+  assert.equal(Math.max(...Object.values(bootFailureCodes).map(code => code.length)), 122);
   for (const [phase, stdout, expected] of [
-    ['first', offline + operation('start-fail2ban') + '\r\n' +
-      operation('apply-migration') + '\r\n' + operation('verify-portguard ' + privateText) + '\r\n' +
-      operation(privateText) + '\n' + operation('rollback-migration'), duringMigration],
-    ['first', operation('apply-migration') + '\r\n' + offline, failed + 'offline-packages-installed'],
-    ['first', offline + operation('apply-migration') + '\n' +
-      'firewall-guest legacy-rollback-verified at 30.00s\n' + operation('verify-portguard') + '\n',
-    failed + 'legacy-rollback-verified'],
-    ['second', 'firewall-guest second-boot-started at 1.00s\n' + offline + operation('apply-migration') + '\n',
-      'firewall-native-host-second-boot-failed-after-second-boot-started'],
+    ['first', offline + legacy('start-fail2ban') + '\r\n' +
+      legacy('apply-migration') + '\r\n' + legacy('verify-portguard ' + privateText) + '\r\n' +
+      legacy(privateText) + '\n' + legacy('rollback-migration'), duringMigration],
+    ['first', legacy('apply-migration') + '\r\n' + offline, failed + 'offline-packages-installed'],
+    ['first', offline + legacy('apply-migration') + '\n' +
+      'firewall-guest legacy-rollback-verified at 30.00s\n' + legacy('verify-portguard') + '\n',
+      failed + 'legacy-rollback-verified'],
+    ['first', offline + legacy('apply-migration') + '\n' + ready + operation('detect-ssh-ban') + '\n' +
+      operation('checkpoint-bans') + '\n' + operation('reconcile-jails') + '\n' + legacy('review-migration') + '\n',
+      failed + 'initial-runtime-ready-during-checkpoint-bans'],
+    ['first', ready + operation('apply-manual-ban') + '\n' +
+      'firewall-guest native-ban-readback at 50.00s\n' + operation('read-ban-policy') + '\n',
+      failed + 'native-ban-readback'],
+    ['second', 'firewall-guest second-boot-started at 1.00s\n' + offline + legacy('apply-migration') + '\n',
+      failedAfterReboot + 'second-boot-started'],
+    ['second', readyAfterReboot + operation('stop-management') + '\r\n' +
+      operation('probe-traffic-counter') + '\r\n' + operation('resume-management ' + privateText) + '\n' +
+      operation('read-ban-policy') + '\n' + operation('read-unban-history'),
+      failedAfterReboot + 'reboot-services-ready-during-probe-traffic-counter'],
+    ['second', readyAfterReboot + operation('verify-unban') + '\n' +
+      'firewall-guest reboot-history-and-native-unban-verified at 40.00s\n',
+      failedAfterReboot + 'reboot-history-and-native-unban-verified'],
   ]) {
+    assert.equal(bootFailureCodes['Firewall systemd guest boot failure: ' + expected], expected);
     assert.throws(() => bootProof(phase, { status: 0, stdout }), error => {
       assert.equal(error.message, expected);
       assert.equal(error.exitCode, 1);
@@ -568,14 +586,18 @@ test('guest failure preserves only the in-scope legacy operation on complete ser
 test('native host boot diagnostics survive confirmed Docker exits and candidate receipt replay', async t => {
   const first = 'firewall-native-host-first-boot-timeout-after-no-milestone';
   const duringMigration = 'firewall-native-host-first-boot-failed-after-offline-packages-installed-during-apply-migration';
+  const duringCheckpoint = 'firewall-native-host-first-boot-failed-after-initial-runtime-ready-during-checkpoint-bans';
   const second = 'firewall-native-host-second-boot-failed-after-reboot-services-ready';
+  const duringTraffic = second + '-during-probe-traffic-counter';
   const previousPath = process.env.PATH;
   const secret = 'private-guest-transport-stderr';
   try {
     for (const [message, outcome, reason, exit] of [
       [first, 'exit 1', first, { exitCode: 1 }],
       [duringMigration, 'exit 1', duringMigration, { exitCode: 1 }],
+      [duringCheckpoint, 'exit 1', duringCheckpoint, { exitCode: 1 }],
       [second, 'exit 143', second, { exitCode: 143 }],
+      [duringTraffic, 'exit 143', duringTraffic, { exitCode: 143 }],
       [second + ' ' + secret, 'exit 7', 'firewall-native-host-reboot-failed', { exitCode: 7 }],
       [first, 'exec sleep 2', 'firewall-native-host-reboot-failed', { systemCode: 'ETIMEDOUT' }],
       [first, 'exec sleep 2', 'candidate-overall-timeout', { systemCode: 'ETIMEDOUT' }],
@@ -677,12 +699,15 @@ test('both guest boots consume the same absolute deadline', async () => {
   `;
   const second = String.raw`
     process.stdout.write('firewall-guest second-boot-started at 1.00s\r\n');
-    setTimeout(() => process.stdout.write('firewall-guest reboot-services-ready at 2.00s\r\n'), 800);
+    setTimeout(() => {
+      process.stdout.write('firewall-guest reboot-services-ready at 2.00s\r\n');
+      process.stdout.write('firewall-guest operation reconcile-jails\r\n');
+    }, 800);
     setTimeout(() => process.stdout.write(${JSON.stringify(JSON.stringify(guestBootReceipt) + '\n')}), 2600);
   `;
   assert.equal(await runBootFixture('first', first, { deadline, idleMs }), undefined);
   await assert.rejects(runBootFixture('second', second, { deadline, idleMs }), {
-    message: 'firewall-native-host-second-boot-budget-exhausted-after-reboot-services-ready', exitCode: 1,
+    message: 'firewall-native-host-second-boot-budget-exhausted-after-reboot-services-ready-during-reconcile-jails', exitCode: 1,
   });
 });
 

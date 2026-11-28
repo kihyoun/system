@@ -27,6 +27,7 @@ const awaitLimit = 40_000;
 const milestone = name => console.log('\nfirewall-guest ' + name + ' at ' +
   fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0] + 's');
 const legacyOperation = name => console.log('\nfirewall-guest legacy-rollback-operation ' + name);
+const operation = name => console.log('\nfirewall-guest operation ' + name);
 
 function run(binary, args, options = {}) {
   return execFileSync(binary, args, { encoding: 'utf8', timeout: 65_000, maxBuffer: 2 * 1024 ** 2, ...options }).trim();
@@ -229,6 +230,7 @@ async function checkLayers(proof) {
 }
 
 async function verifyUnban(proof) {
+  operation('check-ban-deadlines');
   const runtime = successor + '/apps/bootstrapper/dist/modules/firewall';
   const { FirewallKernel } = require(runtime + '/kernel');
   const { parseFail2Ban } = require(runtime + '/layers');
@@ -240,9 +242,11 @@ async function verifyUnban(proof) {
   assert(kernelBan, 'the same address must be banned in nftables');
   // Native remaining lifetimes round to seconds and are sampled after kernel restoration.
   assert(Math.abs(Date.parse(kernelBan.expiresAt) - Date.parse(jailBan.expiresAt)) <= 3000);
+  operation('apply-unban');
   assert.deepEqual(JSON.parse(await operate(successor, ['unban', failedLogin])), {
     address: failedLogin, active: false,
   });
+  operation('verify-unban');
   await reconcileJails('checkpoint after unban');
   assert.deepEqual(activeJails(), [gitlabJail, hostJail]);
   for (const jail of [gitlabJail, hostJail]) {
@@ -254,6 +258,7 @@ async function verifyUnban(proof) {
   const visible = await contact('banned');
   assert(!visible.some(ban => ban.address === failedLogin));
   assert.equal(visible.find(ban => ban.address === manual)?.expiresAt, proof.bans[manual]);
+  operation('read-unban-history');
   const unban = await auditEvent('unban', failedLogin, 'operator');
   assert(unban.at >= proof.events[1].at);
   assert(!proof.events.some(event => event.id === unban.id));
@@ -524,12 +529,16 @@ async function firstBoot() {
   assert(hasNativeWhitelist(gitlabJail));
   assert.equal((await contact('status')).support.fail2ban, 'active');
   milestone('initial-runtime-ready');
+  operation('apply-manual-ban');
   const startBan = JSON.parse(await operate(previous, ['ban', manual]));
+  operation('detect-ssh-ban');
   const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
   const line = `${stamp} test-gitlab sshd[2376]: Failed password for invalid user fixture from ${failedLogin} port 50123 ssh2\n`;
   fs.appendFileSync(gitlabLog, line.repeat(3));
   await until(() => jailBans(gitlabJail).includes(failedLogin), 'GitLab SSH failure detection');
+  operation('checkpoint-bans');
   systemctl('start', base + '-refresh.service');
+  operation('read-ban-policy');
   const bans = Object.fromEntries((await contact('banned')).map(row => [row.address, row.expiresAt]));
   assert.equal(bans[manual], startBan.expiresAt);
   assert(bans[failedLogin]);
@@ -589,16 +598,20 @@ async function secondBoot() {
   }
   assert.deepEqual(interfaces(), ['lo', 'fwedge0']);
   milestone('reboot-services-ready');
+  operation('reconcile-jails');
   await reconcileJails('Fail2Ban and policy restored at boot');
+  operation('read-restored-policy');
   await checkLayers(proof);
   // The kernel must still enforce the installed policy while the host
   // management socket, server and scheduled NestJS refresh are all offline.
   const management = ['-refresh.timer', '-refresh.service', '-control.socket', '-control.service']
     .map(suffix => base + suffix);
+  operation('stop-management');
   systemctl('stop', ...management);
   for (const unit of management) {
     assert.equal(property(unit, 'ActiveState'), 'inactive');
   }
+  operation('probe-traffic-counter');
   await health(successor, () => {
     const table = 'system_bootstrapper_firewall';
     const {nftables} = JSON.parse(run('nft', ['-j', 'list', 'counter', 'inet', table, 'blocked']));
@@ -611,6 +624,7 @@ async function secondBoot() {
   for (const unit of management) {
     assert.equal(property(unit, 'ActiveState'), 'inactive');
   }
+  operation('resume-management');
   systemctl('start', base + '-control.socket', base + '-refresh.timer');
   await control(successor);
   await verifyUnban(proof);

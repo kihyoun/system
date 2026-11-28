@@ -14,17 +14,36 @@ const guestState = '/var/lib/system-bootstrapper/firewall-fixture';
 const totalBootBudgetMs = 780_000;
 const bootIdleMs = { first: 240_000, second: 180_000 };
 const rebootMarker = 'firewall-systemd-guest-rebooting';
-const legacyRollbackMilestone = 'offline-packages-installed';
-const legacyOperationPrefix = 'firewall-guest legacy-rollback-operation ';
-const legacyRollbackOperations = [
-  'prepare-host', 'verify-fresh-ssh-guard', 'preflight-legacy-owners', 'stage-legacy-inputs',
-  'start-fail2ban', 'seed-unrelated-jail', 'create-foreign-table', 'start-portguard',
-  'read-ban-deadlines', 'review-migration', 'apply-migration', 'verify-temporary-authority',
-  'wait-for-ban-expiry', 'rollback-migration', 'verify-portguard', 'verify-ban-deadlines',
-  'verify-jail-rollback', 'verify-ownership-rollback', 'cleanup-legacy-rollback',
-];
+const operationPrefix = 'firewall-guest operation ';
+const operationsByMilestone = {
+  first: {
+    'offline-packages-installed': {
+      prefix: 'firewall-guest legacy-rollback-operation ',
+      operations: [
+        'prepare-host', 'verify-fresh-ssh-guard', 'preflight-legacy-owners', 'stage-legacy-inputs',
+        'start-fail2ban', 'seed-unrelated-jail', 'create-foreign-table', 'start-portguard',
+        'read-ban-deadlines', 'review-migration', 'apply-migration', 'verify-temporary-authority',
+        'wait-for-ban-expiry', 'rollback-migration', 'verify-portguard', 'verify-ban-deadlines',
+        'verify-jail-rollback', 'verify-ownership-rollback', 'cleanup-legacy-rollback',
+      ],
+    },
+    'initial-runtime-ready': {
+      prefix: operationPrefix,
+      operations: ['apply-manual-ban', 'detect-ssh-ban', 'checkpoint-bans', 'read-ban-policy'],
+    },
+  },
+  second: {
+    'reboot-services-ready': {
+      prefix: operationPrefix,
+      operations: [
+        'reconcile-jails', 'read-restored-policy', 'stop-management', 'probe-traffic-counter',
+        'resume-management', 'check-ban-deadlines', 'apply-unban', 'verify-unban', 'read-unban-history',
+      ],
+    },
+  },
+};
 const milestones = {
-  first: ['first-boot-started', legacyRollbackMilestone, 'legacy-rollback-verified', 'enforcing-while-waiting-for-gitlab-logs',
+  first: ['first-boot-started', 'offline-packages-installed', 'legacy-rollback-verified', 'enforcing-while-waiting-for-gitlab-logs',
     'initial-runtime-ready', 'native-ban-readback', 'rejected-successor-rolled-back', 'accepted-successor-ready',
     'timer-contention-settled', 'rebooting'],
   second: ['second-boot-started', 'reboot-services-ready', 'reboot-history-and-native-unban-verified'],
@@ -35,11 +54,13 @@ const failureCode = (phase, outcome, milestone, operation) =>
   'firewall-native-host-' + phase + '-boot-' + outcome + '-after-' + milestone + (operation ? '-during-' + operation : '');
 const failureLine = code => 'Firewall systemd guest boot failure: ' + code;
 const bootFailureCodes = Object.freeze(Object.fromEntries(
-  ['timeout', 'budget-exhausted', 'canceled', 'failed', 'termination-unconfirmed'].flatMap(outcome => [
-    ...Object.entries(milestones).flatMap(([phase, markers]) =>
-      ['no-milestone', ...markers].map(marker => failureCode(phase, outcome, marker))),
-    ...legacyRollbackOperations.map(operation => failureCode('first', outcome, legacyRollbackMilestone, operation)),
-  ]).map(code => [failureLine(code), code]),
+  ['timeout', 'budget-exhausted', 'canceled', 'failed', 'termination-unconfirmed'].flatMap(outcome =>
+    Object.entries(milestones).flatMap(([phase, markers]) => ['no-milestone', ...markers].flatMap(marker => [
+      failureCode(phase, outcome, marker),
+      ...(operationsByMilestone[phase][marker]?.operations ?? [])
+        .map(operation => failureCode(phase, outcome, marker, operation)),
+    ])),
+  ).map(code => [failureLine(code), code]),
 ));
 
 function selected(name, kind = 'file') {
@@ -151,10 +172,10 @@ function observeBootLine(phase, progress, line) {
     progress.operation = undefined;
     return true;
   }
-  if (phase === 'first' && milestones.first[progress.index] === legacyRollbackMilestone &&
-      line.startsWith(legacyOperationPrefix)) {
-    const operation = line.slice(legacyOperationPrefix.length);
-    if (legacyRollbackOperations.includes(operation)) progress.operation = operation;
+  const interval = operationsByMilestone[phase][milestones[phase][progress.index]];
+  if (interval && line.startsWith(interval.prefix)) {
+    const operation = line.slice(interval.prefix.length);
+    if (interval.operations.includes(operation)) progress.operation = operation;
   }
   return false;
 }
