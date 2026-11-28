@@ -8,6 +8,7 @@ const {spawnSync,spawn}=require('node:child_process');
 const {test}=require('node:test');
 const acme=require('../e2e/local-acme');
 const {LABEL}=require('./disposable-candidate');
+const {failureReason}=require('./stage-diagnostics');
 function fixture(t){
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'local-acme-test-'));
   t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
@@ -129,7 +130,7 @@ test('native host integration holds the real lease through Certbot hook, private
   const lineage=path.join(root,'etc/letsencrypt/live/recovery-fixture');
   fs.writeFileSync(path.join(lineage,'fullchain.pem'),'actual-certbot-output');fs.writeFileSync(path.join(lineage,'privkey.pem'),'actual-private-key');
   const lock=path.join(state,'.system-bootstrapper-certificate-lock'),marker=path.join(state,'.fixture-deploy-fired');
-  const calls=[];let fail=false,fire=true;
+  const calls=[];let fail=false,fire=true,certbotError,publishError;
   const native={async run(binary,args,options){
     assert.equal(binary,'docker');assert(fs.existsSync(lock),'native service lease must protect Certbot and deploy hook');calls.push(args);
     assert(options.signal instanceof AbortSignal);
@@ -137,15 +138,15 @@ test('native host integration holds the real lease through Certbot hook, private
       assert(args.includes('acme-certbot:under-test'));assert(args.includes('REQUESTS_CA_BUNDLE=/fixture-tools/pebble.minica.pem'));
       assert(args.includes(paths.webroot+':'+paths.webroot));assert(args.includes('--deploy-hook'));
       assert(!args.includes('--no-verify-ssl'));assert(!args.includes('--dry-run'));
-      if(fail)throw Error('real-validation-failed');
+      if(fail)throw certbotError||Error('real-validation-failed');
       if(fire)fs.writeFileSync(marker,'');return 'Certbot completed';
     }
     if(args.includes('inspect'))return 'true';
-    assert(args.includes('system_web_1'));return '';
+    assert(args.includes('system_web_1'));if(publishError)throw publishError;return '';
   }};
   const input={base:'/recovered-data/platform',caAddress:'172.29.0.2',certbotReference:'acme-certbot:under-test',args:['renew','--server',acme.DIRECTORY,'--force-renewal']};
   const dependencies={native,systemRoot:root,paths,selector:path.join(f.directory,'selector.env'),checkout:f.directory};
-  const {run}=require('../e2e/acme-host-runtime');
+  const {run,runCommand,failureCodes}=require('../e2e/acme-host-runtime');
   await run(input,dependencies);
   const published=path.join(data,'ssl/live/recovery-fixture');assert.equal(fs.readFileSync(path.join(published,'fullchain.pem'),'utf8'),'actual-certbot-output');
   assert.equal(fs.statSync(path.join(published,'privkey.pem')).mode&0o777,0o600);
@@ -161,6 +162,36 @@ test('native host integration holds the real lease through Certbot hook, private
   await x.instance.certbot(x.original,input.base,input.args);
   assert(observed.args.includes('system-candidate:under-test'));assert(observed.args.includes('/system/tests/e2e/acme-host-runtime.js'));assert(!observed.args.includes('/bin/bash'));
   assert.deepEqual(JSON.parse(observed.options.input),input);
+  const token='private-synthetic-credential';
+  const {ManagedChildFailure}=require('../../apps/bootstrapper/dist/common/runtime/managedChild');
+  const managed=(status,kind='nonzero-exit',uncertain=false)=>
+    new ManagedChildFailure('docker',status,null,uncertain,undefined,kind,[],undefined,true);
+  const diagnose=async(code,status,raw=JSON.stringify(input))=>{
+    const result=await runCommand(raw,dependencies);
+    assert.equal(result.exitCode,status);
+    assert.equal(failureCodes[result.line],code);
+    assert.equal(failureReason(code),code);
+    assert(!JSON.stringify(result).includes(token));
+  };
+  assert.deepEqual(observed.options.failureCodes,failureCodes);
+  await diagnose('acme-native-input-runtime-failed',1,'{'+token);
+  await diagnose('acme-native-deploy-marker-failed',1);
+  fs.writeFileSync(path.join(lineage,'fullchain.pem'),'actual-certbot-output');
+  fire=true;fail=true;certbotError=managed(1);
+  await diagnose('acme-native-certbot-refused',1);
+  certbotError=managed(125);
+  await diagnose('acme-native-certbot-invocation-failed',125);
+  certbotError=managed(1,'timeout',true);
+  await diagnose('acme-native-outcome-unconfirmed',1);
+  certbotError=managed(1,'cancelled',true);
+  await diagnose('canceled-or-overall-timeout',1);
+  certbotError=Error(token);
+  await diagnose('acme-native-certbot-invocation-failed',1);
+  fail=false;publishError=Error(token);
+  await diagnose('acme-native-publish-reload-failed',1);
+  publishError=undefined;
+  assert.equal(await runCommand(JSON.stringify(input),dependencies),undefined);
+  assert(!fs.existsSync(lock));assert(!fs.existsSync(dependencies.selector));
 });
 test('negative HTTP validation must fail before real renewal can establish evidence',async t=>{
   const f=fixture(t),x=owners(f),events=[];
@@ -170,7 +201,7 @@ test('negative HTTP validation must fail before real renewal can establish evide
   x.instance.certbot=async(_candidate,base,args)=>{
     assert.equal(base,'/recovered-data/platform');
     assert.deepEqual(args,['renew','--server','https://pebble:14000/dir','--non-interactive','--force-renewal','--no-random-sleep-on-renew','--cert-name','recovery-fixture']);
-    events.push('renew');if(events.length===1)throw Object.assign(Error('actual HTTP validation failed'),{exitCode:1});
+    events.push('renew');if(events.length===1)throw Object.assign(Error('acme-native-certbot-refused'),{exitCode:1});
   };
   const candidate={stage:async(_name,action)=>action(),wait:async action=>{assert(await action());},evidence:{recovery:{acmeRenewalVerified:false}},inner:async(args,input)=>{
     if(args[0]==='inspect')return JSON.stringify({bridge:{Gateway:'127.0.0.1'}});
@@ -182,10 +213,19 @@ test('negative HTTP validation must fail before real renewal can establish evide
   };
   await x.instance.renew(candidate,expected);assert.equal(events.length,2);assert(candidate.acmeRenewalVerified);assert(candidate.evidence.recovery.acmeRenewalVerified);
   assert.equal(aliasChecks,1,'the freshly served alias certificate and redirects are required renewal evidence');
+  for(const reason of ['docker-exec-failed','acme-native-input-runtime-failed','acme-native-deploy-marker-failed',
+    'acme-native-publish-reload-failed','acme-native-outcome-unconfirmed','canceled-or-overall-timeout']){
+    const failed=Object.assign(Error(reason),{exitCode:1});let attempts=0;
+    x.instance.certbot=async()=>{attempts++;throw failed;};
+    identities=0;candidate.acmeRenewalVerified=false;
+    await assert.rejects(()=>x.instance.renew(candidate,expected),error=>error===failed);
+    assert.equal(attempts,1);
+    assert.equal(candidate.acmeRenewalVerified,false);
+  }
   x.instance.certbot=async()=>{};identities=0;candidate.acmeRenewalVerified=false;
   await assert.rejects(()=>x.instance.renew(candidate,expected),/validation-bypass/);assert.equal(candidate.acmeRenewalVerified,false);
   identities=0;let attempt=0;
-  x.instance.certbot=async()=>{if(++attempt===1)throw Object.assign(Error('actual HTTP validation failed'),{exitCode:1});};
+  x.instance.certbot=async()=>{if(++attempt===1)throw Object.assign(Error('acme-native-certbot-refused'),{exitCode:1});};
   const stale={...candidate,acmeRenewalVerified:false,wait:async action=>{if(!await action())throw Error('fresh-certificate-not-served');},inner:async(args,input)=>{
     if(args[0]==='inspect')return JSON.stringify({bridge:{Gateway:'127.0.0.1'}});
     return JSON.stringify({status:200,body:'<html>old certificate</html>',serial:'AA'});

@@ -4,6 +4,18 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
+const codes = Object.freeze({
+  input: 'acme-native-input-runtime-failed',
+  certbot: 'acme-native-certbot-invocation-failed',
+  refused: 'acme-native-certbot-refused',
+  deploy: 'acme-native-deploy-marker-failed',
+  publish: 'acme-native-publish-reload-failed',
+  canceled: 'canceled-or-overall-timeout',
+  unconfirmed: 'acme-native-outcome-unconfirmed',
+});
+const failureLine = code => 'Native ACME host integration failure ' + code;
+const failureCodes = Object.freeze(Object.fromEntries(Object.values(codes).map(code => [failureLine(code), code])));
+const cleanupUnconfirmed = Symbol('ACME fixture cleanup unconfirmed');
 
 function loadRuntime(layout) {
   if (layout !== 'controller' && layout !== 'checkout') throw Error('Invalid ACME runtime layout.');
@@ -34,19 +46,24 @@ async function run(input, dependencies = {}) {
   fs.writeFileSync(selector, 'PERSISTENCE_MODE=local\nPERSISTENT_MOUNT=/\nPERSISTENT_DIR=' + paths.base + '\n', {flag: 'wx', mode: 0o600});
   const abort = new AbortController(), cancel = () => abort.abort();
   process.on('SIGINT', cancel); process.on('SIGTERM', cancel);
-  let app;
+  let app, primary;
+  const markPhase = dependencies.markPhase ?? (() => {});
   const transport = {
     async run(binary, args, options) {
       if (binary !== '/usr/bin/certbot') return native.run(binary, args, options);
+      markPhase('deploy');
       fs.rmSync(marker, {force: true});
+      markPhase('certbot');
       const output = await native.run('docker', ['--host=unix:///var/run/docker.sock', 'run', '--rm', '--pull', 'never',
         '--name', 'acme-certbot-operation', '--memory', '256m', '--cpus', '0.5', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
         '--tmpfs', '/var/lib/letsencrypt', '--tmpfs', '/var/log/letsencrypt', '--add-host', 'pebble:' + input.caAddress,
         '--env', 'REQUESTS_CA_BUNDLE=/fixture-tools/pebble.minica.pem',
         '--volume', paths.state + ':/etc/letsencrypt', '--volume', paths.tools + ':/fixture-tools:ro',
         '--volume', paths.webroot + ':' + paths.webroot, input.certbotReference, ...args,
-        '--deploy-hook', 'touch /etc/letsencrypt/.fixture-deploy-fired'], options);
+        '--deploy-hook', 'touch /etc/letsencrypt/.fixture-deploy-fired'], {...options, discardOutput: true});
+      markPhase('deploy');
       if (!fs.existsSync(marker)) throw Error('Real Certbot deploy hook did not fire.');
+      markPhase('publish');
       // Publish and reload while renew() still holds the real durable lease.
       await app.get(HostCertificateService).publish(checkout, {...environment, RENEWED_LINEAGE: path.join(dependencies.systemRoot || '/', 'etc/letsencrypt/live/recovery-fixture')}, abort.signal);
       return output;
@@ -58,17 +75,65 @@ async function run(input, dependencies = {}) {
       providers: [{provide: HostCertificateService, useFactory: () => new HostCertificateService(transport, dependencies.systemRoot || '/')}],
     }, {logger: false, abortOnError: false});
     await app.get(HostCertificateService).renew(checkout, input.args, environment, abort.signal);
+  } catch (error) {
+    primary = error;
+    throw error;
   } finally {
     process.off('SIGINT', cancel); process.off('SIGTERM', cancel);
-    await app?.close();
-    fs.unlinkSync(selector);
+    const failures = [];
+    try { await app?.close(); } catch (error) { failures.push(error); }
+    try { fs.unlinkSync(selector); } catch (error) { failures.push(error); }
+    if (failures.length) {
+      throw Object.assign(new AggregateError(primary ? [primary, ...failures] : failures,
+        'Native ACME host integration cleanup unconfirmed.', { cause: primary }), { [cleanupUnconfirmed]: true });
+    }
   }
 }
 module.exports = {run, basePaths};
+
+function outcome(code, exitCode = 1) {
+  return {line: failureLine(code), exitCode};
+}
+
+async function runCommand(raw, dependencies = {}) {
+  let phase = 'input';
+  try {
+    await run(JSON.parse(raw), {...dependencies, markPhase(next) { phase = next; }});
+  } catch (error) {
+    const child = error?.[cleanupUnconfirmed] ? error.cause : error;
+    const native = child?.name === 'ProcessFailure';
+    if (native && child.failureKind === 'cancelled') return outcome(codes.canceled);
+    if (error?.[cleanupUnconfirmed] || (native && child.uncertain)) return outcome(codes.unconfirmed);
+    const exit = child?.status;
+    const settled = native && child.spawned && child.failureKind === 'nonzero-exit' &&
+      child.uncertain === false && child.signal === null && Number.isInteger(exit) && exit > 0 && exit <= 255;
+    if (phase === 'certbot' && settled && exit === 1) return outcome(codes.refused, exit);
+    return outcome(codes[phase], settled ? exit : 1);
+  }
+}
+module.exports.failureCodes = failureCodes;
+module.exports.runCommand = runCommand;
+
 if (require.main === module) {
-  let raw = '';
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', chunk => { raw += chunk; if (raw.length > 65536) process.stdin.destroy(Error('Bounded fixture input required.')); });
-  process.stdin.on('error', () => { process.exitCode = 1; });
-  process.stdin.on('end', () => { void Promise.resolve().then(() => run(JSON.parse(raw))).catch(() => { console.error('Native ACME host integration failed.'); process.exitCode = 1; }); });
+  function report(result) {
+    if (!result) return;
+    process.stderr.write(result.line + '\n');
+    process.exitCode = result.exitCode;
+  }
+
+  const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === '--check-runtime') {
+    try { loadRuntime('controller'); } catch { report(outcome(codes.input)); }
+  } else if (args.length) {
+    report(outcome(codes.input));
+  } else {
+    let raw = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', chunk => {
+      raw += chunk;
+      if (Buffer.byteLength(raw) > 65536) process.stdin.destroy(Error('Bounded fixture input required.'));
+    });
+    process.stdin.on('error', () => report(outcome(codes.input)));
+    process.stdin.on('end', () => { void runCommand(raw, {runtimeLayout: 'controller'}).then(report); });
+  }
 }

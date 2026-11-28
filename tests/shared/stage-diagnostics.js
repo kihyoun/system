@@ -178,6 +178,7 @@ const REASONS = new Set([
   'upgrade-tested-controller-required',
   'upgrade-usage-invalid',
 
+  ...Object.values(require('../e2e/acme-host-runtime').failureCodes),
   'acme-authority-not-started',
   'acme-client-archive-identity-mismatch',
   'acme-client-archive-required',
