@@ -7,6 +7,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { Candidate, LABEL } = require('../shared/disposable-candidate');
 const observation = require('../e2e/operational-cli');
+const { failureReason } = require('../shared/stage-diagnostics');
 const { requireOperationalCliEvidence, readOperationalCliEvidence } =
   require('../../apps/bootstrapper/dist/modules/release/operationalCliEvidence');
 
@@ -23,7 +24,7 @@ const mount = (source, destination) => ({ Type: 'bind', Source: source, Destinat
 const instances = ['controller', 'wizard', 'web', 'sync', 'gitlab', 'runner/1'];
 const startup = { time: '2026-05-01T00:00:00.123Z', severity: 'info', message: 'Sync listener is ready.' };
 
-function fixture({ invalidRole, missingStatus, unsafeLog, replaceContainer, wrongEngine, foreignDaemon, unexpectedSync } = {}) {
+function fixture({ invalidRole, missingStatus, unsafeLog, replaceContainer, wrongEngine, foreignDaemon, unexpectedSync, missingRoleLabels, missingDaemonLabel } = {}) {
   const images = { candidate: { id: image('1') }, wizard: { id: image('2') }, nginx: { id: image('3') },
     gitlab: { id: image('4') }, runner: { id: image('5') } };
   const spec = { ...source, ciIdentity: ci, fullAcceptance: true, images, gitlabUpgradeAcceptance: true,
@@ -38,7 +39,8 @@ function fixture({ invalidRole, missingStatus, unsafeLog, replaceContainer, wron
     return names.flatMap((service, index) => index === 3 ? [] : [JSON.stringify({
       id: container(replaceContainer && scans === 2 && index === 5 ? '8' : String(index + 1)),
       name: index === 5 ? '/runner_docker_1' : '/system_' + service + '_1', image: inspectedImages[index],
-      project: index === 5 ? 'runner' : 'system', composeService: invalidRole && index === 2 ? 'foreign' : service,
+      project: missingRoleLabels && index === 2 ? null : index === 5 ? 'runner' : 'system',
+      composeService: invalidRole && index === 2 ? 'foreign' : service,
       number: '1', oneOff: 'False', running: true, outOfMemory: false, restarts: 0, health: index === 4 ? 'healthy' : null,
       run: index === 0 ? run : '', mounts: index === 0 ? [mount(socket, socket)] : index === 5 ?
         [mount(socket, socket), mount('/candidate-data/platform/runners/runner/1/config', '/etc/gitlab-runner')] : [],
@@ -54,7 +56,7 @@ function fixture({ invalidRole, missingStatus, unsafeLog, replaceContainer, wron
     async call(args, options) {
       assert.deepEqual(args, ['container', 'inspect', '--format', observation.daemonFormat, daemon]);
       assert(options.boundedTransport);
-      return JSON.stringify({ id: daemon, name: '/' + name, reference: spec.daemonImage, run, running: true,
+      return JSON.stringify({ id: daemon, name: '/' + name, reference: spec.daemonImage, run: missingDaemonLabel ? null : run, running: true,
         command: ['dockerd', '--host=unix://' + socket], network, ports: {},
         mounts: [{ Type: 'volume', Name: name, Destination: '/var/lib/docker' },
           ...(foreignDaemon ? [mount(socket, socket)] : [])] });
@@ -117,15 +119,80 @@ test('operational observation checks real-profile identities and both installed 
 test('operational observation refuses other daemons, foreign roles, unstable IDs, and incomplete or private output', async () => {
   for (const [option, reason] of [
     ['foreignDaemon', /private-daemon-unverified/], ['wrongEngine', /private-daemon-unverified/],
+    ['missingDaemonLabel', /private-daemon-unverified/], ['missingRoleLabels', /service-identity-unverified/],
     ['invalidRole', /service-identity-unverified/], ['replaceContainer', /service-identity-unverified/],
     ['unexpectedSync', /service-identity-unverified/],
     ['missingStatus', /status-invalid/], ['unsafeLog', /logs-invalid/],
   ]) {
     const { candidate, calls } = fixture({ [option]: true });
     await assert.rejects(observation.verify(candidate), reason);
-    if (['foreignDaemon', 'wrongEngine', 'invalidRole', 'unexpectedSync'].includes(option)) {
+    if (['foreignDaemon', 'wrongEngine', 'missingDaemonLabel', 'missingRoleLabels', 'invalidRole', 'unexpectedSync'].includes(option)) {
       assert.equal(calls.filter(args => args[2] === '/usr/local/bin/system-bootstrapper').length, 0, option);
     }
+  }
+});
+
+test('service inspection allows Docker to omit Health for containers without health checks', () => {
+  assert(observation.serviceFormat.includes(
+    '"health":{{with index .State "Health"}}{{json .Status}}{{else}}null{{end}}',
+  ));
+});
+
+test('Docker formatting treats absent label maps as null and leaves ownership checks to the fixture', () => {
+  for (const template of [observation.daemonFormat, observation.serviceFormat]) {
+    assert(template.includes('{{with index .Config "Labels"}}'));
+    assert(!template.includes('index .Config.Labels'));
+  }
+});
+
+test('operational observation records an allowlisted reason for each failing transport position', async () => {
+  const positions = ['daemon-inspect', 'sync-before', 'services-before', 'engine-inner',
+    'engine-controller', 'cli-version', 'status-json', 'status-text', 'logs-json', 'logs-text',
+    'sync-after', 'services-after'];
+  for (const [index, position] of positions.entries()) {
+    const { candidate } = fixture();
+    const primary = Object.assign(Error('synthetic-sensitive-transport-output'), { exitCode: 7 });
+    candidate.results = [];
+    candidate.now = () => 0;
+    candidate.checkpoint = () => {};
+    let attempted = 0;
+    for (const method of ['call', 'inner']) {
+      const run = candidate[method].bind(candidate);
+      candidate[method] = (...args) => attempted++ === index ? Promise.reject(primary) : run(...args);
+    }
+    const reason = 'operational-cli-' + position + '-failed';
+    await assert.rejects(Candidate.prototype.stage.call(candidate, observation.stage, () => observation.verify(candidate)),
+      error => error.message === reason && error.cause === primary && error.exitCode === 7);
+    assert.equal(attempted, index + 1);
+    assert.deepEqual(candidate.results, [{ name: observation.stage, status: 'failed', milliseconds: 0,
+      reason, exitCode: 7 }]);
+  }
+  assert.equal(failureReason('operational-cli-synthetic-sensitive-transport-output-failed'), 'stage-error');
+});
+
+test('operational observation keeps uncertainty and explicit cancellation without a retry or fabricated exit status', async () => {
+  const cases = [
+    [Object.assign(Error('docker-container-failed'), { systemCode: 'ETIMEDOUT', noRetry: true }), false],
+    [Object.assign(Error('docker-container-failed'), { systemCode: 'ENOBUFS' }), false],
+    [Error('canceled-or-overall-timeout'), true],
+    [Object.assign(Error('candidate-overall-timeout'), { systemCode: 'ETIMEDOUT', noRetry: true }), true],
+    [Object.assign(Error('candidate-cleanup-timeout'), { systemCode: 'ETIMEDOUT', noRetry: true }), true],
+  ];
+  for (const [primary, preserve] of cases) {
+    const { candidate, calls } = fixture();
+    let attempted = 0;
+    candidate.call = async () => {
+      attempted++;
+      throw primary;
+    };
+    await assert.rejects(observation.verify(candidate), error => {
+      if (preserve) return error === primary;
+      return error.message === 'operational-cli-daemon-inspect-failed' && error.cause === primary &&
+        error.exitCode === undefined && error.systemCode === primary.systemCode &&
+        error.noRetry === primary.noRetry;
+    });
+    assert.equal(attempted, 1);
+    assert.deepEqual(calls, []);
   }
 });
 

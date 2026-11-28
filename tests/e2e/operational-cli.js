@@ -1,10 +1,15 @@
 'use strict';
 
 const { LABEL } = require('../shared/disposable-candidate');
+const { operationalCliTransportReasons: reasons } = require('../shared/stage-diagnostics');
 const { operationalCliStage, operationalCliVersion: version, readOperationalCliEvidence } =
   require('../../apps/bootstrapper/dist/modules/release/operationalCliEvidence');
 
 const transport = { timeout: 30000, boundedTransport: true };
+const preservedTransportReasons = new Set([
+  'canceled-or-overall-timeout', 'candidate-overall-timeout', 'candidate-cleanup-timeout',
+]);
+const systemCodes = new Set(['ETIMEDOUT', 'ENOBUFS', 'ENOENT', 'EACCES']);
 const cli = '/usr/local/bin/system-bootstrapper';
 const socket = '/var/run/docker.sock';
 const engine = /^[a-zA-Z0-9:-]{12,80}$/;
@@ -15,21 +20,23 @@ const identityInvalid = 'operational-cli-service-identity-unverified';
 const statusInvalid = 'operational-cli-status-invalid';
 const logsInvalid = 'operational-cli-logs-invalid';
 
-const label = key => '(index .Config.Labels "' + key + '")';
-const format = fields => '{' + Object.entries(fields).map(([key, value]) =>
-  JSON.stringify(key) + ':{{json ' + value + '}}').join(',') + '}';
+const format = (fields, labels) => '{' + [
+  ...Object.entries(fields).map(([key, value]) => JSON.stringify(key) + ':{{json ' + value + '}}'),
+  ...Object.entries(labels).map(([key, label]) => JSON.stringify(key) +
+    ':{{with index .Config "Labels"}}{{json (index . ' + JSON.stringify(label) + ')}}{{else}}null{{end}}'),
+].join(',') + '}';
 const serviceFormat = format({
   id: '.Id', name: '.Name', image: '.Image', running: '.State.Running',
-  outOfMemory: '.State.OOMKilled', restarts: '.RestartCount',
-  run: label(LABEL), project: label('com.docker.compose.project'),
-  composeService: label('com.docker.compose.service'), number: label('com.docker.compose.container-number'),
-  oneOff: label('com.docker.compose.oneoff'), mounts: '.Mounts',
-}).slice(0, -1) + ',"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}}';
+  outOfMemory: '.State.OOMKilled', restarts: '.RestartCount', mounts: '.Mounts',
+}, {
+  run: LABEL, project: 'com.docker.compose.project', composeService: 'com.docker.compose.service',
+  number: 'com.docker.compose.container-number', oneOff: 'com.docker.compose.oneoff',
+}).slice(0, -1) + ',"health":{{with index .State "Health"}}{{json .Status}}{{else}}null{{end}}}';
 const daemonFormat = format({
-  id: '.Id', name: '.Name', reference: '.Config.Image', run: label(LABEL),
+  id: '.Id', name: '.Name', reference: '.Config.Image',
   running: '.State.Running', command: '.Config.Cmd', network: '.HostConfig.NetworkMode',
   ports: '.HostConfig.PortBindings', mounts: '.Mounts',
-});
+}, { run: LABEL });
 const isRecord = value => value && typeof value === 'object' && !Array.isArray(value);
 const hasKeys = (value, names) => isRecord(value) && Object.keys(value).length === names.length &&
   names.every(key => Object.hasOwn(value, key));
@@ -46,6 +53,22 @@ const lines = (raw, code) => {
 const bound = (rows, destination, source) => rows?.some(row =>
   row.Type === 'bind' && row.Destination === destination && row.Source === source);
 
+async function observeTransport(reason, action) {
+  try {
+    return await action();
+  } catch (error) {
+    if (preservedTransportReasons.has(error?.message)) {
+      throw error;
+    }
+    const { exitCode, systemCode, noRetry } = error ?? {};
+    throw Object.assign(Error(reason, { cause: error }), {
+      ...(Number.isInteger(exitCode) && exitCode > 0 && exitCode <= 255 ? { exitCode } : {}),
+      ...(systemCodes.has(systemCode) ? { systemCode } : {}),
+      ...(noRetry === true ? { noRetry } : {}),
+    });
+  }
+}
+
 function selected(spec) {
   return spec.fullAcceptance === true && !spec.restore && spec.sourceLayout === 'system-monorepo-v2' &&
     spec.buildMetadata?.controller?.version === version;
@@ -59,7 +82,9 @@ async function verifyDaemon(candidate) {
     ownedContainer.id === daemon && id.test(daemon) && ownedNetwork?.name === name &&
     id.test(ownedNetwork.id) && resources.some(resource => resource.kind === 'volume' && resource.id === name),
   daemonInvalid);
-  const row = json(await candidate.call(['container', 'inspect', '--format', daemonFormat, daemon], transport), daemonInvalid);
+  const output = await observeTransport(reasons.daemonInspect,
+    () => candidate.call(['container', 'inspect', '--format', daemonFormat, daemon], transport));
+  const row = json(output, daemonInvalid);
   assert(row?.id === daemon && row.name === '/' + name && row.reference === spec.daemonImage &&
     row.run === run && row.running === true && [ownedNetwork.id, name].includes(row.network) &&
     Object.keys(row.ports || {}).length === 0 && row.command?.includes('--host=unix://' + socket) &&
@@ -85,12 +110,13 @@ function profile(spec) {
   ];
 }
 
-async function inspectServices(candidate, expected) {
+async function inspectServices(candidate, expected, { syncReason, inspectReason }) {
   const present = expected.flatMap(row => row[2] ? [row[2]] : []);
-  const sync = await candidate.inner(['container', 'ls', '--all',
-    '--filter', 'name=^/system[-_]sync[-_]1$', '--format', '{{.ID}}'], transport);
+  const sync = await observeTransport(syncReason, () => candidate.inner(['container', 'ls', '--all',
+    '--filter', 'name=^/system[-_]sync[-_]1$', '--format', '{{.ID}}'], transport));
   assert(sync === '', identityInvalid);
-  const raw = await candidate.inner(['container', 'inspect', '--format', serviceFormat, ...present], transport);
+  const raw = await observeTransport(inspectReason,
+    () => candidate.inner(['container', 'inspect', '--format', serviceFormat, ...present], transport));
   const rows = lines(raw, identityInvalid).map(line => json(line, identityInvalid));
   assert(rows.length === present.length && new Set(rows.map(row => row?.id)).size === present.length, identityInvalid);
   return expected.map(([role, instance, name, project, composeService, image]) => {
@@ -187,18 +213,26 @@ async function verify(candidate) {
   });
   assert(evidence, identityInvalid);
   await verifyDaemon(candidate);
-  const expected = profile(spec), before = await inspectServices(candidate, expected);
-  const execute = (...args) => candidate.inner(['exec', before[0].id, ...args], transport);
-  const innerEngine = await candidate.inner(['info', '--format', '{{.ID}}'], transport);
-  const controllerEngine = await execute('docker', '--host=unix://' + socket, 'info', '--format', '{{.ID}}');
+  const expected = profile(spec);
+  const before = await inspectServices(candidate, expected, {
+    syncReason: reasons.syncBefore, inspectReason: reasons.servicesBefore,
+  });
+  const execute = (reason, ...args) =>
+    observeTransport(reason, () => candidate.inner(['exec', before[0].id, ...args], transport));
+  const innerEngine = await observeTransport(reasons.engineInner,
+    () => candidate.inner(['info', '--format', '{{.ID}}'], transport));
+  const controllerEngine = await execute(reasons.engineController,
+    'docker', '--host=unix://' + socket, 'info', '--format', '{{.ID}}');
   assert(engine.test(innerEngine) && innerEngine === controllerEngine, daemonInvalid);
-  assert(await execute(cli, '--version') === version, identityInvalid);
-  const statusJson = await execute(cli, 'status', '--json');
-  const statusText = await execute(cli, 'status', 'runners');
+  assert(await execute(reasons.cliVersion, cli, '--version') === version, identityInvalid);
+  const statusJson = await execute(reasons.statusJson, cli, 'status', '--json');
+  const statusText = await execute(reasons.statusText, cli, 'status', 'runners');
   const logsArgs = ['logs', 'controller', '--lines', String(logLines)];
-  const logsJson = await execute(cli, ...logsArgs, '--json');
-  const logsText = await execute(cli, ...logsArgs);
-  const after = await inspectServices(candidate, expected);
+  const logsJson = await execute(reasons.logsJson, cli, ...logsArgs, '--json');
+  const logsText = await execute(reasons.logsText, cli, ...logsArgs);
+  const after = await inspectServices(candidate, expected, {
+    syncReason: reasons.syncAfter, inspectReason: reasons.servicesAfter,
+  });
   verifyStatus(statusJson, statusText, before, after);
   verifyLogs(logsJson, logsText);
   return evidence;

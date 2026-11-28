@@ -3,6 +3,20 @@
 // alone would also admit a credential shaped like a hyphenated error string.
 const publicUpgrade = require('../e2e/public-upgrade-diagnostics.json');
 const freshQuickstart = require('../e2e/fresh-quickstart');
+const operationalCliTransportReasons = Object.freeze({
+  daemonInspect: 'operational-cli-daemon-inspect-failed',
+  syncBefore: 'operational-cli-sync-before-failed',
+  servicesBefore: 'operational-cli-services-before-failed',
+  engineInner: 'operational-cli-engine-inner-failed',
+  engineController: 'operational-cli-engine-controller-failed',
+  cliVersion: 'operational-cli-cli-version-failed',
+  statusJson: 'operational-cli-status-json-failed',
+  statusText: 'operational-cli-status-text-failed',
+  logsJson: 'operational-cli-logs-json-failed',
+  logsText: 'operational-cli-logs-text-failed',
+  syncAfter: 'operational-cli-sync-after-failed',
+  servicesAfter: 'operational-cli-services-after-failed',
+});
 const guidedOperations = ['guided-credential-ready', 'guided-plan', 'guided-apply', 'guided-status',
   'guided-backup', 'guided-recover-paired', 'guided-recover-credential'];
 const REASONS = new Set([
@@ -19,6 +33,7 @@ const REASONS = new Set([
   'operational-cli-service-identity-unverified',
   'operational-cli-status-invalid',
   'operational-cli-logs-invalid',
+  ...Object.values(operationalCliTransportReasons),
   ...Object.values(freshQuickstart.failureCodes),
   ...freshQuickstart.outerFailureCodes,
   'fresh-quickstart-native-failed',
@@ -400,4 +415,4 @@ const REASONS = new Set([
 function failureReason(value) {
   return REASONS.has(value)||typeof value==='string'&&/^system-beta-registration-ci-installation-failed-http-[1-5][0-9]{2}$/.test(value)&&!value.endsWith('-201') ? value : 'stage-error';
 }
-module.exports={failureReason};
+module.exports={failureReason, operationalCliTransportReasons};
