@@ -10,6 +10,38 @@ const script = path.resolve(__dirname, '../../apps/bootstrapper/dist/modules/con
 const {WizardPublicSettingsService} = require('../../apps/bootstrapper/dist/modules/lifecycle/publicSettings.service');
 const publicService = new WizardPublicSettingsService();
 const publish = publicService.publish.bind(publicService);
+const { managedBetaFixture } = require('../shared/coordinated-backup-fixture');
+const { environmentHash } = require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaBinding');
+const { record } = require('../../apps/bootstrapper/dist/modules/project-lifecycle/state');
+const cube = fs.readFileSync(path.join(__dirname, '../../infrastructure/system/.docker.env.example'), 'utf8').slice(0, 1184);
+
+function retainWizardAuthority(state) {
+  const directory = path.join(state, '.projects.env');
+  const managed = managedBetaFixture(cube, environmentHash, record);
+  fs.writeFileSync(path.join(directory, '.wizard.env'), managed.wizardEnv, { mode: 0o600 });
+  const entries = [
+    ['.wizard.env.system-beta.json', managed.bindingText],
+    ['.wizard.env.system-review.json', '{"version":1,"fixture":"retained review"}\n'],
+    ['.wizard.env.system-beta.json.history/previous.json', '{"version":2,"fixture":"previous beta"}\n'],
+    ['.wizard.env.system-review.json.history/previous.json', '{"version":1,"fixture":"previous review"}\n'],
+  ];
+  const retained = entries.map(([name, content]) => {
+    const filename = path.join(directory, name);
+    fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(filename, content, { mode: 0o600 });
+    return { filename, content, inode: fs.statSync(filename).ino };
+  });
+  return { managed, retained };
+}
+
+function assertRetainedAuthority(records) {
+  for (const { filename, content, inode } of records) {
+    assert.equal(fs.readFileSync(filename, 'utf8'), content);
+    assert.equal(fs.statSync(filename).ino, inode);
+    assert.equal(fs.statSync(filename).mode & 0o777, 0o600);
+  }
+}
+
 // Small stored ZIP fixtures keep this acceptance test independent of Python or
 // a zip writer package. Production unzip and rsync execute without stubs.
 function zip(entries) {
@@ -67,18 +99,64 @@ test('ZIP Push recreates a reset main file through canonical state and keeps run
   assert.equal(fs.statSync(path.join(state, '.docker.env')).mode & 0o777, 0o600);
 });
 
-test('archive replaces ordinary projects and preserves owned Wizard receipt', t => {
+test('archive replaces ordinary ENV entries and preserves server-owned Wizard binding and history', t => {
   const {state, run} = fixture(t, {
-    '.docker.env': '# main\n', '.projects.env/.app.env': 'new project', '.projects.env/.wizard.env': 'archive wizard'
+    '.docker.env': '# main\n', '.projects.env/.app.env': 'updated project',
+    '.projects.env/.new.env': 'new project', '.projects.env/.wizard.env': 'archive wizard',
   });
-  const owned = '# BOOTSTRAPPER_PROJECT=' + Buffer.from(JSON.stringify({defaultProject: true, template: 'wizard'})).toString('base64') + '\n';
-  fs.writeFileSync(path.join(state, '.projects.env/.wizard.env'), owned);
-  fs.writeFileSync(path.join(state, '.projects.env/.old.env'), 'old project');
+  const authority = retainWizardAuthority(state);
+  const projects = path.join(state, '.projects.env');
+  fs.writeFileSync(path.join(projects, '.app.env'), 'previous project');
+  fs.writeFileSync(path.join(projects, '.old.env'), 'removed project');
   const result = run();
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(fs.readFileSync(path.join(state, '.projects.env/.wizard.env'), 'utf8'), owned);
-  assert.equal(fs.readFileSync(path.join(state, '.projects.env/.app.env'), 'utf8'), 'new project');
-  assert.equal(fs.existsSync(path.join(state, '.projects.env/.old.env')), false);
+  assert.equal(fs.readFileSync(path.join(projects, '.wizard.env'), 'utf8'), authority.managed.wizardEnv);
+  assert.equal(fs.readFileSync(path.join(projects, '.app.env'), 'utf8'), 'updated project');
+  assert.equal(fs.readFileSync(path.join(projects, '.new.env'), 'utf8'), 'new project');
+  assert.equal(fs.existsSync(path.join(projects, '.old.env')), false);
+  assertRetainedAuthority(authority.retained);
+});
+
+test('failed route-only Push restores previous ENV without removing or rewriting Wizard authority', t => {
+  const main = cube + '\nGITLAB_HOST="gitlab.example.test"\nGITLAB_RUNNER_SCALE="1"\n';
+  const previous = cube + '\nPROJECT_NAME="app"\nPROJECT_TEMPLATE="react"\nUSE_PROD_HOST="false"\n' +
+    'USE_BETA_HOST="false"\nUSE_REVIEW_HOST="false"\n';
+  const incoming = previous.replace('USE_REVIEW_HOST="false"', 'USE_REVIEW_HOST="true"') +
+    'REVIEW_HOST="review.example.test"\nREVIEW_DOMAIN_MODE="1"\nREVIEW_DEPLOY_MODE="0"\n';
+  const f = fixture(t, {'.docker.env': main, '.projects.env/.app.env': incoming});
+  const authority = retainWizardAuthority(f.state);
+  const projects = path.join(f.state, '.projects.env');
+  const app = path.join(projects, '.app.env');
+  fs.writeFileSync(app, previous, { mode: 0o600 });
+  fs.writeFileSync(path.join(f.state, '.docker.env'), main, { mode: 0o600 });
+  const trace = path.join(f.root, 'routing-entry.json');
+  const hook = path.join(f.root, 'routing-failure.cjs');
+  const service = require.resolve('../../apps/bootstrapper/dist/modules/projects-routing/projectsRouting.service');
+  fs.writeFileSync(hook, `const assert=require('node:assert/strict'),fs=require('node:fs');
+    const {ProjectsRoutingService}=require(${JSON.stringify(service)});
+    ProjectsRoutingService.prototype.run=function(command){
+      assert.equal(command.action,'apply');assert.deepEqual(command.projects,['app']);
+      const authority=${JSON.stringify(authority.retained)};
+      fs.writeFileSync(${JSON.stringify(trace)},JSON.stringify({
+        applied:fs.readFileSync(${JSON.stringify(app)},'utf8')===${JSON.stringify(incoming)},
+        retained:authority.every(({filename,content,inode})=>fs.existsSync(filename)&&
+          fs.statSync(filename).ino===inode&&fs.readFileSync(filename,'utf8')===content),
+      }));
+      throw Error('fixture-routing-apply-failed');
+    };`);
+  // Replace the route apply only. The public entry, archive extraction, native
+  // rsync project snapshot/apply/undo and ownership barrier remain real.
+  const result = f.run({ NODE_OPTIONS: '--require=' + JSON.stringify(hook) });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /fixture-routing-apply-failed/);
+  assert.doesNotMatch(result.stdout, /Ready\./);
+  assert.equal(fs.readFileSync(app, 'utf8'), previous);
+  assert.equal(fs.readFileSync(path.join(f.state, '.docker.env'), 'utf8'), main);
+  assert.equal(fs.readFileSync(path.join(projects, '.wizard.env'), 'utf8'), authority.managed.wizardEnv);
+  assert.deepEqual(JSON.parse(fs.readFileSync(trace, 'utf8')), { applied: true, retained: true });
+  assertRetainedAuthority(authority.retained);
+  assert(!fs.existsSync(path.join(f.state, '.storage-operation-lock')));
+  assert(!fs.existsSync(path.join(projects, '.wizard.env.environments.lock')));
 });
 
 test('corrupt archives fail without reporting success or modifying saved configuration', t => {
