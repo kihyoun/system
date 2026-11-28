@@ -265,9 +265,9 @@ async function probe(input, mark = () => {}) {
   mark('dns-answer');
   assert.deepEqual(addresses, [input.destination]);
 
-  const request = (tls, hostname, address, port, path, trust) => new Promise((resolve, reject) => {
+  const request = (tls, hostname, address, port, path, trust, headers) => new Promise((resolve, reject) => {
     const req = (tls ? https : http).get({
-      hostname, port, path, agent: false, signal: AbortSignal.timeout(5000),
+      hostname, port, path, headers, agent: false, signal: AbortSignal.timeout(5000),
       ...(tls ? { ca: trust, rejectUnauthorized: true, servername: hostname } : {}),
       lookup: (_host, options, callback) => options.all ?
         callback(null, [{ address, family: 4 }]) : callback(null, address, 4),
@@ -297,7 +297,9 @@ async function probe(input, mark = () => {}) {
     mark('gitlab-http-proof');
     assert(signIn(web) || ([301, 302, 307, 308].includes(web.status) && web.location === 'https://' + host + route));
     mark('authority-tls-request');
-    const authority = await request(true, 'pebble', input.authority, 14000, '/dir', input.authorityTrust);
+    // RFC 8555 section 6.1 requires a User-Agent on ACME requests.
+    const authority = await request(true, 'pebble', input.authority, 14000, '/dir', input.authorityTrust,
+      { 'User-Agent': 'system-bootstrapper-local-acme-test' });
     mark('authority-proof');
     assert(authority.status === 200 && typeof JSON.parse(authority.body).newNonce === 'string');
   }

@@ -14,6 +14,38 @@ const image = digit => 'sha256:' + hex(digit);
 const gateway = '172.17.0.1', controllerAddress = '172.17.0.2';
 const target = '172.26.0.2', dnsAddress = '172.26.0.3', caAddress = '172.26.0.4';
 
+test('the host firewall probe identifies its ACME directory request and verifies its response', async t => {
+  const { Resolver } = require('node:dns').promises;
+  const { Readable } = require('node:stream');
+  const { EventEmitter } = require('node:events');
+  const http = require('node:http'), https = require('node:https');
+  t.mock.method(Resolver.prototype, 'resolve4', async () => [target]);
+  let hasNonce = true;
+  const respond = (options, ready) => {
+    const authority = options.hostname === 'pebble';
+    let body = '<title>Sign in · GitLab</title>';
+    let statusCode = 200;
+    if (authority) {
+      assert.equal(options.path, '/dir');
+      assert.equal(options.servername, 'pebble');
+      assert.equal(options.rejectUnauthorized, true);
+      assert.equal(options.ca, 'authority trust');
+      if (!options.headers?.['User-Agent']) statusCode = 400;
+      body = JSON.stringify(hasNonce ? { newNonce: 'https://pebble/nonce' } : {});
+    }
+    const response = Object.assign(Readable.from([Buffer.from(body)]), { statusCode, headers: {} });
+    queueMicrotask(() => ready(response));
+    return new EventEmitter();
+  };
+  t.mock.method(http, 'get', respond);
+  t.mock.method(https, 'get', respond);
+  const input = { network: 'host', netns: fs.readlinkSync('/proc/self/ns/net'),
+    destination: target, dns: dnsAddress, authority: caAddress, gitlabTrust: 'web trust', authorityTrust: 'authority trust' };
+  assert.deepEqual(await probe(input), { reachable: true });
+  hasNonce = false;
+  await assert.rejects(probe(input), { code: 'ERR_ASSERTION' });
+});
+
 function prepared() {
   const calls = [];
   const id = 'a'.repeat(24), name = 'system-candidate-' + id;
