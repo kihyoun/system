@@ -294,12 +294,14 @@ async function verifyLegacyRollback() {
     'ExecStart=/usr/sbin/nft -f ' + rulesPath,
     '[Install]', 'WantedBy=multi-user.target', '',
   ].join('\n'));
+  // The short ban must remain live through actual Fail2Ban, systemd and nft
+  // preflight under software emulation. Its kernel deadline drives the wait.
   const ruleBytes = Buffer.from(`table inet ${legacy} {
   comment "${fixtureOwner}";
   set whitelist4 { type ipv4_addr; flags interval; elements = { 198.51.100.0/24 }; }
   set whitelist6 { type ipv6_addr; flags interval; }
   set banned4 { type ipv4_addr; flags dynamic,timeout; timeout 15m; size 1024;
-    elements = { ${longBan} timeout 15m expires 90s, ${shortBan} timeout 15m expires 6s }; }
+    elements = { ${longBan} timeout 15m expires 5m, ${shortBan} timeout 15m expires 45s }; }
   set banned6 { type ipv6_addr; flags dynamic,timeout; timeout 15m; size 1024; }
   chain ingress { type filter hook prerouting priority -151; policy accept; jump inspect; }
   chain inspect { ip saddr @whitelist4 return; ip6 saddr @whitelist6 return;
@@ -409,7 +411,13 @@ async function verifyLegacyRollback() {
       legacyOperation('verify-temporary-authority');
       assert(!table(legacy));
       const observed = kernel.inspect();
-      assert(observed.present && observed.bans.some(ban => ban.address === shortBan));
+      assert(observed.present);
+      for (const [address, original] of [[longBan, originalDeadline], [shortBan, shortDeadline]]) {
+        const adopted = observed.bans.find(ban => ban.address === address);
+        assert(adopted, 'Both live legacy bans must reach the temporary authority');
+        const drift = Date.parse(adopted.expiresAt) - original;
+        assert(Math.abs(drift) <= 2500, 'Migration changed an active ban deadline by ' + drift + ' ms');
+      }
       candidateHandle = table(firewallTable).handle;
       assert.equal(property(unit, 'UnitFileState'), 'disabled');
       assert(sameFile(retiredRules, ruleBytes));
