@@ -259,6 +259,147 @@ async function verifyUnban(proof) {
   assert.deepEqual(await historicalEvents(), proof.events);
 }
 
+function verifyLegacyRollback() {
+  const runtime = successor + '/apps/bootstrapper/dist/modules/firewall';
+  const { FirewallKernel } = require(runtime + '/kernel');
+  const { FirewallLegacyMigration } = require(runtime + '/legacyMigration');
+  const { firewallTable } = require(runtime + '/rules');
+  const { FirewallStore } = require(runtime + '/state');
+  const kernel = new FirewallKernel();
+  const migration = new FirewallLegacyMigration();
+  const legacy = 'portguard';
+  const foreign = 'fixture_legacy_foreign';
+  const fixtureOwner = 'System Bootstrapper legacy rollback fixture';
+  const longBan = '192.0.2.22';
+  const shortBan = '192.0.2.23';
+  const unit = 'portguard.service';
+  const unitPath = '/etc/systemd/system/' + unit;
+  const rulesDir = '/etc/nftables.d';
+  const rulesPath = rulesDir + '/portguard.conf';
+  const retiredRules = rulesDir + '/.system-bootstrapper-retired-portguard';
+  const jailPath = '/etc/fail2ban/jail.d/zzz-portguard.local';
+  const unitBytes = Buffer.from([
+    '[Unit]', 'Description=Fixture legacy Portguard',
+    '[Service]', 'Type=oneshot', 'RemainAfterExit=yes',
+    'ExecStart=/usr/sbin/nft -f ' + rulesPath,
+    '[Install]', 'WantedBy=multi-user.target', '',
+  ].join('\n'));
+  const ruleBytes = Buffer.from(`table inet ${legacy} {
+  comment "${fixtureOwner}";
+  set whitelist4 { type ipv4_addr; flags interval; elements = { 198.51.100.0/24 }; }
+  set whitelist6 { type ipv6_addr; flags interval; }
+  set banned4 { type ipv4_addr; flags dynamic,timeout; timeout 15m; size 1024;
+    elements = { ${longBan} timeout 15m expires 90s, ${shortBan} timeout 15m expires 6s }; }
+  set banned6 { type ipv6_addr; flags dynamic,timeout; timeout 15m; size 1024; }
+  chain ingress { type filter hook prerouting priority -151; policy accept; jump inspect; }
+  chain inspect { ip saddr @whitelist4 return; ip6 saddr @whitelist6 return;
+    ip saddr @banned4 jump ban; ip6 saddr @banned6 jump ban; }
+  chain ban { drop; }
+}
+`);
+  const jailBytes = Buffer.from('[portguard]\nenabled = false\n');
+  const nft = (...args) => JSON.parse(run('nft', ['-j', '-a', ...args])).nftables;
+  const table = name => nft('list', 'tables').find(row =>
+    row.table?.family === 'inet' && row.table.name === name)?.table;
+  const tableRows = name => nft('list', 'table', 'inet', name);
+  const banElements = () => tableRows(legacy).find(row => row.set?.name === 'banned4').set.elem ?? [];
+  const deadline = address => {
+    const sampledAt = Date.now();
+    const element = banElements().find(row => row.elem?.val === address)?.elem;
+    assert(Number.isSafeInteger(element?.expires) && element.expires > 0, 'Fixture timed ban is present: ' + address);
+    return sampledAt + element.expires * 1000;
+  };
+
+  for (const filename of [unitPath, rulesPath, retiredRules, jailPath]) {
+    assert(!fs.lstatSync(filename, { throwIfNoEntry: false }), filename);
+  }
+  for (const name of [legacy, foreign, firewallTable]) assert(!table(name), name);
+  assert.equal(systemctl('list-unit-files', unit, '--no-legend'), '');
+  const ownedFiles = new Map();
+  const write = (filename, bytes) => {
+    fs.writeFileSync(filename, bytes, { flag: 'wx', mode: 0o600 });
+    ownedFiles.set(filename, bytes);
+  };
+  const sameFile = (filename, bytes) => {
+    const stat = fs.lstatSync(filename, { throwIfNoEntry: false });
+    return stat?.isFile() && stat.uid === 0 && fs.readFileSync(filename).equals(bytes);
+  };
+  const removeTable = handle => {
+    assert(Number.isSafeInteger(handle) && handle > 0);
+    run('nft', ['delete', 'table', 'inet', 'handle', String(handle)]);
+  };
+  const localState = fs.mkdtempSync(live + '/legacy-rollback-');
+  const store = new FirewallStore(localState);
+  const emptyState = store.read();
+  const service = {
+    store, kernel, now: Date.now,
+    discovery: { discover: () => ({ network: { interfaces: ['fwedge0'], self: [device] }, resolved: [] }) },
+    layers: { verifyCompatible() {}, checkpoint() {}, apply() {}, restore() {} },
+  };
+  const madeRulesDirectory = !fs.existsSync(rulesDir);
+  let foreignHandle;
+  let candidateHandle;
+  try {
+    if (madeRulesDirectory) fs.mkdirSync(rulesDir);
+    write(unitPath, unitBytes);
+    write(rulesPath, ruleBytes);
+    write(jailPath, jailBytes);
+    run('nft', ['-f', '-'], { input: `create table inet ${foreign} { comment "${fixtureOwner}"; }\nadd counter inet ${foreign} untouched\n` });
+    const foreignBefore = tableRows(foreign);
+    foreignHandle = foreignBefore.find(row => row.table?.name === foreign).table.handle;
+    systemctl('daemon-reload');
+    systemctl('enable', '--now', unit);
+    assert.equal(property(unit, 'SubState'), 'exited');
+    const originalDeadline = deadline(longBan);
+    const shortDeadline = deadline(shortBan);
+    const plan = migration.plan();
+    assert.deepEqual(plan.units, [{ unit, enabled: true, active: true }]);
+    assert.deepEqual(plan.files.map(file => file.path), [rulesPath, jailPath, unitPath]);
+    assert.deepEqual(plan.tables.map(row => row.name), [legacy]);
+    const refused = Error('fixture-native-legacy-provision-refused');
+    assert.throws(() => migration.apply(plan, service, {}, () => {
+      assert(!table(legacy));
+      const observed = kernel.inspect();
+      assert(observed.present && observed.bans.some(ban => ban.address === shortBan));
+      candidateHandle = table(firewallTable).handle;
+      assert(sameFile(retiredRules, ruleBytes));
+      assert.deepEqual(tableRows(foreign), foreignBefore);
+      // Real nftables time advances while the failing provision step settles.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, shortDeadline - Date.now()) + 1500);
+      assert(!kernel.inspect().bans.some(ban => ban.address === shortBan));
+      throw refused;
+    }), error => error === refused);
+    assert.equal(property(unit, 'ActiveState'), 'active');
+    assert.equal(property(unit, 'SubState'), 'exited');
+    assert.equal(property(unit, 'ExecMainStatus'), '0');
+    assert.equal(systemctl('is-enabled', unit), 'enabled');
+    const drift = deadline(longBan) - originalDeadline;
+    assert(Math.abs(drift) <= 2500, 'Legacy rollback changed the original ban deadline by ' + drift + ' ms');
+    assert(!banElements().some(row => row.elem?.val === shortBan), 'Legacy startup revived an expired ban');
+    assert(!kernel.inspect().present);
+    assert(!fs.existsSync(retiredRules));
+    for (const [filename, bytes] of ownedFiles) assert(sameFile(filename, bytes), filename);
+    assert.deepEqual(tableRows(foreign), foreignBefore);
+    assert.deepEqual(store.read(), emptyState);
+    milestone('native-legacy-unit-rollback-preserved-deadlines');
+  } finally {
+    if (sameFile(unitPath, unitBytes) && ownedFiles.has(unitPath)) systemctl('disable', '--now', unit);
+    for (const [filename, bytes] of ownedFiles) {
+      if (sameFile(filename, bytes)) fs.unlinkSync(filename);
+    }
+    if (ownedFiles.has(rulesPath) && sameFile(retiredRules, ruleBytes)) fs.unlinkSync(retiredRules);
+    systemctl('daemon-reload');
+    const restored = table(legacy);
+    if (restored && tableRows(legacy).some(row => row.table?.comment === fixtureOwner)) removeTable(restored.handle);
+    if (foreignHandle && table(foreign)?.handle === foreignHandle) removeTable(foreignHandle);
+    if (candidateHandle && table(firewallTable)?.handle === candidateHandle && kernel.inspect().present) {
+      removeTable(candidateHandle);
+    }
+    if (madeRulesDirectory) fs.rmdirSync(rulesDir);
+    fs.rmSync(localState, { recursive: true });
+  }
+}
+
 async function firstBoot() {
   const packageDir = '/opt/firewall-fixture/packages';
   const packages = fs.readdirSync(packageDir).map(name => path.join(packageDir, name));
@@ -278,6 +419,7 @@ async function firstBoot() {
   }), /firewall-would-lock-out-ssh/);
   assert(!run('nft', ['list', 'tables']).includes('system_bootstrapper_firewall'));
   assert.match(run('ufw', ['status']), /^Status: inactive/);
+  verifyLegacyRollback();
   const gitlabLog = live + '/gitlab/logs/sshd/current';
   const alternateLog = live + '/gitlab/logs/gitlab-sshd/current';
   assert(!fs.existsSync(gitlabLog) && !fs.existsSync(alternateLog));
