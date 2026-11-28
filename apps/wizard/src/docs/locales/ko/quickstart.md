@@ -81,6 +81,7 @@ Quickstart는 검증된 Node 런타임과 함께 `system-bootstrapper` 명령을
 새 SSH 세션과 `sudo`는 nvm 셸 프로필이나 JavaScript 파일 경로를 요구하지 않습니다.
 비공개 설치 연결 정보는 검토된 체크아웃과 영구 저장소 설정을 선택하며,
 새 릴리스를 자동으로 선택하지 않습니다.
+`start`, `stop`, `persistence`는 `--checkout`을 생략하면 이 연결 정보를 사용합니다.
 
 ```sh
 system-bootstrapper --help

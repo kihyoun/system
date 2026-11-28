@@ -1,12 +1,12 @@
 # Host lifecycle and persistence
 
 `HostLifecycleModule` supplies the standalone host start/stop services and the
-persistence preflight. Use the prepared Node runtime with
-`system-bootstrapper start --checkout /absolute/reviewed/source` or `stop`.
-The CLI requires an explicit absolute checkout; `system-bootstrapper persistence --checkout "$PWD"`
-also invokes this module. Prepare the supported runtime and compiled operations
-before use, including during offline recovery; these entries do not install
-dependencies.
+persistence preflight. Use the prepared Node runtime and the installed CLI.
+`system-bootstrapper start`, `stop` and `persistence` use the registered installation
+by default. Pass `--checkout /absolute/reviewed/source` to select an explicit
+reviewed recovery or development checkout. Prepare the supported runtime and
+compiled operations before running these commands, including during offline
+recovery.
 
 `HostPersistenceService` validates the explicitly selected local or volume-backed
 filesystem, mount identity, optional UUID, canonical paths, free space and POSIX

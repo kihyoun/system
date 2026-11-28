@@ -2,8 +2,9 @@
 
 You build it. You own it.
 
-The CLI shares the platform's typed operation services. It does not start an HTTP
-server. Use the CLI version distributed with your accepted System release.
+Operator commands use the platform's typed services in a standalone context.
+The explicit `api` command starts the authenticated Sync HTTP application.
+Use the CLI version distributed with your accepted System release.
 
 With Node 24.22.0 and the matching npm toolchain available:
 

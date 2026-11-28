@@ -90,6 +90,7 @@ Quickstart installiert den benannten Befehl `system-bootstrapper` mit seiner
 geprüften Node-Laufzeit. Eine neue SSH-Sitzung und `sudo` benötigen weder ein
 nvm-Shellprofil noch einen JavaScript-Dateipfad. Die private Installationsbindung
 wählt den geprüften Checkout und die Persistenzeinstellungen; sie wählt kein neueres Release.
+`start`, `stop` und `persistence` verwenden diese Bindung, wenn Sie `--checkout` weglassen.
 
 ```sh
 system-bootstrapper --help

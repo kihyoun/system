@@ -95,6 +95,7 @@ Quickstart installs the named `system-bootstrapper` command with its verified
 Node runtime. A fresh SSH session and `sudo` do not need an nvm shell profile or
 a JavaScript file path. The private installation binding selects the reviewed
 checkout and persistence settings; it does not select a newer release.
+`start`, `stop` and `persistence` use that binding when you omit `--checkout`.
 
 ```sh
 system-bootstrapper --help

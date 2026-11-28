@@ -5,7 +5,7 @@
   "public-installation": "c31f25be90d6bce93a7581c371e91a462f55d496fd9a4a88a5d9d16032599ed4",
   "measurements": "3bcf5259b7bb8af04c840adb53aef08279256539f29a5f03d84589e129c69df5",
   "host-preparation": "a232eae0a0ac4507a4215e843eb284a271604ad4a3a5ad78eefdfe020a00d23b",
-  "quickstart": "bf3861807c492f37ff238a7841e446b8d37384b6bfa879ab9421d7074c0e57e8",
+  "quickstart": "95256936e14cf42a070e97ccf235acbd3d52f3a8ebf989a9733db02d6da90e86",
   "releases": "241f0bae14b74e161605495b5948be51df28cdb31dea597ae62dbe5e3f8efd68",
   "foundations": "362555c49a955a654355ab9821c1cc23779ddd000b15bed6e88af18a7e20e958",
   "configuration": "6e817e23c3a9a6e4e5279dc18a701f8b32fae0f1e5c4b4d78fa72018a65101ab",
@@ -40,7 +40,7 @@
   "dependency-security": "349b4a37145db2dc374d3b39b3489c605b6cbb62dc9705bda86ac3461acf8107",
   "development-previews": "b160e068d523f3533d36533f116d4edeeb4f735cf9aa436773e0f2cacad45210",
   "controller-reference": "c20dfb80ad745d8e6103bf9721177cf0bd1aaa58d7c485f3ac7a3867bea238a0",
-  "verification": "72f5fa12e886113518e5d5550e364e20439fb7597476ca8d1f1ded24bc610fef",
+  "verification": "ae5d3bdac33b2ca5214cd67fac592e8620df2a0e23338a20351e698b2d72111c",
   "candidate-testing": "f55c1590098b780a79d546dfc513d75ae8e4b20eba42ff5a8b5b7cc33cc16eb2",
   "guided-preview-acceptance": "01b2b0ab0c00514148d2b2219f7c5a13263b73e7675e87843968d2d6ab6ee63a",
   "host-firewall": "385c267c032ebd467ad37abf026a8c43c08d7711acacc6e05e39fb1cabc398e6"
