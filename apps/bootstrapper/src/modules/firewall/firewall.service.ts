@@ -155,7 +155,7 @@ export class FirewallService {
         case 'status':
         case 'stats':
         case 'banned': {
-          const current = this.kernel.inspect(this.now());
+          const current = this.kernel.inspect(this.now);
           state.bans = this.presentBans(state, current, this.now());
 
           if (operation === 'banned') {
@@ -170,7 +170,7 @@ export class FirewallService {
 
     return this.store.locked(() => {
       const state = this.store.read();
-      let current = this.kernel.inspect(this.now());
+      let current = this.kernel.inspect(this.now);
 
       if (state.applying && mutations.has(operation) && operation !== 'apply') {
         throw Error('firewall-interrupted-apply-requires-reconciliation');
@@ -199,7 +199,7 @@ export class FirewallService {
 
       firewallRequire(current.present && state.active, 'firewall-is-not-installed');
       this.collect(state, current, this.now());
-      current = this.kernel.inspect(this.now());
+      current = this.kernel.inspect(this.now);
 
       if (operation === 'ban') {
         const { address: raw } = firewallObject(input, ['address']);
@@ -248,7 +248,7 @@ export class FirewallService {
   refresh(): FirewallOverview {
     return this.store.locked(() => {
       const state = this.store.read();
-      const current = this.kernel.inspect(this.now());
+      const current = this.kernel.inspect(this.now);
 
       if (!current.present || state.applying) {
         return this.activate(state, state.active ?? state.desired, current, {});
@@ -268,9 +268,9 @@ export class FirewallService {
         this.layers.syncJails(state.active, state.network.self);
       }
 
-      this.collect(state, this.kernel.inspect(this.now()), this.now());
+      this.collect(state, this.kernel.inspect(this.now), this.now());
       this.store.write(state);
-      return this.overview(state, this.kernel.inspect(this.now()));
+      return this.overview(state, this.kernel.inspect(this.now));
     });
   }
 
@@ -300,7 +300,7 @@ export class FirewallService {
       this.layers.apply(next);
       this.layers.syncJails(next, observed.network.self);
     } catch (error) {
-      if (previous && this.kernel.inspect(this.now()).present) {
+      if (previous && this.kernel.inspect(this.now).present) {
         try {
           this.kernel.apply(renderFirewall(previous, oldNetwork, true));
           this.layers.apply(previous);
@@ -320,7 +320,7 @@ export class FirewallService {
     state.network = observed.network;
     state.resolved = observed.resolved;
     state.applying = undefined;
-    const checked = this.kernel.inspect(this.now());
+    const checked = this.kernel.inspect(this.now);
     this.collect(state, checked, this.now());
     firewallEvent(
       state,
@@ -485,7 +485,7 @@ export class FirewallService {
       try {
         this.kernel.unban(address);
       } catch (error) {
-        if (this.kernel.inspect(this.now()).bans.some((ban) => ban.address === address)) {
+        if (this.kernel.inspect(this.now).bans.some((ban) => ban.address === address)) {
           throw error;
         }
       }

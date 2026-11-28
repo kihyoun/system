@@ -464,7 +464,7 @@ export class FirewallLegacyMigration {
       );
       const state = service.store.read();
       firewallRequire(
-        !state.applying && !state.active && !service.kernel.inspect(now).present,
+        !state.applying && !state.active && !service.kernel.inspect(clock).present,
         'firewall-migration-requires-one-authority',
       );
       service.layers.verifyCompatible();
@@ -571,7 +571,7 @@ export class FirewallLegacyMigration {
               typeof managed.handle === 'number' &&
               Number.isSafeInteger(managed.handle) &&
               managed.handle > 0 &&
-              service.kernel.inspect(service.now()).present &&
+              service.kernel.inspect(clock).present &&
               observed.tables.every((table) => !current.some((row) => row.name === table.name)),
             'firewall-legacy-rollback-state-uncertain',
           );
@@ -657,7 +657,7 @@ export class FirewallLegacyMigration {
 
         service.layers.apply(policy);
         firewallRequire(
-          service.kernel.inspect(service.now()).present,
+          service.kernel.inspect(clock).present,
           'firewall-kernel-policy-unconfirmed',
         );
         state.active = policy;
@@ -681,7 +681,7 @@ export class FirewallLegacyMigration {
                     current.active &&
                     firewallDigest(current.active) === firewallDigest(policy) &&
                     firewallDigest(current.desired) === firewallDigest(policy) &&
-                    service.kernel.inspect(service.now()).present &&
+                    service.kernel.inspect(clock).present &&
                     !fs.lstatSync(path.join(service.store.directory, 'provision-recovery.json'), {
                       throwIfNoEntry: false,
                     }),

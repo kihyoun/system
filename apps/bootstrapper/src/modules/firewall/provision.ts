@@ -282,8 +282,7 @@ export class FirewallProvisioning {
 
           if (activationAttempted) {
             service.store.locked(() => {
-              const now = service.now(),
-                current = service.kernel.inspect(now);
+              const current = service.kernel.inspect(service.now);
 
               if (nativeBefore.present && previous.active) {
                 service.kernel.apply(renderFirewall(previous.active, previous.network, true));

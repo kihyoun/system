@@ -78,7 +78,7 @@ export class FirewallKernel {
     });
   }
 
-  inspect(now = Date.now()): KernelStatus {
+  inspect(clock: (() => number) | number = Date.now): KernelStatus {
     const all = rows(this.command(['-j', 'list', 'tables']));
     const names = all.flatMap((row) => (row.table ? [firewallObject(row.table)] : []));
     const own = names.filter((row) => row.family === 'inet' && row.name === firewallTable);
@@ -88,6 +88,8 @@ export class FirewallKernel {
     }
 
     firewallRequire(own.length === 1, 'firewall-kernel-table-identity-changed');
+    // The table reports relative lifetimes at this read, after the separate inventory.
+    const now = typeof clock === 'number' ? clock : clock();
     const report = rows(this.command(['-j', 'list', 'table', 'inet', firewallTable]));
     const table = report.find((row) => row.table);
     firewallRequire(

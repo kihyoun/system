@@ -11,9 +11,46 @@ const {
 } = require(firewall + 'policy');
 const { renderFirewall, banCommand } = require(firewall + 'rules');
 const { FirewallLayers } = require(firewall + 'layers');
+const { FirewallKernel } = require(firewall + 'kernel');
 const { stageFirewallDefinitions } = require(firewall + 'definitions');
 
 const net = { interfaces: ['uplink0'], self: ['192.0.2.11', '2001:db8::11'] };
+
+test('managed kernel ticket expiry uses the time of the table read after inventory', t => {
+  const { firewallTable, firewallOwner, firewallSetCapacity } = require(firewall + 'rules');
+  const table = { family: 'inet', name: firewallTable, comment: firewallOwner };
+  const parent = { family: 'inet', table: firewallTable };
+  const start = Date.UTC(2026, 0, 1);
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  const runner = { run(binary, args) {
+    assert.equal(binary, 'nft');
+    if (args[2] === 'tables') {
+      now += 8000;
+      return { stdout: JSON.stringify({ nftables: [{ table }] }) };
+    }
+    assert.deepEqual(args, ['-j', 'list', 'table', 'inet', firewallTable]);
+    const sets = { outside: 'ifname', public: 'inet_service', restricted: 'inet_service',
+      trusted4: 'ipv4_addr', trusted6: 'ipv6_addr', self4: 'ipv4_addr', self6: 'ipv6_addr',
+      banned4: 'ipv4_addr', banned6: 'ipv6_addr', seen4: 'ipv4_addr', seen6: 'ipv6_addr' };
+    const nftables = [
+      { table },
+      { counter: { ...parent, name: 'blocked', packets: 0 } },
+      { chain: { ...parent, name: 'ingress', type: 'filter', hook: 'prerouting', prio: -150, policy: 'accept' } },
+      ...Object.entries(sets).map(([name, type]) => {
+        const set = { ...parent, name, type, size: firewallSetCapacity };
+        if (name === 'banned4') {
+          set.elem = [{ elem: { val: '192.0.2.9', timeout: 60, expires: 60 - (now - start) / 1000 } }];
+        }
+        return { set };
+      }),
+    ];
+    return { stdout: JSON.stringify({ nftables }) };
+  } };
+  const [ticket] = new FirewallKernel(runner).inspect().bans;
+  assert.equal(Date.parse(ticket.createdAt), start);
+  assert.equal(Date.parse(ticket.expiresAt), start + 60_000);
+});
 
 test('aggressive defaults and administrative access validate without networking', () => {
   const policy = defaultPolicy();
