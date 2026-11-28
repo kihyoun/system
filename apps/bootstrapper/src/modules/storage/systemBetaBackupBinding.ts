@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { isIP } from 'node:net';
 import path from 'node:path';
 import {
   canonicalWizardReceipt,
@@ -38,6 +39,16 @@ const stringFields = [
   'wizardImageId',
   'wizardImageRef',
 ];
+
+function immutableImageReference(value: string): boolean {
+  const ipv6 = /^\[([0-9a-fA-F:.]+)\](?::[0-9]+)?\//.exec(value);
+  const reference = ipv6 ? value.slice(ipv6[0].length) : value;
+  return (
+    (!ipv6 || isIP(ipv6[1]) === 6) &&
+    /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$/.test(reference) &&
+    !reference.includes('://')
+  );
+}
 
 export function verifySystemBetaBackupBinding(value: unknown, wizard: Buffer | undefined) {
   requireValue(
@@ -87,8 +98,7 @@ export function verifySystemBetaBackupBinding(value: unknown, wizard: Buffer | u
         !selected.wizardProjectPath.split('/').some((part) => part === '.' || part === '..') &&
         !/[\s\x00-\x1f\x7f]/.test(selected.wizardDefaultBranch) &&
         selected.wizardDefaultBranch &&
-        /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$/.test(selected.wizardImageRef) &&
-        !selected.wizardImageRef.includes('://'),
+        immutableImageReference(selected.wizardImageRef),
       invalidBinding,
     );
     return { binding: { content, sha256: digest }, receipt };

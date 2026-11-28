@@ -183,7 +183,7 @@ function writePrivate(filename: string, bytes: Buffer) {
 /** Restore-only import: caller owns the live and environment leases, and no
  * service writers may run. Ordinary Push/routing is a separate configuration use case. */
 export function importFreshConfiguration(
-  archive: string,
+  archive: string | Buffer,
   state: string,
   runner: ProcessRunner = nativeProcess,
   selection?: RestoreConfigurationSelection,
@@ -194,14 +194,18 @@ export function importFreshConfiguration(
   );
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'system-restore-config-'));
   try {
-    let source = archive;
+    let source: string;
 
-    if (selection) {
-      const bytes = readRecordFile(archive, 50 * 1024 ** 2, false);
+    if (typeof archive !== 'string' || selection) {
+      requireValue(selection, 'configuration-backup-changed');
+      const bytes =
+        typeof archive === 'string' ? readRecordFile(archive, 50 * 1024 ** 2, false) : archive;
       requireValue(sha256(bytes) === selection.archiveSha256, 'configuration-backup-changed');
       // Use the bytes verified above for extraction even if the bind source changes.
       source = path.join(temporary, 'selected.zip');
       fs.writeFileSync(source, bytes, { mode: 0o600, flag: 'wx' });
+    } else {
+      source = archive;
     }
 
     const names = validateBackup(source, runner);

@@ -425,7 +425,7 @@ export class StorageService {
             isDeepStrictEqual(stillSelected, association),
             'seed-manifest-checksum-mismatch',
           );
-          config.importFreshConfiguration(archive, state, this.runner, {
+          config.importFreshConfiguration(rechecked, state, this.runner, {
             archiveSha256,
             systemBetaBinding: stillSelected?.systemBetaBinding,
           });

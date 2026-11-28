@@ -102,10 +102,15 @@ export function restoreRehearsalConfiguration(
   const binding = selected.systemBetaBinding;
 
   if (binding) {
-    fs.writeFileSync(path.join(state, systemBetaBindingEntry), binding.content, {
+    const filename = path.join(state, systemBetaBindingEntry);
+    fs.writeFileSync(filename, binding.content, {
       flag: 'wx',
       mode: 0o600,
       flush: true,
     });
+    requireValue(
+      sha256(readRecordFile(filename, Buffer.byteLength(binding.content))) === binding.sha256,
+      'restore-rehearsal-configuration-changed',
+    );
   }
 }
