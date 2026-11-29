@@ -721,6 +721,81 @@ test('strict native dry run authenticates both scopes without mutation or creden
   }
 });
 
+test('deletes the same non-trace artifact descriptors even when GitLab lists them in a different order', async (t) => {
+  const original = job(19);
+  const [archive, trace] = original.artifacts;
+  const metadata = { file_type: 'metadata', filename: 'metadata.gz', size: 41 };
+  original.artifacts = [metadata, trace, archive];
+  const f = backend(t, {
+    jobs: [original],
+    request: (target, init, status) => {
+      if (target.pathname === prefix + '/jobs/19' && status.removals.length === 0) {
+        return json({
+          ...original, artifacts: [archive, metadata, { ...trace, size: trace.size + 1 }],
+        });
+      }
+    },
+  });
+
+  const [listed] = await f.backend.inventory(f.selected, ['artifacts']);
+  assert.equal(listed.protectedReason, undefined);
+  assert.equal(listed.estimatedBytes, 73);
+  const canonicalId = original.id + ':' + hash(JSON.stringify([
+    original.id, original.name, original.pipeline.id, original.pipeline.sha,
+    archive.filename, archive.size, original.finished_at, original.artifacts_expire_at,
+    [[archive.file_type, archive.filename, archive.size], [metadata.file_type, metadata.filename, metadata.size]],
+  ]));
+  const listOrder = original.artifacts;
+  original.artifacts = [archive, metadata, trace];
+  const [canonical] = await f.backend.inventory(f.selected, ['artifacts']);
+  original.artifacts = listOrder;
+  assert.equal(canonical.id, canonicalId);
+  await f.backend.remove(listed, f.selected);
+  assert.equal(listed.id, canonical.id);
+  assert.deepEqual(f.removals, [prefix + '/jobs/19/artifacts']);
+});
+
+test('protects ambiguous descriptors and changes before deleting a GitLab archive', async (t) => {
+  const archive = { file_type: 'archive', filename: 'system-operational-19.zip', size: 32 };
+  const metadata = { file_type: 'metadata', filename: 'metadata.gz', size: 41 };
+  const cases = [
+    ['changed filename', [{ ...metadata, filename: 'other.gz' }, archive]],
+    ['changed size', [{ ...metadata, size: 42 }, archive]],
+    ['new duplicate', [metadata, archive, { ...metadata }]],
+    ['ambiguous duplicate with another size', [metadata, archive, { ...metadata, size: 42 }]],
+    ['changed descriptor on final read', [{ ...metadata, size: 42 }, archive], true],
+  ];
+
+  for (const [name, changed, finalRead] of cases) {
+    await t.test(name, async (subtest) => {
+      const original = job(19);
+      original.artifacts = [archive, metadata];
+      let reads = 0;
+      const f = backend(subtest, {
+        jobs: [original],
+        request: (target, init) => {
+          if (target.pathname === prefix + '/jobs/19') {
+            reads++;
+            const descriptors = finalRead && reads === 1 ? original.artifacts : changed;
+            return json({ ...original, artifacts: descriptors });
+          }
+        },
+      });
+      const [listed] = await f.backend.inventory(f.selected, ['artifacts']);
+      await assert.rejects(f.backend.remove(listed, f.selected), /cleanup-gitlab-resource-changed-or-retained/);
+      assert.deepEqual(f.removals, []);
+    });
+  }
+
+  const original = job(19);
+  original.artifacts = [archive, metadata, { ...metadata }];
+  const f = backend(t, { jobs: [original] });
+  const [listed] = await f.backend.inventory(f.selected, ['artifacts']);
+  assert.equal(listed.protectedReason, 'gitlab-artifact-descriptors-duplicate');
+  await assert.rejects(f.backend.remove(listed, f.selected), /cleanup-gitlab-resource-not-owned/);
+  assert.deepEqual(f.removals, []);
+});
+
 test('confirms removal of an exact archive after lost responses and rejects an acknowledged deletion with reports remaining', async (t) => {
   const original = job(19);
   let attempts = 0;
