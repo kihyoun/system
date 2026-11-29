@@ -19,7 +19,7 @@ const failureCodes=Object.fromEntries([
   'create-abandoned-container','create-abandoned-runner-cache','inventory-dry-run','inventory-image',
   'inventory-abandoned-container','inventory-retention','sweep-removal','sweep-scope','sweep-space',
   'sweep-baseline','sweep-running-container','sweep-running-builder','sweep-followup',
-  'post-create','post-removal','post-baseline','capacity-refusal','retire-build-cache','retire-containers','retire-volumes',
+  'post-create','post-scratch','post-removal','post-ownership','post-space','post-baseline','capacity-refusal','retire-build-cache','retire-containers','retire-volumes',
   'private-alias-list','private-load','private-inspect-digest','private-tag','private-inspect-pin','private-run',
 ]
   .map(step=>['cleanup-native-proof-'+step,'cleanup-native-proof-'+step]));
@@ -125,7 +125,7 @@ async function run(candidate){
     '--entrypoint','node',spec.images.candidate.id,'/system/tests/e2e/cleanup-native-fixture.js',id,daemonId],
   {timeout:300000,boundedTransport:true,failureCodes});
   const evidence=sanitize(JSON.parse(output));
-  assert(evidence,'cleanup-native-evidence-invalid');
+  assert(evidence?.postScratchStorage,'cleanup-native-evidence-invalid');
   candidate.evidence={...candidate.evidence,cleanupNative:evidence};
 }
 
@@ -135,9 +135,20 @@ function sanitize(value){
     value.capacityVerified!==true||value.cliVerified!==true||value.buildCacheVerified!==true||value.postCleanupVerified!==true||
     !Array.isArray(value.volumeAvailableBytesChange)||value.volumeAvailableBytesChange.length!==3||
     !value.volumeAvailableBytesChange.every(Number.isSafeInteger))return;
-  return {format:value.format,jobEvidence:value.jobEvidence,repeatedSweeps:value.repeatedSweeps,
+  const evidence={format:value.format,jobEvidence:value.jobEvidence,repeatedSweeps:value.repeatedSweeps,
     protectedResourcesVerified:true,killedOwnerVerified:true,capacityVerified:true,cliVerified:true,buildCacheVerified:true,postCleanupVerified:true,
     volumeAvailableBytesChange:[...value.volumeAvailableBytesChange]};
+  const post=value.postScratchStorage;
+  if(post===undefined)return evidence;
+  if(post?.scratchRemoved!==true||post.unverifiedScratchRetained!==true)return;
+  const postScratchStorage={scratchRemoved:true,unverifiedScratchRetained:true};
+  for(const role of ['volume','snapshot']){
+    const {before,after,change}=post[role]||{};
+    if(!Number.isSafeInteger(before)||before<0||!Number.isSafeInteger(after)||after<0||
+      !Number.isSafeInteger(change)||change!==after-before)return;
+    postScratchStorage[role]={before,after,change};
+  }
+  return {...evidence,postScratchStorage};
 }
 
 module.exports={marker,nodeImage,references,prepare,validate,run,sanitize,failureCodes};

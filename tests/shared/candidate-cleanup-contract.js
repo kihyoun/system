@@ -116,12 +116,14 @@ test('native cleanup verifies the exact owned daemon and socket before loading o
   const evidence={format:'system-cleanup-native-v1',jobEvidence:'isolated-job-state-fixture',repeatedSweeps:3,
     protectedResourcesVerified:true,killedOwnerVerified:true,capacityVerified:true,cliVerified:true,buildCacheVerified:true,postCleanupVerified:true,
     volumeAvailableBytesChange:[-4096,0,4096]};
+  const postScratchStorage={scratchRemoved:true,unverifiedScratchRetained:true,
+    volume:{before:4096,after:8192,change:4096},snapshot:{before:8192,after:4096,change:-4096}};
   const inspect={Id:daemon,Name:'/'+name,Config:{Image:daemonImage,Labels:{[label]:id},Cmd:[
     '--host=unix:///var/run/docker.sock','--label='+native.marker+'='+id]},State:{Running:true},
     HostConfig:{Privileged:true},NetworkSettings:{Networks:{[name]:{NetworkID:network}}},
     Mounts:[{Type:'volume',Name:name,Destination:'/var/lib/docker'}]};
   const references=Object.values(native.references()),aliases=new Set();
-  let internal=false,conflict,wrongDescriptor=false;
+  let internal=false,conflict,wrongDescriptor=false,includePostScratch=false;
   const candidate={id,name,daemon,cleanupOnly:true,resources:[{kind:'container',id:daemon,name},{kind:'volume',id:name,name},{kind:'network',id:network,name}],
     spec:{daemonImage,images:{candidate:{id:image}},cleanupImages:{node:{id:image,archive},buildkit:{id:image,archive}}},
     call:async args=>JSON.stringify([args[0]==='container'?inspect:{Id:network,Labels:{[label]:id},Internal:internal}]),
@@ -149,7 +151,9 @@ test('native cleanup verifies the exact owned daemon and socket before loading o
       assert.equal(args[0],'run');assert(args.includes('--pull')&&args.includes('never')&&args.includes('none'));
       assert.equal(args.at(-1),daemon);assert.equal(args.at(-2),id);
       assert.deepEqual(args.filter(value=>value.startsWith('type=')),['type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock']);
-      return JSON.stringify({...evidence,private:'fixture-token'});
+      return JSON.stringify({...evidence,private:'fixture-token',
+        ...(includePostScratch?{postScratchStorage:{...postScratchStorage,private:'fixture-scratch-path',
+          volume:{...postScratchStorage.volume,private:'fixture-volume-path'}}}:{})});
     }};
   await assert.rejects(()=>native.run(candidate),/cleanup-native-private-network-required/);
   assert.equal(calls.length,0);
@@ -167,11 +171,25 @@ test('native cleanup verifies the exact owned daemon and socket before loading o
   await assert.rejects(()=>native.run(candidate),/cleanup-native-private-image-tag-conflict/);
   assert(!calls.some(args=>args[0]==='run'));
   calls.length=0;aliases.clear();conflict=undefined;
+  await assert.rejects(()=>native.run(candidate),/cleanup-native-evidence-invalid/);
+  assert.equal(candidate.evidence,undefined);
+  calls.length=0;aliases.clear();includePostScratch=true;
   await native.run(candidate);
   const handoff=['image:ls','load','image:inspect','image:ls','image:tag','image:ls','image:inspect'];
   assert.deepEqual(calls.map(args=>args[0]==='image'?args.slice(0,2).join(':'):args[0]),[...handoff,...handoff,'info','run']);
-  assert.deepEqual(candidate.evidence.cleanupNative,evidence);
+  assert.deepEqual(candidate.evidence.cleanupNative,{...evidence,postScratchStorage});
+  assert.deepEqual(native.sanitize(evidence),evidence,'retained legacy receipts still sanitize');
   assert.equal(native.sanitize({...evidence,repeatedSweeps:2}),undefined);
+  for(const invalid of [
+    {...postScratchStorage,scratchRemoved:false},
+    {...postScratchStorage,unverifiedScratchRetained:false},
+    {...postScratchStorage,snapshot:undefined},
+    {...postScratchStorage,volume:{...postScratchStorage.volume,after:undefined}},
+    {...postScratchStorage,volume:{before:-1,after:0,change:1}},
+    {...postScratchStorage,snapshot:{...postScratchStorage.snapshot,change:0}},
+  ]){
+    assert.equal(native.sanitize({...evidence,postScratchStorage:invalid}),undefined);
+  }
 });
 
 test('native fixture failure phases publish only fixed diagnostic codes',()=>{

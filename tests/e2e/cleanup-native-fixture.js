@@ -1,12 +1,14 @@
 'use strict';
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
+const os=require('node:os');
 const path=require('node:path');
 const {spawn}=require('node:child_process');
 const {createHash}=require('node:crypto');
 const {once}=require('node:events');
 const {ManagedChildProcess}=require('/system/dist/common/runtime/managedChild');
 const {CleanupService}=require('/system/dist/modules/cleanup/cleanup.service');
+const {CleanupFiles}=require('/system/dist/modules/cleanup/files');
 const {DockerCleanupBackend}=require('/system/dist/modules/cleanup/dockerCleanup');
 const {BuildCleanupBackend}=require('/system/dist/modules/cleanup/buildCleanupBackend');
 const {CleanupLease}=require('/system/dist/modules/cleanup/lease');
@@ -83,6 +85,62 @@ async function verifyLease(processRunner,context,jobState,runId,daemonId,docker)
   }
 }
 
+async function postCleanup(service,files,processRunner,context,currentContainer){
+  phase='post-scratch';
+  const root=fs.mkdtempSync('/tmp/cleanup-native-post-');
+  const env={...context.env,GITLAB_CI:'true',CI_PROJECT_DIR:root,CI_PROJECT_ID:project,CI_JOB_ID:current,
+    CI_COMMIT_SHA:'c'.repeat(40)};
+  const post={...context,root,env,now:Date.now(),phase:'post',jobId:current};
+  const previousTmp=process.env.TMPDIR;
+  try {
+    files.prepare(post);
+    const scratch=(await processRunner.run(process.execPath,['/system/dist/cli/main.js','cleanup','--scratch-path'],
+      {cwd:root,env,signal:context.signal,timeout:30000})).trim();
+    assert.equal(scratch,files.path(post));
+    const stat=fs.lstatSync(scratch);
+    const identity=[current,stat.dev,stat.ino].join('-');
+    fs.writeFileSync(path.join(scratch,'work'),'disposable work',{mode:0o600});
+    const lookalikeJob='919186';
+    const lookalike=files.path({...post,jobId:lookalikeJob});
+    fs.mkdirSync(lookalike,{mode:0o700});
+    const foreignStat=fs.lstatSync(lookalike);
+    assert.notEqual(foreignStat.ino,stat.ino);
+    const marker='.system-job-owner.json';
+    // A plausible owner record copied from another directory must not authorize deletion.
+    const copied={...JSON.parse(fs.readFileSync(path.join(scratch,marker),'utf8')),job:lookalikeJob};
+    const markerBytes=JSON.stringify(copied)+'\n';
+    fs.writeFileSync(path.join(lookalike,marker),markerBytes,{mode:0o600});
+    process.env.TMPDIR=scratch;
+    assert.equal(os.tmpdir(),scratch);
+    phase='post-removal';
+    const result=await service.execute({...post,env:{...env,TMPDIR:scratch}},['containers','files'],true);
+    assert(result.complete&&!result.dryRun);
+    assert.equal(result.items.filter(item=>item.action==='removed').length,2);
+    assert(result.items.some(item=>item.name===currentContainer&&item.scope==='containers'&&item.action==='removed'));
+    assert(result.items.some(item=>item.id===identity&&item.scope==='files'&&item.action==='removed'));
+    phase='post-ownership';
+    assert.equal(fs.lstatSync(scratch,{throwIfNoEntry:false}),undefined);
+    assert(result.items.some(item=>item.name==='job-'+lookalikeJob&&item.scope==='files'&&
+      item.action==='retained'&&item.reason==='unverified-scratch-owner-or-mount'));
+    assert.equal(fs.lstatSync(lookalike).ino,foreignStat.ino);
+    assert.equal(fs.readFileSync(path.join(lookalike,marker),'utf8'),markerBytes);
+    phase='post-space';
+    const storage={scratchRemoved:true,unverifiedScratchRetained:true};
+    for(const [role,key] of [['volume','volumeAvailableBytes'],['snapshot','snapshotAvailableBytes']]){
+      const before=result.availableBefore?.[key],after=result.availableAfter?.[key];
+      const change=result.observedFreeBytesChange?.[key];
+      assert(Number.isSafeInteger(before)&&before>=0&&Number.isSafeInteger(after)&&after>=0&&Number.isSafeInteger(change));
+      assert.equal(change,after-before);
+      storage[role]={before,after,change};
+    }
+    return storage;
+  } finally {
+    if(previousTmp===undefined)delete process.env.TMPDIR;
+    else process.env.TMPDIR=previousTmp;
+    fs.rmSync(root,{recursive:true,force:true});
+  }
+}
+
 async function run(context,processRunner,docker,runId,daemonId){
   const authority=cleanupAuthority(context.env);
   const jobState=async(_context,id)=>id===active?'active':terminal.has(id)?'terminal':'unknown';
@@ -100,9 +158,10 @@ async function run(context,processRunner,docker,runId,daemonId){
   const lease=new CleanupLease(processRunner,jobState);
   const dockerBackend=new DockerCleanupBackend(processRunner,async generation=>generation.managerId==='s_fixture1234');
   const buildBackend=new BuildCleanupBackend(processRunner);
+  const files=new CleanupFiles();
   const scopes=['containers','build-cache','runner-cache','networks','volumes','images'];
   const service=new CleanupService({backends:Object.fromEntries(cleanupScopes.map(scope=>[
-    scope,scope==='build-cache'?buildBackend:dockerBackend])),
+    scope,scope==='build-cache'?buildBackend:scope==='files'?files:dockerBackend])),
   acquire:input=>lease.acquire(input),currentJob:async input=>input.jobId===current,jobState,
   usage:input=>measureDockerStorage(input,processRunner)});
   const execute=(apply=false,selected=scopes)=>service.execute({...context,now:Date.now()},selected,apply);
@@ -268,10 +327,7 @@ async function run(context,processRunner,docker,runId,daemonId){
   phase='post-create';
   const currentContainer='system-tests-'+project+'-'+current;
   await container(currentContainer,labels(current,'isolated'));
-  phase='post-removal';
-  const post=await service.execute({...context,now:Date.now(),phase:'post',jobId:current},['containers'],true);
-  assert(post.complete&&post.items.filter(item=>item.action==='removed').length===1&&
-    post.items.some(item=>item.name===currentContainer&&item.action==='removed'));
+  const postScratchStorage=await postCleanup(service,files,processRunner,context,currentContainer);
   phase='post-baseline';
   assert.deepEqual(await names(),rollingBaseline);
 
@@ -310,7 +366,7 @@ async function run(context,processRunner,docker,runId,daemonId){
   }
   return {format:'system-cleanup-native-v1',jobEvidence:'isolated-job-state-fixture',repeatedSweeps:3,
     protectedResourcesVerified:true,killedOwnerVerified:true,capacityVerified:true,cliVerified:true,postCleanupVerified:true,
-    buildCacheVerified:true,volumeAvailableBytesChange};
+    buildCacheVerified:true,volumeAvailableBytesChange,postScratchStorage};
 }
 
 async function main(){
@@ -331,4 +387,6 @@ async function main(){
   process.stdout.write(JSON.stringify(await run(context,processRunner,docker,runId,daemonId))+'\n');
 }
 
-main().catch(()=>{process.stderr.write('cleanup-native-proof-'+phase+'\n');process.exitCode=1;});
+if(require.main===module)main().catch(()=>{process.stderr.write('cleanup-native-proof-'+phase+'\n');process.exitCode=1;});
+
+module.exports={postCleanup};
