@@ -33,9 +33,16 @@ export interface ReleaseRetention {
 interface PublishedRelease {
   version: string;
   revision: string;
+  tag: PublicTag;
   metadata: Row;
   digests: string[];
   jobId: number;
+}
+
+interface PublicTag {
+  objectId: string;
+  commitId: string;
+  annotated: boolean;
 }
 
 function addPins(retention: ReleaseRetention, context: CleanupContext): void {
@@ -83,6 +90,7 @@ export class ReleaseRetentionAuthority {
       tag: string;
       current: PublishedRelease;
       proof: Row;
+      predecessorTags: Map<string, PublicTag>;
     }
   >();
 
@@ -118,11 +126,12 @@ export class ReleaseRetentionAuthority {
     // of the worktree in which a protected maintenance job or manual run is executing.
     const branch = String(project.default_branch);
     const next = this.checkout(context);
-    const [branchTip, mergeRequests, { current, proof }] = await Promise.all([
+    const [branchTip, mergeRequests, published] = await Promise.all([
       client.get('/repository/branches/' + encodeURIComponent(branch)).then(record),
       client.pages('/merge_requests?state=opened'),
       this.latest(repository, context),
     ]);
+    const { current, proof, predecessorTags } = published;
     const branchRevision = record(branchTip.commit).id;
     requireValue(
       branchTip.name === branch && revision(branchRevision),
@@ -227,11 +236,17 @@ export class ReleaseRetentionAuthority {
         ),
       ].filter((version) => version !== current.version),
     );
+    const tags = new Map([[published.tag, current.tag]]);
     for (const version of predecessors) {
+      const tag = 'v' + version;
+      const publisherTag =
+        predecessorTags.get(tag) ?? (await this.publicTag(repository, tag, context.signal));
+      tags.set(tag, publisherTag);
+      predecessorTags.set(tag, publisherTag);
       retention.versions.add(version);
-      const publisherTag = await this.publicTag(repository, 'v' + version, context.signal);
-      retention.revisions.add(publisherTag);
+      retention.revisions.add(publisherTag.commitId);
     }
+    this.verifyPublicTags(repository, tags, context);
     return retention;
   }
 
@@ -278,7 +293,13 @@ export class ReleaseRetentionAuthority {
       'cleanup-published-release-provenance-hash-mismatch',
     );
     const proof = record(JSON.parse(proofBytes.toString()));
-    const verified = { repository, tag, current, proof };
+    const verified = {
+      repository,
+      tag,
+      current,
+      proof,
+      predecessorTags: new Map<string, PublicTag>(),
+    };
     this.verified.set(context, verified);
     return verified;
   }
@@ -345,19 +366,94 @@ export class ReleaseRetentionAuthority {
     );
   }
 
-  private async publicTag(repository: string, tag: string, signal?: AbortSignal): Promise<string> {
+  private async publicTag(
+    repository: string,
+    tag: string,
+    signal?: AbortSignal,
+  ): Promise<PublicTag> {
     const github = this.anonymous(signal);
     let ref = record(record(await github('/repos/' + repository + '/git/ref/tags/' + tag)).object);
+    const objectId = ref.sha;
+    requireValue(revision(objectId), 'cleanup-published-release-tag-unverified');
+    const annotated = ref.type === 'tag';
 
-    if (ref.type === 'tag' && revision(ref.sha)) {
-      ref = record(record(await github('/repos/' + repository + '/git/tags/' + ref.sha)).object);
+    if (annotated) {
+      const annotation = record(await github('/repos/' + repository + '/git/tags/' + objectId));
+      requireValue(annotation.sha === objectId, 'cleanup-published-release-tag-unverified');
+      ref = record(annotation.object);
     }
 
     requireValue(
       ref.type === 'commit' && revision(ref.sha),
       'cleanup-published-release-tag-unverified',
     );
-    return ref.sha;
+    return { objectId, commitId: ref.sha, annotated };
+  }
+
+  private verifyPublicTags(
+    repository: string,
+    tags: Map<string, PublicTag>,
+    context: CleanupContext,
+  ): void {
+    const refs: string[] = [];
+    const expected: string[] = [];
+    for (const [tag, proof] of tags) {
+      const ref = 'refs/tags/' + tag;
+      const peeled = ref + '^{}';
+      refs.push(ref, peeled);
+      expected.push(proof.objectId + '\t' + ref);
+
+      if (proof.annotated) {
+        expected.push(proof.commitId + '\t' + peeled);
+      }
+    }
+    // REST proves the object types and targets when first seen. Re-read the
+    // ref names and immutable object IDs together before each deletion.
+    // A changed or missing ref stops this invocation.
+    context.signal?.throwIfAborted();
+    const result = this.processes.run(
+      'git',
+      [
+        '-c',
+        'protocol.allow=never',
+        '-c',
+        'protocol.https.allow=always',
+        '-c',
+        'http.followRedirects=false',
+        '-c',
+        'http.proxy=',
+        '-c',
+        'http.sslVerify=true',
+        '-c',
+        'credential.helper=',
+        'ls-remote',
+        '--quiet',
+        '--exit-code',
+        '--tags',
+        '--',
+        'https://github.com/' + repository + '.git',
+        ...refs,
+      ],
+      {
+        cwd: '/',
+        env: {
+          PATH: context.env.PATH,
+          HOME: '/nonexistent',
+          GIT_DIR: '/dev/null',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_TERMINAL_PROMPT: '0',
+        },
+        timeout: 10000,
+        maxBuffer: 256 * 1024,
+      },
+    );
+    context.signal?.throwIfAborted();
+    const live = result.stdout.replace(/\n$/, '').split('\n');
+    requireValue(
+      isDeepStrictEqual(live.sort(), expected.sort()),
+      'cleanup-published-release-tag-changed',
+    );
   }
 
   private async published(
@@ -411,7 +507,7 @@ export class ReleaseRetentionAuthority {
         metadata.tag === tag &&
         metadata.platform === 'linux/amd64' &&
         source.repository === 'https://github.com/' + repository + '.git' &&
-        source.revision === taggedRevision &&
+        source.revision === taggedRevision.commitId &&
         revision(source.tree) &&
         acceptance.requiredChecksPassed === true &&
         acceptance.controllerWizardSameAttempt === true &&
@@ -432,7 +528,8 @@ export class ReleaseRetentionAuthority {
     });
     return {
       version,
-      revision: taggedRevision,
+      revision: taggedRevision.commitId,
+      tag: taggedRevision,
       metadata,
       digests,
       jobId: acceptance.candidateJobId,

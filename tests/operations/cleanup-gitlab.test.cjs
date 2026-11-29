@@ -300,9 +300,21 @@ test('fails closed on unavailable authorization, foreign pagination or contradic
   assert.deepEqual(f.removals, []);
 });
 
-test('selects Current from anonymous publication and moves protection when a new stable release appears', async (t) => {
-  const ctx = context(t);
+test('verifies the live release and predecessor tags before each deletion without repeating REST proofs', async (t) => {
   const next = sha('d');
+  const f = backend(t, {
+    env: { GIT_ASKPASS: 'unexpected-helper', HTTPS_PROXY: 'unexpected-proxy' },
+    jobs: [120, 121, 122].map((id) => job(id, { pipelineId: 12, source: sha('9') })),
+    request: (target) => {
+      if (target.pathname === prefix + '/repository/branches/main') {
+        return json({ name: 'main', commit: { id: next } });
+      }
+      if (target.pathname === prefix + '/merge_requests') {
+        return json([{ state: 'opened', target_project_id: 17, sha: sha('e') }]);
+      }
+    },
+  });
+  const ctx = f.selected;
   const graph = {
     format: 'system-upgrade-paths-v1', versions: ['3.0.0', '3.1.0', '4.0.0'],
     transitions: [{
@@ -313,6 +325,12 @@ test('selects Current from anonymous publication and moves protection when a new
     }],
   };
   let published = 'v3.1.0';
+  let latestReads = 0;
+  let restPredecessorReads = 0;
+  let refReads = 0;
+  let predecessorObject = sha('1');
+  let predecessorCommit = sha('a');
+  let currentOverride;
   const releases = new Map([
     ['v3.1.0', { revision: sha('b'), id: 19, pipelineId: 7, digests: [digest('b'), digest('c')] }],
     ['v4.0.0', { revision: sha('d'), id: 33, pipelineId: 9, digests: [digest('d'), digest('e')] }],
@@ -322,11 +340,20 @@ test('selects Current from anonymous publication and moves protection when a new
     assert.equal(init.redirect, 'manual');
     assert.ok(!init.headers?.['PRIVATE-TOKEN'] && !init.headers?.['JOB-TOKEN']);
     if (url.pathname === '/' + publisher + '/releases/latest') {
+      assert.equal(url.origin, 'https://github.com');
+      latestReads++;
       return new Response(null, {
         status: 302, headers: { location: 'https://github.com/' + publisher + '/releases/tag/' + published },
       });
     }
-    if (url.pathname.endsWith('git/ref/tags/v3.0.0')) return json({ object: { type: 'commit', sha: sha('a') } });
+    if (url.pathname.endsWith('git/ref/tags/v3.0.0')) {
+      restPredecessorReads++;
+      return json({ object: { type: 'tag', sha: sha('1') } });
+    }
+    if (url.pathname.endsWith('git/tags/' + sha('1'))) {
+      restPredecessorReads++;
+      return json({ sha: sha('1'), object: { type: 'commit', sha: sha('a') } });
+    }
     const tag = published;
     const version = tag.slice(1);
     const chosen = releases.get(tag);
@@ -380,8 +407,36 @@ test('selects Current from anonymous publication and moves protection when a new
     assert.fail('Unexpected publication request ' + url.pathname);
   };
   const authority = new ReleaseRetentionAuthority(publicPort, {
-    run(binary, args) {
+    run(binary, args, options) {
       assert.equal(binary, 'git');
+      const remote = args.indexOf('ls-remote');
+      if (remote >= 0) {
+        refReads++;
+        assert.deepEqual(args.slice(remote + 1, remote + 6), [
+          '--quiet', '--exit-code', '--tags', '--', 'https://github.com/' + publisher + '.git',
+        ]);
+        assert.deepEqual(args.slice(remote + 6).sort(), [
+          'refs/tags/' + published, 'refs/tags/' + published + '^{}',
+          'refs/tags/v3.0.0', 'refs/tags/v3.0.0^{}',
+        ].sort());
+        for (const control of [
+          'http.followRedirects=false', 'http.proxy=', 'http.sslVerify=true',
+          'protocol.allow=never', 'protocol.https.allow=always',
+        ]) assert.ok(args.includes(control), control);
+        assert.equal(options.cwd, '/');
+        assert.equal(options.env.GIT_DIR, '/dev/null');
+        assert.equal(options.env.GIT_CONFIG_GLOBAL, '/dev/null');
+        assert.equal(options.env.GIT_CONFIG_NOSYSTEM, '1');
+        assert.equal(options.env.GIT_TERMINAL_PROMPT, '0');
+        assert.equal(options.env.GIT_ASKPASS, undefined);
+        assert.equal(options.env.HTTPS_PROXY, undefined);
+        const currentRef = currentOverride ?? releases.get(published).revision;
+        return { status: 0, stderr: '', stdout: [
+          currentRef + '\trefs/tags/' + published,
+          predecessorObject + '\trefs/tags/v3.0.0',
+          ...(predecessorCommit === undefined ? [] : [predecessorCommit + '\trefs/tags/v3.0.0^{}']),
+        ].join('\n') + '\n' };
+      }
       const [command, selector] = args;
       return { status: 0, stderr: '', stdout: command === 'rev-parse' ? next : selector.endsWith(':VERSION') ? '4.0.0' : JSON.stringify(graph) };
     },
@@ -395,6 +450,31 @@ test('selects Current from anonymous publication and moves protection when a new
   assert.deepEqual([...previous.revisions].sort(), ['a', 'b', 'd', 'e', 'f'].map(sha));
   assert.equal(previous.jobIds.has(19), true);
   assert.equal(previous.digests.has(digest('b')), true);
+  f.backend.authority = authority;
+  const inventory = await f.backend.inventory(ctx, ['artifacts']);
+  assert.equal(f.backend.scopeStatus(ctx)[0].state, 'available');
+  assert.ok(inventory.every((row) => row.protectedReason === undefined));
+  await f.backend.remove(inventory[0], ctx);
+  await f.backend.remove(inventory[1], ctx);
+  assert.equal(latestReads, 4);
+  assert.equal(refReads, 4);
+  assert.equal(restPredecessorReads, 2);
+  assert.deepEqual(f.removals, [prefix + '/jobs/120/artifacts', prefix + '/jobs/121/artifacts']);
+
+  predecessorObject = sha('2');
+  await assert.rejects(f.backend.remove(inventory[2], ctx), /cleanup-published-release-tag-changed/);
+  predecessorObject = sha('1');
+  predecessorCommit = undefined;
+  await assert.rejects(f.backend.remove(inventory[2], ctx), /cleanup-published-release-tag-changed/);
+  predecessorCommit = sha('a');
+  currentOverride = sha('3');
+  await assert.rejects(f.backend.remove(inventory[2], ctx), /cleanup-published-release-tag-changed/);
+  currentOverride = undefined;
+  assert.equal(restPredecessorReads, 2);
+  assert.equal(latestReads, 7);
+  assert.equal(refReads, 7);
+  assert.equal(f.removals.length, 2);
+
   published = 'v4.0.0';
   const current = await authority.resolve(ctx, client, project);
   assert.equal(current.jobIds.has(19), false);
