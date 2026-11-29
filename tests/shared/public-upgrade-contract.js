@@ -1109,6 +1109,75 @@ test('mount adapter only models the exact owned live filesystem and delegates ba
   }
 });
 
+test('leased Docker and GitLab failures reach the native upgrade report without private arguments', async t => {
+  const {ControllerLeaseService} = require('../../apps/bootstrapper/dist/modules/host/controllerLease.service');
+  const {ControllerCommandFailure} = require('../../apps/bootstrapper/dist/modules/host/controllerCommandFailure');
+  const {GitlabNativeApiService} = require('../../apps/bootstrapper/dist/modules/gitlab-provision/nativeApi.service');
+  const {UpgradeReadCredentialService} = require('../../apps/bootstrapper/dist/modules/gitlab-provision/upgradeReadCredential.service');
+  const {fixtureDiagnostic} = require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeHostEntry');
+  const diagnostics = require('../e2e/public-upgrade-diagnostics.json');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'public-recovery-command-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  for (const dir of ['configuration/.projects.env', 'host/letsencrypt', 'bin']) {
+    fs.mkdirSync(path.join(root, dir), {recursive: true, mode: 0o700});
+  }
+  const mock = path.join(root, 'bin/docker');
+  fs.writeFileSync(mock, '#!/bin/sh\necho private-output >&2\nexit 88\n', {mode: 0o700});
+  const lease = new ControllerLeaseService();
+  const environment = {...process.env, PATH: path.dirname(mock) + path.delimiter + process.env.PATH};
+  const socket = '--host=unix:///var/run/docker.sock';
+  lease.acquire({root});
+  try {
+    for (const [args, operation] of [
+      [['image', 'load', '--input', '/private/input'], 'image-load'],
+      [['image', 'inspect', 'private-image'], 'image-inspect'],
+      [['image', 'ls', '--filter', 'reference=private-image'], 'image-ls'],
+      [['image', 'tag', 'private-image', 'private-alias'], 'image-tag'],
+      [['compose', '--compatibility', '-p', 'system', '-f', '/private/compose.yml', 'up', '-d', 'bootstrapper'], 'compose-up'],
+      [['exec', 'private-image', 'echo', 'up'], undefined],
+    ]) {
+      await assert.rejects(lease.command(['docker', socket, ...args], 5, Buffer.alloc(0), environment), error => {
+        assert(error instanceof ControllerCommandFailure);
+        assert.equal(error.exitCode, 88);
+        assert.equal(error.signal, null);
+        assert.equal(error.outputLimit, false);
+        assert.equal(error.operation, operation);
+        assert.equal(fixtureDiagnostic(error, diagnostics), diagnostics.dockerOperations[operation] ?? diagnostics.fallback);
+        assert(!JSON.stringify(error).includes('private'));
+        return true;
+      });
+      const child = JSON.parse(fs.readFileSync(lease.journal, 'utf8'));
+      assert.equal(child.operation, lease.operation);
+      assert.equal(child.phase, 'completed');
+      assert.equal(child.exitCode, 88);
+    }
+  } finally {
+    lease.finish(false);
+  }
+  const api = new GitlabNativeApiService({run: async () => {throw Error('private-output');}});
+  const context = {containerId:'a'.repeat(64), checkout:root};
+  for (const method of ['GET', 'POST']) {
+    await assert.rejects(api.request(context, 'private-token', method, 'user'), error => {
+      assert.equal(error.uncertain, method !== 'GET');
+      assert.equal(fixtureDiagnostic(error, diagnostics), 'gitlab-native-request-incomplete');
+      assert(!JSON.stringify(error).includes('private'));
+      return true;
+    });
+  }
+  assert.equal(fixtureDiagnostic(Error('gitlab-native-request-incomplete'), diagnostics), diagnostics.fallback);
+  const reads = [];
+  const credentials = new UpgradeReadCredentialService({
+    existing: async () => ({context, credential: {token: 'private-token'}, account: {id: 1}}),
+  }, {request: async (_context, _token, method, route) => {
+    reads.push([method, route]);
+    return {status: 503, value: {message: 'private-response'}};
+  }});
+  await assert.rejects(credentials.use({directory:root, checkout:root}, () => assert.fail('unexpected dispatch')), error =>
+    fixtureDiagnostic(error, diagnostics) === 'upgrade-read-credential-authority-invalid');
+  assert.deepEqual(reads, [['GET', 'user'], ['GET', 'personal_access_tokens/self']]);
+  assert.equal(credentials.inspect(root), undefined);
+});
+
 test('fault verification reads the exact edge checkpoint with read-only live storage',async()=>{
   const calls=[];
   const candidate={id:'a'.repeat(24),spec:{restore:{base:'/recovered-data/platform'},images:{candidate:{id:id('5')}},

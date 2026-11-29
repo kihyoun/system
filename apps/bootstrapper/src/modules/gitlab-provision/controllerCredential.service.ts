@@ -1,3 +1,4 @@
+import { GitlabProvisionError } from './gitlabProvisionError';
 import { Injectable } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import {
@@ -14,14 +15,14 @@ const marker = 'System Bootstrapper controller';
 type Row = Record<string, unknown>;
 function row(value: unknown): Row {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw Error('gitlab-controller-credential-response-invalid');
+    throw new GitlabProvisionError('gitlab-controller-credential-response-invalid');
   }
 
   return value as Row;
 }
 function positive(value: unknown): number {
   if (!Number.isSafeInteger(value) || Number(value) <= 0) {
-    throw Error('gitlab-controller-credential-response-invalid');
+    throw new GitlabProvisionError('gitlab-controller-credential-response-invalid');
   }
 
   return Number(value);
@@ -79,7 +80,7 @@ export class GitlabControllerCredentialService {
         );
 
         if (!accepted.includes(response.status)) {
-          throw Error('gitlab-controller-credential-api-refused');
+          throw new GitlabProvisionError('gitlab-controller-credential-api-refused');
         }
 
         return response.value;
@@ -145,7 +146,7 @@ export class GitlabControllerCredentialService {
         user.external !== false ||
         (state.account.userId !== undefined && user.id !== state.account.userId)
       ) {
-        throw Error('gitlab-controller-owned-account-mismatch');
+        throw new GitlabProvisionError('gitlab-controller-owned-account-mismatch');
       }
 
       const uid = positive(user.id);
@@ -185,7 +186,7 @@ export class GitlabControllerCredentialService {
       const state = journal.read();
 
       if (!state || state.phase !== 'ready' || !state.replacement || !state.account?.userId) {
-        throw Error('gitlab-controller-ready-credential-required');
+        throw new GitlabProvisionError('gitlab-controller-ready-credential-required');
       }
 
       const uid = state.account.userId;
@@ -199,7 +200,7 @@ export class GitlabControllerCredentialService {
         const response = await this.api.request(context, secret, method, route, body);
 
         if (!accepted.includes(response.status)) {
-          throw Error('gitlab-controller-credential-api-refused');
+          throw new GitlabProvisionError('gitlab-controller-credential-api-refused');
         }
 
         return response.value;
@@ -220,7 +221,7 @@ export class GitlabControllerCredentialService {
         (!recoveryAdministrator &&
           (administrator.id !== uid || authority.id !== authorityCredential.id))
       ) {
-        throw Error('gitlab-controller-renewal-authority-invalid');
+        throw new GitlabProvisionError('gitlab-controller-renewal-authority-invalid');
       }
 
       const account = row(await call('GET', 'users/' + uid));
@@ -235,7 +236,7 @@ export class GitlabControllerCredentialService {
         account.state !== 'active' ||
         account.external !== false
       ) {
-        throw Error('gitlab-controller-owned-account-mismatch');
+        throw new GitlabProvisionError('gitlab-controller-owned-account-mismatch');
       }
 
       const verify = async (credential: NonNullable<GitlabAuthJournal['replacement']>) => {
@@ -353,7 +354,7 @@ export class GitlabControllerCredentialService {
         );
 
         if (!Array.isArray(tokens)) {
-          throw Error('gitlab-controller-credential-response-invalid');
+          throw new GitlabProvisionError('gitlab-controller-credential-response-invalid');
         }
 
         matches.push(...tokens.map(row).filter((token) => token.name === state.pendingToken!.name));

@@ -8,6 +8,7 @@ import { atomic } from '../gitlab-upgrade/checkpointFiles';
 import { record } from '../release/sourceIdentity';
 import { GitlabCredentialService, type GitlabCredentialOptions } from './credential.service';
 import { GitlabNativeApiService, type GitlabMethod } from './nativeApi.service';
+import { GitlabProvisionError } from './gitlabProvisionError';
 
 export interface UpgradeCredentialOptions extends GitlabCredentialOptions {
   directory: string;
@@ -24,10 +25,10 @@ const journalFilename = 'read-credential.json';
 const positive = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 const uncertain = (code: string, cause?: unknown) =>
-  Object.assign(Error(code, { cause }), { uncertain: true });
+  Object.assign(new GitlabProvisionError(code, { cause }), { uncertain: true });
 function requireCredential(condition: unknown, code: string): asserts condition {
   if (!condition) {
-    throw Error(code);
+    throw new GitlabProvisionError(code);
   }
 }
 function read(directory: string): CredentialReceipt | undefined {

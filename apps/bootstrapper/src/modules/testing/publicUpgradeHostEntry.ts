@@ -10,6 +10,8 @@ import {
 import { parsePublicUpgradeInput } from '../host/publicUpgradeEntry';
 import { parseGuidedUpgrade } from '../host/guidedUpgradeEntry';
 import { HostPolicyError } from '../host/install';
+import { ControllerCommandFailure } from '../host/controllerCommandFailure';
+import { GitlabProvisionError } from '../gitlab-provision/gitlabProvisionError';
 import { record } from '../release/sourceIdentity';
 import {
   publicUpgradePlanFailureStep,
@@ -22,6 +24,18 @@ export function fixtureDiagnostic(error: unknown, diagnosticsValue: unknown): st
 
   if (error instanceof HostPolicyError && Object.hasOwn(errors, error.code)) {
     return String(errors[error.code]);
+  }
+
+  if (error instanceof GitlabProvisionError && Object.hasOwn(errors, error.message)) {
+    return String(errors[error.message]);
+  }
+
+  if (error instanceof ControllerCommandFailure) {
+    const operations = record(diagnostics.dockerOperations);
+
+    if (error.operation && Object.hasOwn(operations, error.operation)) {
+      return String(operations[error.operation]);
+    }
   }
 
   if (error && typeof error === 'object') {

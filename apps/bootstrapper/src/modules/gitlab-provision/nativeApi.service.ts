@@ -4,6 +4,7 @@ import { cliFileRoute } from '../project-ci/cliFileEvidence';
 import path from 'node:path';
 import { Inject, Injectable } from '@nestjs/common';
 import type { LifecycleProcess } from '../../common/runtime/managedChild';
+import { GitlabProvisionError } from './gitlabProvisionError';
 export const gitlabProvisionProcess = Symbol('GITLAB_PROVISION_PROCESS');
 export interface GitlabNativeContext {
   checkout: string;
@@ -101,7 +102,9 @@ export class GitlabNativeApiService {
         value: response.bytes.length ? JSON.parse(response.bytes.toString('utf8')) : null,
       };
     } catch {
-      throw Object.assign(Error('gitlab-native-response-invalid'), { uncertain: method !== 'GET' });
+      throw Object.assign(new GitlabProvisionError('gitlab-native-response-invalid'), {
+        uncertain: method !== 'GET',
+      });
     }
   }
 
@@ -165,20 +168,22 @@ export class GitlabNativeApiService {
         maxBytes + 128,
       );
     } catch {
-      throw Object.assign(Error('gitlab-native-request-incomplete'), {
+      throw Object.assign(new GitlabProvisionError('gitlab-native-request-incomplete'), {
         uncertain: method !== 'GET',
       });
     }
     const match = /\nBOOTSTRAPPER_HTTP_STATUS:([1-5][0-9]{2})$/.exec(output);
 
     if (!match || (Number(match[1]) >= 300 && Number(match[1]) < 400)) {
-      throw Object.assign(Error('gitlab-native-response-invalid'), { uncertain: method !== 'GET' });
+      throw Object.assign(new GitlabProvisionError('gitlab-native-response-invalid'), {
+        uncertain: method !== 'GET',
+      });
     }
 
     const bytes = Buffer.from(output.slice(0, match.index));
 
     if (bytes.length > maxBytes) {
-      throw Error('gitlab-native-response-too-large');
+      throw new GitlabProvisionError('gitlab-native-response-too-large');
     }
 
     return { status: Number(match[1]), bytes };

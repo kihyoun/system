@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { processStart, groupLive } from './guardian';
 import { requireValue, writePrivate } from './install';
+import { ControllerCommandFailure } from './controllerCommandFailure';
 
 type Row = Record<string, unknown>;
 export interface ControllerLeaseInput {
@@ -408,12 +409,12 @@ export class ControllerLeaseService {
         clearTimeout(timer);
         reject(Error('controller-command-spawn-failed'));
       });
-      child.once('close', (code) => {
+      child.once('close', (code, signal) => {
         this.commandActive = false;
         clearTimeout(timer);
 
         if (code !== 0 || overflow) {
-          reject(Error('controller-command-failed'));
+          reject(new ControllerCommandFailure(command, code, signal, overflow));
         } else {
           resolve(Buffer.concat(output));
         }

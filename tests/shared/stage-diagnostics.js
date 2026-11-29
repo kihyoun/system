@@ -128,6 +128,8 @@ const REASONS = new Set([
   'public-upgrade-interrupted-recovery-not-refused',
   'public-upgrade-interrupted-recovery-not-journaled',
   'public-upgrade-interrupted-recovery-native-status-incomplete',
+  'previous-public-image-not-absent-before-recovery',
+  'previous-public-image-inventory-invalid',
   'public-upgrade-native-recovery-incomplete',
   ...Object.values(require('../e2e/cleanup-native').failureCodes),
   'cleanup-native-private-owner-required',
