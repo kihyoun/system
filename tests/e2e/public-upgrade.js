@@ -471,13 +471,15 @@ class NativeCLI {
       const failure = Error('public-upgrade-native-' + operation + '-failed');
       if (Number.isInteger(error.exitCode)) failure.exitCode = error.exitCode;
       if (['ETIMEDOUT', 'ENOBUFS', 'ENOENT', 'EACCES'].includes(error.systemCode)) failure.systemCode = error.systemCode;
+      if (error.uncertain === true) failure.uncertain = true;
+      if (error.noRetry === true) failure.noRetry = true;
       throw failure;
     }
   }
 
-  cli(operation, confirmation) {
+  cli(operation, confirmation, directory = this.planDir) {
     const repository = this.candidate.spec.publicUpgrade.metadata.source.repository.replace(/^https:\/\/github.com\//, '').replace(/\.git$/, '');
-    return this.invoke(['--operation', operation, '--checkout', this.fixture + '/source', '--persistence-env', this.storage, '--plan-dir', this.planDir,
+    return this.invoke(['--operation', operation, '--checkout', this.fixture + '/source', '--persistence-env', this.storage, '--plan-dir', directory,
       '--repository', repository, '--target', this.candidate.spec.publicUpgrade.edge.to,
       '--backup-file', require('./local-storage').MOUNT + '/public-upgrade-' + this.candidate.id + '.zip',
       ...(this.candidate.spec.publicUpgrade.edge.databaseMigration ? ['--gitlab-checkpoint', this.gitlabCheckpointDir || this.candidate.spec.restore.base + '/configuration/gitlab-upgrades/candidate-' + this.candidate.id] : []),
@@ -589,6 +591,24 @@ class NativeCLI {
 
   interruptRecovery() { return this.write(this.fixture + '/fail-recovery-once', 'one-shot\n'); }
 
+  pairedRecoveryStatus() {
+    const directory = this.live + '/recovery/public-upgrades/guided-' + path.basename(this.guidedPlanDir);
+    return this.cli('status', undefined, directory);
+  }
+
+  async recoveryFaultObserved(guided) {
+    const checkpoint = this.live + '/recovery/controller-updates/' +
+      (guided ? 'guided-' + path.basename(this.guidedPlanDir) : path.basename(this.planDir));
+    const script = 'try { if ((' + recoveryFaultReadback.toString() +
+      ')(JSON.parse(process.argv[1]))) process.stdout.write("fired"); } catch { process.exitCode = 1; }';
+    const reply = await this.candidate.inner(['run', '--rm', '--read-only', '--network', 'none', '--memory', '128m',
+      '--cpus', '0.25', '--entrypoint', '/usr/local/bin/node', '--volume', this.live + ':' + this.live + ':ro',
+      this.candidate.spec.images.candidate.id, '-e', script,
+      JSON.stringify({fixture: this.fixture, live: this.live, checkpoint})],
+    {timeout: 30000, boundedTransport: true});
+    return reply === 'fired';
+  }
+
   async restoreOriginal(files) {
     await this.write(this.live + '/configuration/.docker.env', files['.docker.env']);
     await this.invoke(['restore-original']);
@@ -640,6 +660,54 @@ async function verifyGuidedBackup(native, operate, applied, status, confirmation
   const restored = await operate('status');
   required(restored.upgrade === 'verified' && JSON.stringify(restored.postBackup) === JSON.stringify(receipt),
     'public-upgrade-guided-backup-status-not-durable');
+}
+
+function recoveryFaultReadback({fixture, live, checkpoint}) {
+  const fs = require('node:fs'), path = require('node:path');
+  if (fs.lstatSync(path.join(fixture, 'fail-recovery-once'), {throwIfNoEntry: false})) return false;
+  const read = filename => {
+    const fd = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o777) !== 0o600 ||
+        stat.uid !== process.getuid() || stat.size < 1 || stat.size > 65536) return;
+      const bytes = Buffer.alloc(stat.size + 1);
+      const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
+      if (length === stat.size) return JSON.parse(bytes.subarray(0, length).toString('utf8'));
+    } finally { fs.closeSync(fd); }
+  };
+  const lock = path.join(live, 'configuration/.gitlab-upgrade-lock');
+  if (!fs.lstatSync(lock).isDirectory() || !fs.lstatSync(checkpoint).isDirectory()) return false;
+  const owner = read(path.join(lock, 'controller-owner.json'));
+  const child = read(path.join(lock, 'host-child.json'));
+  const state = read(path.join(checkpoint, 'operation.json'));
+  const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  return owner?.format === 'system-controller-operation-v1' && /^[a-f0-9]{32}$/.test(owner.operation) &&
+    owner.bootId === boot && child?.format === 'system-host-child-v1' && child.bootId === boot &&
+    child.operation === owner.operation && child.phase === 'completed' && child.exitCode === 88 &&
+    state?.format === 'system-public-controller-update-v1' && state.leaseOperation === owner.operation;
+}
+
+async function interruptedRecovery(native, operate, confirmation, guided) {
+  await native.interruptRecovery();
+  const recover = guided ? 'recover-paired' : 'recover';
+  let initial;
+  try { await operate(recover, confirmation); } catch (error) { initial = error; }
+  required(initial, 'public-upgrade-interrupted-recovery-not-refused');
+  const expected = 'public-upgrade-native-' + (guided ? 'guided-' : '') + recover + '-' + diagnostics.fallback;
+  if (initial.message !== expected || initial.exitCode !== 1 || initial.systemCode || initial.signal ||
+    initial.uncertain === true || initial.noRetry === true) throw initial;
+  // The host wrapper emits one generic exit for failed commands. Only the
+  // consumed owned hook and settled guardian exit can identify this fault.
+  let fired = false;
+  try { fired = await native.recoveryFaultObserved(guided); } catch { /* Keep the first failure. */ }
+  if (fired !== true) throw initial;
+
+  const status = await operate('status');
+  if (guided) required(status?.phase === 'paired-recovery-started', 'public-upgrade-interrupted-recovery-not-journaled');
+  const nativeStatus = guided ? await native.pairedRecoveryStatus() : status;
+  required(nativeStatus?.controller === 'rollback-started', 'public-upgrade-interrupted-recovery-native-status-incomplete');
+  return operate(recover, confirmation);
 }
 
 async function run(candidate, expected, dependencies = {}) {
@@ -725,14 +793,7 @@ async function run(candidate, expected, dependencies = {}) {
       else required(status.operation.phase === 'completed', 'public-upgrade-native-status-incomplete');
       await storage.detach(candidate);
       await native.offline();
-      await native.interruptRecovery();
-      const recover = guided ? 'recover-paired' : 'recover';
-      let interrupted = false;
-      try { await operate(recover, confirmation); } catch { interrupted = true; }
-      const interruptedStatus = await operate('status');
-      required(interrupted && (guided ? interruptedStatus.phase === 'paired-recovery-started' :
-        interruptedStatus.controller === 'rollback-started'), 'public-upgrade-interrupted-recovery-not-journaled');
-      const restored = await operate(recover, confirmation);
+      const restored = await interruptedRecovery(native, operate, confirmation, guided);
       required(guided ? restored.phase === 'paired-rolled-back' && restored.credential === 'revoked' :
         restored.operation.phase === 'rolled-back' && restored.operation.recoveryImageSelectors === true &&
           restored.controller === 'rolled-back', 'public-upgrade-native-recovery-incomplete');
@@ -809,4 +870,4 @@ async function prepareGitlabMigration(candidate,expected) {
   candidate.publicUpgradeNative=native;
   return native;
 }
-module.exports = {sanitizeGitlabFailure, prepareGitlabMigration, publishedSource, download, prepare, archiveConfigDigest, prepareSource, readConfiguration, configuration, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI, run};
+module.exports = {sanitizeGitlabFailure, prepareGitlabMigration, publishedSource, download, prepare, archiveConfigDigest, prepareSource, readConfiguration, configuration, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI, recoveryFaultReadback, interruptedRecovery, run};
