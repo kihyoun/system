@@ -33,7 +33,7 @@ gelten eigene Fristen. Siehe
 Die geschätzte Bytezahl umfasst Ressourcen mit bekannter Größe. Der Bericht zählt auch
 Ressourcen ohne Schätzung. Nach einem Löschversuch misst er nach Möglichkeit die Veränderung
 des freien Speicherplatzes im Arbeitsverzeichnis sowie auf dem Speicher für Docker-Volumes
-und Docker-Snapshots. Andere Vorgänge können den freien Platz auf einem gemeinsam genutzten
+und Docker-Snapshots. Die CI misst den freien Docker-Speicher erneut, nachdem sie das temporäre Verzeichnis des Jobs entfernt hat. Eine Änderung wird nur ausgewiesen, wenn für dasselbe Dateisystem Messwerte vor und nach der Bereinigung vorliegen. Andere Vorgänge können den freien Platz auf einem gemeinsam genutzten
 Dateisystem gleichzeitig verändern. Die drei Messungen können dasselbe Gerät betreffen und
 dürfen nicht addiert werden. Ist der Ausgang eines Löschversuchs ungewiss, nennt der Bericht
 die Ressource und der Befehl endet mit einem Fehlerstatus.
