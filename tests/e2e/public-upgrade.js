@@ -580,13 +580,43 @@ class NativeCLI {
 
   async offline() {
     await this.write(this.fixture + '/offline-recovery', 'previous-public-transport-disabled\n');
-    for (const role of ['controller', 'wizard']) {
-      const id = this.candidate.spec.publicUpgrade.metadata.images[role].imageId;
-      await this.candidate.inner(['image', 'rm', '--force', id]);
-      let absent = false;
-      try { await this.candidate.inner(['image', 'inspect', id]); } catch { absent = true; }
-      required(absent, 'previous-public-image-not-absent-before-recovery');
-    }
+    const previous = this.candidate.spec.publicUpgrade.metadata.images;
+    const ids = ['controller', 'wizard'].map(role => previous[role].imageId);
+    for (const id of ids) await this.candidate.inner(['image', 'rm', '--force', id]);
+    const inventory = await this.candidate.inner(['image', 'ls', '--all', '--quiet', '--no-trunc']);
+    required(typeof inventory === 'string', 'previous-public-image-inventory-invalid');
+    const rows = inventory === '' ? [] : inventory.split(/\r?\n/);
+    required(rows.every(row => /^(?:sha256:)?[a-f0-9]{64}$/.test(row)), 'previous-public-image-inventory-invalid');
+    const present = new Set(rows.map(row => row.startsWith('sha256:') ? row : 'sha256:' + row));
+    required(ids.every(id => !present.has(id)), 'previous-public-image-not-absent-before-recovery');
+  }
+
+  async waitForRecoveryReadiness() {
+    const {candidate} = this;
+    const {token, root_id: userId} = this.token || {};
+    required(typeof token === 'string' && token.length > 0 && token.length < 4096 && !/[\r\n\0]/.test(token) &&
+      Number.isSafeInteger(userId) && userId > 0, 'public-upgrade-fixture-credential-unverified');
+
+    let outcome;
+    await candidate.wait(async () => {
+      try {
+        const response = await candidate.request('https://gitlab.candidate.test/api/v4/user', {
+          method: 'GET', headers: {'PRIVATE-TOKEN': token},
+        });
+        if ([502, 503, 504].includes(response?.status)) return false;
+        outcome = {response};
+      } catch (error) {
+        // An unrelated TLS, transport or cancellation error cannot establish readiness.
+        outcome = {error};
+      }
+      return true;
+    }, Math.min(candidate.spec.readinessMilliseconds || 600000, 600000));
+
+    if (Object.hasOwn(outcome, 'error')) throw outcome.error;
+    required(outcome.response?.status === 200, 'gitlab-api-request-failed');
+    let account;
+    try { account = JSON.parse(outcome.response.body); } catch { /* Reject before arming recovery. */ }
+    required(account?.id === userId && account.state === 'active', 'public-upgrade-fixture-credential-unverified');
   }
 
   interruptRecovery() { return this.write(this.fixture + '/fail-recovery-once', 'one-shot\n'); }
@@ -694,11 +724,12 @@ async function interruptedRecovery(native, operate, confirmation, guided) {
   let initial;
   try { await operate(recover, confirmation); } catch (error) { initial = error; }
   required(initial, 'public-upgrade-interrupted-recovery-not-refused');
-  const expected = 'public-upgrade-native-' + (guided ? 'guided-' : '') + recover + '-' + diagnostics.fallback;
+  const expected = 'public-upgrade-native-' + (guided ? 'guided-' : '') + recover + '-' +
+    diagnostics.dockerOperations['compose-up'];
   if (initial.message !== expected || initial.exitCode !== 1 || initial.systemCode || initial.signal ||
     initial.uncertain === true || initial.noRetry === true) throw initial;
-  // The host wrapper emits one generic exit for failed commands. Only the
-  // consumed owned hook and settled guardian exit can identify this fault.
+  // A confirmed Compose failure can be unrelated. Only the consumed owned
+  // hook and settled guardian exit identify the deliberate interruption.
   let fired = false;
   try { fired = await native.recoveryFaultObserved(guided); } catch { /* Keep the first failure. */ }
   if (fired !== true) throw initial;
@@ -793,6 +824,8 @@ async function run(candidate, expected, dependencies = {}) {
       else required(status.operation.phase === 'completed', 'public-upgrade-native-status-incomplete');
       await storage.detach(candidate);
       await native.offline();
+      // Post-upgrade Harvest settles the container start before GitLab's API is ready.
+      if (guided) await native.waitForRecoveryReadiness();
       const restored = await interruptedRecovery(native, operate, confirmation, guided);
       required(guided ? restored.phase === 'paired-rolled-back' && restored.credential === 'revoked' :
         restored.operation.phase === 'rolled-back' && restored.operation.recoveryImageSelectors === true &&

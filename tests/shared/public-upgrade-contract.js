@@ -11,7 +11,7 @@ const {preparationFailure} = require('../e2e/prepare-images');
 const edge = require('../../infrastructure/releases/upgrade-paths.json').transitions.find(row => row.to === fs.readFileSync(path.join(__dirname, '../../VERSION'), 'utf8').trim());
 const guidedEdge = edge.from === '2.0.1' && edge.to === '2.1.0';
 const id = char => 'sha256:' + char.repeat(64);
-const faultWrapper = guided => 'public-upgrade-native-' + (guided ? 'guided-recover-paired' : 'recover') + '-unclassified-error';
+const faultWrapper = guided => 'public-upgrade-native-' + (guided ? 'guided-recover-paired' : 'recover') + '-docker-compose-up-failed';
 test('paired upgrade and rollback compare the restored Beta authorization without returning its payload', t => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'paired-upgrade-binding-'));
   t.after(() => fs.rmSync(state, {recursive: true, force: true}));
@@ -649,7 +649,9 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
     },
     backupFile: kind => '/external-seed/' + kind + '.zip',
     settleGuidedCredential: async () => events.push('reconcile-guided-credential'),
-    offline: async () => events.push('old-images-removed'), interruptRecovery: async () => { interrupt = true; },
+    offline: async () => events.push('old-images-removed'),
+    waitForRecoveryReadiness: async () => {events.push('authenticated-gitlab-ready');},
+    interruptRecovery: async () => {events.push('armed');interrupt = true;},
     recoveryFaultObserved: async () => {events.push('fault-observed');return !interrupt;},
     pairedRecoveryStatus: async () => {events.push('paired-native-status');return {controller:'rollback-started'};},
     restoreOriginal: async () => { events.push('restore-original'); working = {...files}; },
@@ -676,11 +678,11 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
   assert.deepEqual(events, guidedEdge ? [
     'backup-attached', 'initialize', 'guided-plan', 'guided-apply', 'guided-apply', 'guided-status',
     'guided-backup', 'guided-status', 'guided-backup', 'guided-status', 'backup-detached', 'old-images-removed',
-    'guided-recover-paired', 'fault-observed', 'guided-status', 'paired-native-status', 'guided-recover-paired',
+    'authenticated-gitlab-ready', 'armed', 'guided-recover-paired', 'fault-observed', 'guided-status', 'paired-native-status', 'guided-recover-paired',
     'guided-status', 'restore-original', 'finish',
     'reconcile-guided-credential', 'revoke',
   ] : ['backup-attached', 'initialize', 'plan', 'apply', 'apply', 'status', 'backup-detached', 'old-images-removed',
-    'recover', 'fault-observed', 'status', 'recover', 'status', 'restore-original', 'finish', 'revoke']);
+    'armed', 'recover', 'fault-observed', 'status', 'recover', 'status', 'restore-original', 'finish', 'revoke']);
   if (guidedEdge) {
     assert.deepEqual(visibleVersions,['predecessor','target','predecessor','predecessor','target']);
     assert.deepEqual(candidate.evidence.routedMetadata.observations.map(item => item.phase),
@@ -717,7 +719,7 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
     native.selectMigratedPublic=async()=>{events.push('reuse-migrated');selected=[id('3'),id('4')];};
     await run(candidate,{},dependencies);
     assert.deepEqual(events,['backup-attached','reuse-migrated','plan','apply','apply','status','backup-detached','old-images-removed',
-      'recover','fault-observed','status','recover','status']);
+      'armed','recover','fault-observed','status','recover','status']);
     assert.equal(native.pairedCheckpoint,'/recovered-data/platform/recovery/controller-updates/candidate-fixture');
     assert(working['.docker.env'].includes('system-bootstrapper-recovery:'));
     delete native.preparedMigration;
@@ -736,18 +738,100 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
   assert.equal(preserved(files), preserved({...files, '.docker.env': files['.docker.env'].replace("'old'", "'target'")}));
 });
 
+test('offline recovery requires a successful exact full-ID image inventory',async t=>{
+  const previous=fixture();
+  const previousIds=Object.values(previous.images).map(image=>image.imageId);
+  const transport=Object.assign(Error('candidate-overall-timeout'),{systemCode:'ETIMEDOUT',noRetry:true});
+  const cases=[
+    {name:'known exact images absent',rows:[id('f'),'e'.repeat(64)].join('\n')},
+    {name:'empty inventory is valid',rows:''},
+    {name:'previous full ID retained',rows:[id('f'),previousIds[1]].join('\n'),reason:'previous-public-image-not-absent-before-recovery'},
+    {name:'bare full ID still counts',rows:previousIds[0].slice(7),reason:'previous-public-image-not-absent-before-recovery'},
+    {name:'truncated row cannot prove absence',rows:id('f').slice(7,19),reason:'previous-public-image-inventory-invalid'},
+    {name:'failed inventory is unrelated transport failure',error:transport},
+  ];
+  for(const row of cases)await t.test(row.name,async()=>{
+    const calls=[];
+    const native=new NativeCLI({id:'a'.repeat(24),spec:{restore:{base:'/recovered-data/platform'},
+      publicUpgrade:{metadata:previous}},async inner(args){
+      calls.push(args);
+      if(args[1]==='rm')return '';
+      if(row.error)throw row.error;
+      return row.rows;
+    }});
+    native.write=async(...args)=>calls.push(args);
+    if(row.reason||row.error)await assert.rejects(()=>native.offline(),
+      error=>row.error?error===row.error:error.message===row.reason);
+    else await native.offline();
+    assert.deepEqual(calls,[[native.fixture+'/offline-recovery','previous-public-transport-disabled\n'],
+      ...previousIds.map(imageId=>['image','rm','--force',imageId]),['image','ls','--all','--quiet','--no-trunc']]);
+  });
+});
+
+test('guided recovery waits only for transient replies from the authenticated read-only GitLab endpoint',async t=>{
+  const {Candidate,recover}=require('./disposable-candidate');
+  const token='private-owned-read-token', account={id:7,state:'active'};
+  const connected={status:200,body:JSON.stringify(account)};
+  const transport=Object.assign(Error('docker-exec-failed'),{exitCode:1});
+  const cases=[
+    {name:'proxy startup then authenticated account',replies:[{status:502},{status:503},{status:504},connected]},
+    {name:'unauthorized is terminal',replies:[{status:401},connected],reason:'gitlab-api-request-failed',count:1},
+    {name:'unexpected HTTP error is terminal',replies:[{status:500},connected],reason:'gitlab-api-request-failed',count:1},
+    {name:'wrong account is terminal',replies:[{status:200,body:'{"id":8,"state":"active"}'},connected],
+      reason:'public-upgrade-fixture-credential-unverified',count:1},
+    {name:'malformed private response is terminal',replies:[{status:200,body:token},connected],
+      reason:'public-upgrade-fixture-credential-unverified',count:1},
+    {name:'transport is not retried',replies:[transport,connected],reason:transport.message,count:1},
+    {name:'readiness budget bounds any transient retries',replies:[{status:503},{status:502},connected],
+      reason:'readiness-timeout',budget:2000,count:2},
+    {name:'candidate deadline bounds readiness',replies:[{status:503},connected],
+      reason:'readiness-timeout',deadline:1000,count:1},
+    {name:'candidate cancellation is preserved',replies:[{status:503},connected],cancel:true,
+      reason:'canceled-or-overall-timeout',count:1},
+  ];
+  for(const value of cases)await t.test(value.name,async()=>{
+    let now=0, requests=0;
+    const candidate={id:'a'.repeat(24),spec:{restore:{base:'/recovered-data/platform'},readinessMilliseconds:value.budget},
+      results:[],checkpoint:()=>{},now:()=>now,deadline:value.deadline||60000,canceled:false,
+      wait:Candidate.prototype.wait,async sleep(ms){now+=ms;if(value.cancel)this.canceled=true;},
+      async request(url,options){
+        assert.equal(url,'https://gitlab.candidate.test/api/v4/user');
+        assert.deepEqual(options,{method:'GET',headers:{'PRIVATE-TOKEN':token}});
+        const reply=value.replies[requests++];
+        if(reply instanceof Error)throw reply;
+        return reply;
+      }};
+    const native=new NativeCLI(candidate);
+    native.token={token,root_id:7};
+    const execute=()=>Candidate.prototype.stage.call(candidate,'public-release-upgrade-2-0-1-to-2-1-0',
+      ()=>native.waitForRecoveryReadiness());
+    if(value.reason){
+      await assert.rejects(execute(),error=>value.replies[0]===transport?error===transport:error.message===value.reason);
+      const [stage]=recover({runId:candidate.id,resources:[],results:candidate.results}).results;
+      assert.equal(stage.reason,value.reason);
+      assert(!JSON.stringify(stage).includes(token));
+    }else await execute();
+    assert.equal(requests,value.count||value.replies.length);
+    assert.equal(candidate.polling,undefined);
+  });
+});
+
 test('interrupted recovery resumes only after the owned fault and both applicable statuses',async t=>{
   const {Candidate,recover}=require('./disposable-candidate');
   for(const guided of [false,true])await t.test(guided?'guided':'historical',async t=>{
     const operation=guided?'recover-paired':'recover';
     const initial=Object.assign(Error(faultWrapper(guided)),{exitCode:1});
     const uncertain=Object.assign(Error(faultWrapper(guided)),{exitCode:1,systemCode:'ENOBUFS',uncertain:true});
+    const unclassified=Object.assign(Error(faultWrapper(guided).replace(/docker-compose-up-failed$/,'unclassified-error')),{exitCode:1});
+    const wrongExit=Object.assign(Error(faultWrapper(guided)),{exitCode:7});
     const statusFailed=Object.assign(Error('public-upgrade-native-status-file-missing'),{exitCode:1});
     const cases=[
       {name:'confirmed owned interruption resumes',fired:true},
       {name:'fault still armed',error:initial},
       {name:'unavailable readback preserves initial',readbackError:true,error:initial},
       {name:'uncertain exit does not count',first:uncertain,error:uncertain},
+      {name:'unclassified native failure stops without evidence readback',first:unclassified,error:unclassified},
+      {name:'wrong native exit does not count',first:wrongExit,error:wrongExit},
       {name:'status lookup error is independent after confirmed interruption',fired:true,statusError:statusFailed,error:statusFailed},
       {name:'native status mismatch prevents resume',fired:true,controller:'completed',
         reason:'public-upgrade-interrupted-recovery-native-status-incomplete'},
@@ -963,7 +1047,9 @@ test('registry adapter preserves arguments and disables previous digest transpor
     const marker=path.join(directory,'fail-recovery-once');
     fs.writeFileSync(marker,'one-shot\n',{mode:0o600});
     const recoveryEnv={...env,BOOTSTRAPPER_IMAGE:'system-bootstrapper-recovery:'+'a'.repeat(64)};
-    const composeArgs=['-f','/source/system/docker-compose.yml','up','-d','bootstrapper'];
+    const composeArgs=['--compatibility','-p','system','-f','/source/system/docker-compose.yml',
+      'up','--no-build','--no-deps','--pull','never','-d','bootstrapper'];
+    const rollbackCommand=['--host=unix:///var/run/docker.sock','compose',...composeArgs];
     const lock=path.join(directory,'configuration/.gitlab-upgrade-lock');
     const checkpoint=path.join(directory,'recovery/controller-updates/guided-candidate-fixture');
     fs.mkdirSync(lock,{recursive:true,mode:0o700});
@@ -981,7 +1067,7 @@ test('registry adapter preserves arguments and disables previous digest transpor
     const guard=fs.openSync(path.join(lock,'guard'),'w',0o600);
     try {
       assert.throws(()=>execFileSync(process.execPath,[guardian,'--guard-fd','3','--journal',journal,
-        '--operation',operation,'--timeout','10','--',process.execPath,compose,...composeArgs],
+        '--operation',operation,'--timeout','10','--',process.execPath,docker,...rollbackCommand],
       {env:recoveryEnv,stdio:['ignore','pipe','pipe',guard]}),error=>{
         assert.equal(error.status,88);
         assert.match(error.stderr.toString(),/^Injected one-shot recovery transport failure\.$/m);
@@ -1006,7 +1092,7 @@ test('registry adapter preserves arguments and disables previous digest transpor
     write(journal,completed);
     write(state,{format:'system-public-controller-update-v1',leaseOperation:'b'.repeat(32),phase:'rollback-started'});
     assert.equal(readback(),false,'a guardian from another checkpoint cannot be adopted');
-    await invoke(compose,composeArgs,{env:recoveryEnv});
+    await invoke(docker,rollbackCommand,{env:recoveryEnv});
   } finally { fs.rmSync(directory, {recursive: true, force: true}); }
 });
 
