@@ -19,14 +19,33 @@ function packageInput(root, source, version, identity) {
 }
 
 // This function runs with the unmodified released controller's Node and reader.
-function releasedLayoutProbe(checkout, oldVersion, targetVersion) {
+function layoutEvidenceKey(metadata) {
+  return metadata.source.sourceLayout === 'system-monorepo-v2'
+    ? 'releasedLayoutCompatible' : 'releasedLayoutRefused';
+}
+
+function releasedLayoutProbe(checkout, oldVersion, targetVersion, layoutKey) {
   const assert = require('node:assert/strict'), fs = require('node:fs');
-  const {checkoutLayout} = require('/system/dist/common/runtime/checkoutLayout');
+  const {checkoutLayout, hasNestedSource, checkoutResource} = require('/system/dist/common/runtime/checkoutLayout');
   assert.equal(fs.readFileSync('/system/VERSION', 'utf8').trim(), oldVersion);
   assert.equal(fs.readFileSync(checkout + '/VERSION', 'utf8').trim(), targetVersion);
   assert.equal(checkoutLayout('/system'), 'native');
-  assert.throws(() => checkoutLayout(checkout), {message: 'unsupported-checkout-layout-version'});
-  process.stdout.write('released-layout-refusal-verified');
+  if (layoutKey === 'releasedLayoutRefused') {
+    assert.throws(() => checkoutLayout(checkout), {message: 'unsupported-checkout-layout-version'});
+  } else {
+    assert.equal(layoutKey, 'releasedLayoutCompatible');
+    for (const root of ['/system', checkout]) {
+      assert.equal(hasNestedSource(root), true);
+      for (const [relative, expected] of [
+        ['package.json', 'apps/bootstrapper/package.json'],
+        ['config/releases/upgrade-paths.json', 'infrastructure/releases/upgrade-paths.json'],
+      ]) {
+        assert.equal(checkoutResource(root, relative), root + '/' + expected);
+        assert(fs.statSync(root + '/' + expected).isFile());
+      }
+    }
+  }
+  process.stdout.write(layoutKey);
 }
 
 const digest = value => /^sha256:[a-f0-9]{64}$/.test(value || '');
@@ -69,9 +88,10 @@ async function verify(native, runtimeVolumes) {
     });
   const before = await pair();
   const checkout = fixture + '/source';
+  const layoutKey = layoutEvidenceKey(previous);
   const old = await candidate.inner(['exec', 'system_bootstrapper_1', '/usr/local/bin/node', '-e',
-    '(' + releasedLayoutProbe.toString() + ')(...process.argv.slice(1))', checkout, previous.version, input.receipt.version]);
-  assert.equal(old, 'released-layout-refusal-verified');
+    '(' + releasedLayoutProbe.toString() + ')(...process.argv.slice(1))', checkout, previous.version, input.receipt.version, layoutKey]);
+  assert.equal(old, layoutKey);
   const rows = JSON.parse(await candidate.inner(['image', 'inspect', spec.images.candidate.id, spec.images.wizard.id]));
   const facts = imageFacts(rows, spec);
   const metadata = {
@@ -100,7 +120,7 @@ async function verify(native, runtimeVolumes) {
   assert.deepEqual(report, {freshSelectionVerified: true, checkoutHydrated: true, packageSha256: input.receipt.sha256});
   assert.deepEqual(await pair(), before, 'preparing the target runtime must preserve the running released pair');
   return {
-    releasedLayoutRefused: true, ...report, pipelineId: input.receipt.pipelineId,
+    [layoutKey]: true, ...report, pipelineId: input.receipt.pipelineId,
     packageJobId: input.receipt.packageJobId, sourceRevision: input.receipt.sourceRevision,
   };
 }
@@ -258,7 +278,7 @@ async function handoff(fixture) {
   return {freshSelectionVerified: true, checkoutHydrated: true, packageSha256: receipt.sha256};
 }
 
-module.exports = {packageInput, imageFacts, verify, freshSelection, handoff, unpackAccepted, releasedLayoutProbe};
+module.exports = {packageInput, imageFacts, verify, freshSelection, handoff, unpackAccepted, layoutEvidenceKey, releasedLayoutProbe};
 if (require.main === module) {
   if (process.argv[2] !== 'private-prebuilt-handoff') {
     process.exitCode = 1;

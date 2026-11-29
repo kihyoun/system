@@ -722,11 +722,14 @@ function recover(report,exec=docker) {
     if(clean)evidence.publicUpgrade=clean;
   }
   const prebuiltLayout=report.evidence?.prebuiltLayout;
-  if(prebuiltLayout?.releasedLayoutRefused===true && prebuiltLayout.freshSelectionVerified===true &&
+  const layoutEvidence=prebuiltLayout?.releasedLayoutCompatible===true && prebuiltLayout.releasedLayoutRefused===undefined
+    ? 'releasedLayoutCompatible' : prebuiltLayout?.releasedLayoutRefused===true && prebuiltLayout.releasedLayoutCompatible===undefined
+      ? 'releasedLayoutRefused' : undefined;
+  if(layoutEvidence && prebuiltLayout.freshSelectionVerified===true &&
     prebuiltLayout.checkoutHydrated===true && /^[a-f0-9]{64}$/.test(prebuiltLayout.packageSha256||'') &&
     /^[a-f0-9]{40}$/.test(prebuiltLayout.sourceRevision||'') &&
     ['pipelineId','packageJobId'].every(key=>Number.isSafeInteger(prebuiltLayout[key])&&prebuiltLayout[key]>0)) {
-    evidence.prebuiltLayout={releasedLayoutRefused:true,freshSelectionVerified:true,checkoutHydrated:true,
+    evidence.prebuiltLayout={[layoutEvidence]:true,freshSelectionVerified:true,checkoutHydrated:true,
       packageSha256:prebuiltLayout.packageSha256,sourceRevision:prebuiltLayout.sourceRevision,
       pipelineId:prebuiltLayout.pipelineId,packageJobId:prebuiltLayout.packageJobId};
   }

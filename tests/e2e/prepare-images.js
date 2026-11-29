@@ -239,6 +239,7 @@ function preparationDiagnostic(error){
     'public-upgrade-download-redirect','public-upgrade-download-redirect-limit','previous-public-release-unavailable',
     'previous-public-metadata-too-large','previous-public-release-identity-invalid','previous-public-image-reference-invalid',
     'previous-public-manifest-verification-failed','previous-public-manifest-identity-mismatch','previous-public-image-identity-mismatch',
+    'previous-public-build-metadata-mismatch',
     'public-upgrade-candidate-archive-config-invalid','public-upgrade-exact-source-required',
     'previous-public-source-identity-mismatch','public-upgrade-source-archive-failed','public-upgrade-source-cleanup-failed',
     'candidate-build-metadata-invalid','candidate-build-labels-mismatch','controller-build-version-mismatch','wizard-build-output-mismatch','prebuilt-layout-package-unverified']);

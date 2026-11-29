@@ -8,6 +8,7 @@ const graph = require('../../infrastructure/releases/upgrade-paths.json');
 const {createPublicationRuntime} = require('../../apps/bootstrapper/dist/modules/release/publicationRuntime');
 const {readSourceIdentity, wizardTreeEntry} = require('../../apps/bootstrapper/dist/modules/release/sourceIdentity');
 const {sourceWizardPaths} = require('../../apps/bootstrapper/dist/common/runtime/sourceLayout');
+const {candidateBuildMetadata, verifyCandidateBuildLabels} = require('../../apps/bootstrapper/dist/common/runtime/buildMetadata');
 const recovery = require('./recovery');
 const {isGuidedPublicUpgradeEdge} = require('../../apps/bootstrapper/dist/modules/release/publicUpgradeEvidence');
 const {terminalContainerState} = require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/policy');
@@ -79,6 +80,7 @@ async function prepare(output, env = process.env, execute = execFileSync, reques
   const metadata = await download(env.SYSTEM_TEST_PUBLIC_RELEASE_REPOSITORY || 'kihyoun/system', edge.from, request);
   const source = publishedSource(metadata);
   const images = {};
+  let buildMetadata;
   for (const role of ['controller', 'wizard']) {
     const row = metadata.images[role];
     required(/^(?:docker\.io\/)?[a-z0-9_-]+\/[a-z0-9._-]+@sha256:[a-f0-9]{64}$/.test(row.reference || '') &&
@@ -100,11 +102,24 @@ async function prepare(output, env = process.env, execute = execFileSync, reques
       image.Config?.Labels?.['org.system-bootstrapper.test-job'] === String(metadata.acceptance.candidateJobId) &&
       (role !== 'wizard' || image.Config?.Labels?.['org.system-bootstrapper.source-revision'] === metadata.source.revision),
     'previous-public-image-identity-mismatch');
+    if (source.sourceLayout === 'system-monorepo-v2') {
+      try {
+        const labels = image.Config.Labels;
+        const expected = buildMetadata?.controller ?? candidateBuildMetadata(metadata.version, source.sourceRevision, {
+          CI_JOB_ID: String(metadata.acceptance.candidateJobId),
+          CI_JOB_STARTED_AT: labels['org.opencontainers.image.created'],
+        });
+        verifyCandidateBuildLabels(labels, expected);
+        buildMetadata ??= {controller: expected, wizard: expected};
+      } catch {
+        throw Error('previous-public-build-metadata-mismatch');
+      }
+    }
     const archive = path.join(output, 'previous-public-' + role + '.tar');
     execute('docker', ['image', 'save', '--output', archive, row.reference], {stdio: 'inherit', timeout: 600000});
     images[role === 'controller' ? 'previousController' : 'previousWizard'] = {id: image.Id, archive};
   }
-  return {metadata, edge, images};
+  return {metadata, edge, images, ...(buildMetadata ? {buildMetadata} : {})};
 }
 function archiveConfigDigest(archive, execute = execFileSync) {
   // Reuse the saved candidate archive, since its future public manifest does
@@ -859,11 +874,18 @@ async function run(candidate, expected, dependencies = {}) {
         }
         required(JSON.stringify(await read(candidate)) === JSON.stringify(files), 'public-upgrade-original-configuration-not-restored');
       }
-      if (guided) required(native.layoutHandoff?.checkoutHydrated && native.layoutHandoff?.freshSelectionVerified &&
-        native.layoutHandoff?.releasedLayoutRefused, 'prebuilt-layout-handoff-failed');
+      if (guided) {
+        const key = require('./prebuilt-layout').layoutEvidenceKey(fixture.metadata);
+        required(native.layoutHandoff?.checkoutHydrated === true && native.layoutHandoff?.freshSelectionVerified === true &&
+          native.layoutHandoff?.[key] === true, 'prebuilt-layout-handoff-failed');
+      }
       evidence = {fromVersion: fixture.edge.from, toVersion: fixture.edge.to,
         fromSourceRevision: fixture.metadata.source.revision, fromControllerImageId: oldController, fromWizardImageId: oldWizard,
         configurationPreserved: true, dataPreserved: true, runnerRegistryVerified: true, rollbackVerified: true,
+        ...(guided && fixture.metadata.source.sourceLayout === 'system-monorepo-v2' ? {
+          fromCandidateJobId: fixture.metadata.acceptance.candidateJobId,
+          fromImageCreatedAt: fixture.buildMetadata.wizard.createdAt,
+        } : {}),
         ...(guided ? {guidedPlanVerified: true, guidedCredentialRevoked: true,
           guidedPostBackupVerified: true, guidedPostBackupFailureSeparated: true} : {}),
         ...(fixture.edge.databaseMigration ? {gitlabPrerequisiteVerified:true,gitlabCheckpointSha256:plan.gitlabPrerequisite.checkpointSha256,gitlabFromVersion:plan.gitlabPrerequisite.fromVersion,gitlabToVersion:plan.gitlabPrerequisite.toVersion} : {})};

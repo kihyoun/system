@@ -102,6 +102,7 @@ const REASONS = new Set([
   'routed-controller-version-mismatch',
   'routed-wizard-build-metadata-unavailable',
   'wizard-build-output-mismatch',
+  'previous-public-build-metadata-required',
   'historical-wizard-index-required',
   'historical-wizard-route-mismatch',
   'routed-runtime-metadata-evidence-invalid',

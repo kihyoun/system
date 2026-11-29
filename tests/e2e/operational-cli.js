@@ -2,8 +2,12 @@
 
 const { LABEL } = require('../shared/disposable-candidate');
 const { operationalCliTransportReasons: reasons } = require('../shared/stage-diagnostics');
-const { operationalCliStage, operationalCliVersion: version, readOperationalCliEvidence } =
+const { operationalCliStage, readOperationalCliEvidence } =
   require('../../apps/bootstrapper/dist/modules/release/operationalCliEvidence');
+const { isGuidedPublicUpgradeEdge } = require('../../apps/bootstrapper/dist/modules/release/publicUpgradeEvidence');
+const { transitions } = require('../../infrastructure/releases/upgrade-paths.json');
+
+const guidedTargets = new Set(transitions.filter(({from,to}) => isGuidedPublicUpgradeEdge(from,to)).map(({to}) => to));
 
 const transport = { timeout: 30000, boundedTransport: true };
 const preservedTransportReasons = new Set([
@@ -71,7 +75,7 @@ async function observeTransport(reason, action) {
 
 function selected(spec) {
   return spec.fullAcceptance === true && !spec.restore && spec.sourceLayout === 'system-monorepo-v2' &&
-    spec.buildMetadata?.controller?.version === version;
+    guidedTargets.has(spec.buildMetadata?.controller?.version);
 }
 
 async function verifyDaemon(candidate) {
@@ -204,6 +208,7 @@ function verifyStatus(data, readable, before, after) {
 async function verify(candidate) {
   const { spec } = candidate;
   assert(selected(spec), daemonInvalid);
+  const version = spec.buildMetadata.controller.version;
   const evidence = readOperationalCliEvidence({
     format: 'system-operational-cli-observation-v1', runId: candidate.id, version,
     sourceRevision: spec.sourceRevision, sourceTree: spec.sourceTree, sourceLayout: spec.sourceLayout,

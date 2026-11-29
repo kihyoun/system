@@ -9,7 +9,12 @@ const {execFileSync} = require('node:child_process');
 const {publishedSource, download, prepare, archiveConfigDigest, prepareSource, readConfiguration, run, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI, recoveryFaultReadback, interruptedRecovery} = require('../e2e/public-upgrade');
 const {preparationFailure} = require('../e2e/prepare-images');
 const edge = require('../../infrastructure/releases/upgrade-paths.json').transitions.find(row => row.to === fs.readFileSync(path.join(__dirname, '../../VERSION'), 'utf8').trim());
-const guidedEdge = edge.from === '2.0.1' && edge.to === '2.1.0';
+const {isGuidedPublicUpgradeEdge} = require('../../apps/bootstrapper/dist/modules/release/publicUpgradeEvidence');
+const {candidateBuildLabels} = require('../../apps/bootstrapper/dist/common/runtime/buildMetadata');
+const {layoutEvidenceKey} = require('../e2e/prebuilt-layout');
+const guidedEdge = isGuidedPublicUpgradeEdge(edge.from, edge.to);
+const modernEdge = edge.from === '2.1.0';
+const buildTime = '2026-01-01T00:00:00.000Z';
 const id = char => 'sha256:' + char.repeat(64);
 const faultWrapper = guided => 'public-upgrade-native-' + (guided ? 'guided-recover-paired' : 'recover') + '-docker-compose-up-failed';
 test('paired upgrade and rollback compare the restored Beta authorization without returning its payload', t => {
@@ -31,9 +36,10 @@ test('paired upgrade and rollback compare the restored Beta authorization withou
   fs.unlinkSync(binding);
   assert.throws(() => readConfiguration(state, true), /public-upgrade-configuration-changed/);
 });
-function fixture() {
+function fixture(modern = modernEdge) {
   const metadata = {format: 'system-accepted-release-v1', version: edge.from, tag: 'v' + edge.from, platform: 'linux/amd64',
-    source: {repository: 'https://github.com/example/system.git', revision: 'a'.repeat(40), tree: 'b'.repeat(40), wizardRevision: 'c'.repeat(40)},
+    source: {repository: 'https://github.com/example/system.git', revision: 'a'.repeat(40), tree: 'b'.repeat(40),
+      ...(modern ? {sourceLayout:'system-monorepo-v2',wizardSourceTree:'c'.repeat(40)} : {wizardRevision:'c'.repeat(40)})},
     acceptance: {requiredChecksPassed: true, controllerWizardSameAttempt: true, candidateJobId: 31},
     images: {controller: {reference: 'example/system@' + id('1'), imageId: id('3'), configDigest: id('3')},
       wizard: {reference: 'example/wizard@' + id('2'), imageId: id('4'), configDigest: id('4')}}};
@@ -331,7 +337,7 @@ test('previous public fixture is selected explicitly and redirects stay anonymou
 });
 test('published predecessor layout selects its exact Wizard identity and rejects conflicting fields', async () => {
   const metadata = fixture();
-  const {wizardRevision, ...source} = metadata.source;
+  const {wizardRevision, ...source} = fixture(false).source;
   metadata.source = {...source, sourceLayout: 'system-monorepo-v1', wizardSourceTree: 'd'.repeat(40)};
   assert.deepEqual(await download('example/system', edge.from, async () => Response.json(metadata)), metadata);
   assert.equal(publishedSource(metadata).wizardSourceTree, 'd'.repeat(40));
@@ -340,7 +346,7 @@ test('published predecessor layout selects its exact Wizard identity and rejects
 });
 test('image preparation verifies manifest/config independently of the exact accepted daemon ID before saving archives', async () => {
   const metadata = fixture(), calls = [];
-  let corrupt = image => image, badManifest = false;
+  let corrupt = image => image, badManifest = false, metadataRole;
   const inspectManifest = async (repository, digest) => {
     calls.push(['manifest', repository, digest]);
     const row = metadata.images[repository.endsWith('wizard') ? 'wizard' : 'controller'];
@@ -351,8 +357,13 @@ test('image preparation verifies manifest/config independently of the exact acce
     if (args[0] === 'image' && args[1] === 'inspect') {
       const role = args.at(-1).includes('wizard') ? 'wizard' : 'controller';
       const row = metadata.images[role];
+      metadataRole = role;
+      const build = {version:metadata.version, revision:metadata.source.revision, createdAt:buildTime, buildId:'31'};
       return JSON.stringify([corrupt({Id: row.imageId, Os: 'linux', Architecture: 'amd64', RepoDigests: ['docker.io/' + row.reference],
-        Config: {Labels: {'org.opencontainers.image.revision': metadata.source[role === 'controller' ? 'revision' : 'wizardRevision'],
+        Config: {Labels: {
+          ...(metadata.source.sourceLayout ? candidateBuildLabels(build) : {
+            'org.opencontainers.image.revision': metadata.source[role === 'controller' ? 'revision' : 'wizardRevision'],
+          }),
           'org.system-bootstrapper.test-job': '31', 'org.system-bootstrapper.source-revision': metadata.source.revision}}})]);
     }
     return '';
@@ -364,6 +375,12 @@ test('image preparation verifies manifest/config independently of the exact acce
     calls.length = 0;
     const result = await invoke();
     assert.equal(result.images.previousController.id, metadata.images.controller.imageId);
+    if (metadata.source.sourceLayout) {
+      const build = {version:metadata.version, revision:metadata.source.revision, createdAt:buildTime, buildId:'31'};
+      assert.deepEqual(result.buildMetadata, {controller:build,wizard:build});
+    } else {
+      assert.equal(result.buildMetadata, undefined);
+    }
     assert.equal(calls.filter(args => args[0] === 'image' && args[1] === 'save').length, 2);
     assert.deepEqual(calls[0], ['manifest', 'example/system', id('1')]);
     assert.equal(calls[1][0], 'pull');
@@ -376,6 +393,17 @@ test('image preparation verifies manifest/config independently of the exact acce
     corrupt = image => { change(image); return image; };
     await assert.rejects(invoke(), /image-identity-mismatch/);
   }
+  metadata.source = fixture(true).source;
+  for (const [name, value] of [
+    ['org.opencontainers.image.version', '0.0.0'], ['org.system-bootstrapper.build-id', '32'],
+    ['org.opencontainers.image.created', '2026-01-02T00:00:00.000Z'],
+  ]) {
+    corrupt = image => {
+      if (metadataRole === 'wizard') image.Config.Labels[name] = value;
+      return image;
+    };
+    await assert.rejects(invoke(), /previous-public-build-metadata-mismatch/);
+  }
   corrupt = image => image; badManifest = true; calls.length = 0;
   await assert.rejects(invoke(), /manifest-identity-mismatch/);
   assert.equal(calls.some(args => args[0] === 'pull'), false);
@@ -384,6 +412,68 @@ test('image preparation verifies manifest/config independently of the exact acce
   }
   await assert.rejects(invoke(async () => { throw Error('private upstream body'); }), /^Error: previous-public-manifest-verification-failed$/);
 });
+test('released layout probe distinguishes the historical refusal from the nested predecessor resource API', () => {
+  const {runInNewContext} = require('node:vm');
+  const {releasedLayoutProbe} = require('../e2e/prebuilt-layout');
+  const target = '/fixture/source', versions = {'/system/VERSION':'2.1.0', [target + '/VERSION']:'2.1.1'};
+  const checked = [];
+  const layout = {
+    checkoutLayout(root) {
+      checked.push(['layout',root]);
+      if (root !== '/system') throw Error('unsupported-checkout-layout-version');
+      return 'native';
+    },
+    hasNestedSource(root) { checked.push(['nested',root]); return true; },
+    checkoutResource(root, relative) {
+      const file = relative === 'package.json' ? 'apps/bootstrapper/package.json' : 'infrastructure/releases/upgrade-paths.json';
+      return root + '/' + file;
+    },
+  };
+  const probe = (from,to,key,missing) => {
+    const outputs = [];
+    const resolve = name => {
+      if (name === 'node:assert/strict') return assert;
+      if (name === '/system/dist/common/runtime/checkoutLayout') return layout;
+      assert.equal(name,'node:fs');
+      return { readFileSync: file => versions[file], statSync: file => ({isFile:()=>file !== missing}) };
+    };
+    runInNewContext('(' + releasedLayoutProbe.toString() + ')(...args)',
+      {args:[target,from,to,key],require:resolve,process:{stdout:{write:value=>outputs.push(value)}}});
+    return outputs;
+  };
+  assert.deepEqual(probe('2.1.0','2.1.1',layoutEvidenceKey(fixture(true))),['releasedLayoutCompatible']);
+  assert.deepEqual(checked,[['layout','/system'],['nested','/system'],['nested',target]]);
+  assert.throws(() => probe('2.1.0','2.1.1','releasedLayoutCompatible', target + '/infrastructure/releases/upgrade-paths.json'));
+  versions['/system/VERSION'] = '2.0.1';
+  versions[target + '/VERSION'] = '2.1.0';
+  assert.deepEqual(probe('2.0.1','2.1.0',layoutEvidenceKey(fixture(false))),['releasedLayoutRefused']);
+});
+
+test('modern predecessor routes match accepted image metadata and refuse a stale successor or index', async () => {
+  const {verifyPredecessorRoutes} = require('../e2e/routed-build-metadata');
+  const metadata = fixture(true);
+  const build = {version:'2.1.0', revision:metadata.source.revision, createdAt:buildTime, buildId:'31'};
+  const routes = {'/controller-runtime.json':JSON.stringify({version:build.version}),
+    '/wizard-build.json':JSON.stringify(build)};
+  const candidate = {url:'https://sync.candidate.test', spec:{publicUpgrade:{metadata,buildMetadata:{controller:build,wizard:build}}},
+    request:async (url,options) => {
+      assert.equal(new URL(url).hostname, 'wizard.candidate.test');
+      assert.equal(options.headers.Host,'wizard.candidate.test');
+      return {status:200,body:routes[new URL(url).pathname]};
+    },
+    inner:async () => assert.fail('The predecessor exposes native JSON.')};
+  assert.deepEqual(await verifyPredecessorRoutes(candidate), {controllerVersion:'2.1.0',wizard:build});
+  routes['/controller-runtime.json'] = JSON.stringify({version:'2.1.1'});
+  await assert.rejects(verifyPredecessorRoutes(candidate), /routed-controller-version-mismatch/);
+  routes['/controller-runtime.json'] = JSON.stringify({version:'2.1.0'});
+  routes['/wizard-build.json'] = '<html>legacy fallback</html>';
+  await assert.rejects(verifyPredecessorRoutes(candidate), /routed-wizard-build-metadata-unavailable/);
+  routes['/wizard-build.json'] = JSON.stringify({...build, buildId:'32'});
+  await assert.rejects(verifyPredecessorRoutes(candidate), /wizard-build-output-mismatch/);
+  delete candidate.spec.publicUpgrade.buildMetadata;
+  await assert.rejects(verifyPredecessorRoutes(candidate), /previous-public-build-metadata-required/);
+});
+
 test('future publication config digests come from verified saved archive bytes in either Docker layout', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'public-upgrade-config-'));
   try {
@@ -587,11 +677,15 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
   let selected = [id('5'), id('6')], working = {...files}, phase = 'planned', controller = 'not-started', interrupt = false;
   let postBackup = {state: 'available-on-request'}, independentFirstFailure;
   const targetSource = 'e'.repeat(40);
-  const wizardBuild = {version: '2.1.0', revision: targetSource, buildId: '42', createdAt: '2026-01-01T00:00:00.000Z'};
+  const wizardBuild = {version:edge.to, revision:targetSource, buildId:'42', createdAt:buildTime};
+  const previousBuild = {version:edge.from, revision:metadata.source.revision, buildId:'31', createdAt:buildTime};
   const candidate = {id: 'f'.repeat(24), spec: {sourceRevision: targetSource, sourceTree: '7'.repeat(40),
     sourceLayout: 'system-monorepo-v2', wizardSourceTree: '8'.repeat(40), ciIdentity: {projectId: 5, pipelineId: 31, candidateJobId: 42},
-    restore: {base: '/recovered-data/platform'}, publicUpgrade: {metadata, edge}, images: {candidate: {id: id('5')}, wizard: {id: id('6')}, nginx: {id: id('7')}}},
-    evidence: {}, stage: async (_name, action) => action(), call: async () => {}, inner: async args => {
+    restore: {base: '/recovered-data/platform'},
+    publicUpgrade: {metadata, edge, ...(modernEdge ? {buildMetadata:{controller:previousBuild,wizard:previousBuild}} : {})},
+    images: {candidate: {id: id('5')}, wizard: {id: id('6')}, nginx: {id: id('7')}}},
+    evidence: {}, stage: async (name, action) => { assert.equal(name,edge.requiredStage); return action(); },
+    call: async () => {}, inner: async args => {
       if (args[0] === 'inspect') {
         assert.deepEqual(args, ['inspect', 'system_web_1']);
         return JSON.stringify([{Name: '/system_web_1', Id: 'd'.repeat(64), Image: id('7'),
@@ -601,7 +695,7 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
       assert.deepEqual(args, ['restart', 'system_bootstrapper_1']);
       return '';
     }};
-  const native = {layoutHandoff: {releasedLayoutRefused: true, checkoutHydrated: true, freshSelectionVerified: true,
+  const native = {layoutHandoff: {[layoutEvidenceKey(metadata)]:true, checkoutHydrated:true, freshSelectionVerified:true,
     packageSha256: 'd'.repeat(64)}, createCredential: async () => {}, initialize: async () => { events.push('initialize'); selected = [id('3'), id('4')]; },
     cli: async (operation, confirmation) => {
       events.push(operation);
@@ -660,9 +754,10 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
   const visibleVersions=[];
   const dependencies = {configuration: async () => working, native,
     routedMetadata: {verifyRoutedBuild: async () => {
-      visibleVersions.push('target'); return {controllerVersion: '2.1.0', wizard: wizardBuild};
+      visibleVersions.push('target'); return {controllerVersion:edge.to, wizard:wizardBuild};
     }, verifyPredecessorRoutes: async () => {
-      visibleVersions.push('predecessor'); return {indexSha256: '1'.repeat(64)};
+      visibleVersions.push('predecessor');
+      return modernEdge ? {controllerVersion:edge.from, wizard:previousBuild} : {indexSha256:'1'.repeat(64)};
     }},
     storage: {attach: async () => events.push('backup-attached'), detach: async () => events.push('backup-detached')}, baseline: {Image: id('5')},
     verify: async (web, images) => {
@@ -689,6 +784,16 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
       ['predecessor', 'successor', 'paired-rollback', 'restarted', 'recovered']);
     assert.equal(candidate.evidence.routedMetadata.observations[0].sourceRevision, metadata.source.revision);
     assert.equal(candidate.evidence.routedMetadata.observations[1].sourceRevision, targetSource);
+    if (modernEdge) {
+      assert.equal(candidate.evidence.publicUpgrade.fromCandidateJobId, 31);
+      assert.equal(candidate.evidence.publicUpgrade.fromImageCreatedAt, buildTime);
+      for (const index of [0,2,3]) {
+        const observation = candidate.evidence.routedMetadata.observations[index];
+        assert.equal(observation.controllerVersion, edge.from);
+        assert.deepEqual(observation.wizard, previousBuild);
+        assert.equal(observation.indexSha256, undefined);
+      }
+    }
     assert.deepEqual(candidate.evidence.prebuiltLayout, native.layoutHandoff);
     for (const proof of ['guidedPlanVerified', 'guidedCredentialRevoked', 'guidedPostBackupVerified',
       'guidedPostBackupFailureSeparated']) assert.equal(candidate.evidence.publicUpgrade[proof], true);

@@ -50,6 +50,17 @@ for(const override of [{firstAccess:false},{cleanupVerified:false},{packageJobId
   {packageSha256:'missing'},{wizardManifestDigest:'latest'},{sourceLayout:'system-monorepo-v1'}]) {
   assert.equal(fresh.sanitize({...freshProof,...override}),undefined);
 }
+const prebuiltProof={freshSelectionVerified:true,checkoutHydrated:true,packageSha256:hash,
+  sourceRevision:freshProof.sourceRevision,pipelineId:freshProof.pipelineId,packageJobId:freshProof.packageJobId};
+const sanitizedLayout=prebuiltLayout=>recover({runId:freshRunId,resources:[],results:[],evidence:{prebuiltLayout}})
+  .evidence?.prebuiltLayout;
+for(const key of ['releasedLayoutRefused','releasedLayoutCompatible']) {
+  const proof={...prebuiltProof,[key]:true};
+  assert.deepEqual(sanitizedLayout({...proof,privateResponse:'discard'}),proof);
+}
+assert.equal(sanitizedLayout({...prebuiltProof,releasedLayoutRefused:true,releasedLayoutCompatible:true}),undefined);
+assert.equal(sanitizedLayout({...prebuiltProof,releasedLayoutCompatible:true,packageJobId:0}),undefined);
+
 const spec={daemonImage:'docker:29-dind@sha256:'+hash,example,images:Object.fromEntries(
   ['candidate','wizard','gitlab','runner','nginx'].map(name=>[name,{id:'sha256:'+hash,archive:path.resolve(name+'.tar')}]))};
 const config=configuration(example,{root:'root-secret',user:'test-user',password:'sync-secret'});
