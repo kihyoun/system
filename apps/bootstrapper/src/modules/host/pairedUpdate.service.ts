@@ -560,6 +560,7 @@ export class PairedUpdateService {
     );
     context.acquire(locked ? String(state.leaseOperation) : undefined);
     let failed = true;
+    let failure: { error: unknown } | undefined;
     try {
       const assertJournal = () =>
         ensure(
@@ -593,27 +594,42 @@ export class PairedUpdateService {
         ensure(state.wizard, 'retained-images-require-paired-rollback');
         context.pairedBaseline(baseline, state);
         await context.rollbackServices(baseline, state);
-        let loading = false;
         const restored = await this.images.restoreRetained(
           input.retainedImages.directory,
           input.retainedImages.descriptors,
           { controller: record(state.previousController), wizard: record(state.previousWizard) },
-          (args, timeout) => {
-            if (!loading && args[0] === 'image' && args[1] === 'load') {
-              // Archive validation can refuse without changing the operation.
-              // Before the first Docker mutation, publish who owns recovery,
-              // even if the caller never gets a result from the image load.
-              assertOperationActive(input.signal);
-              assertJournal();
-              verifyConfiguration();
-              state.leaseOperation = context.operation();
-              state.phase = 'rollback-started';
-              context.critical();
-              save(filename, state);
-              loading = true;
+          (args, timeout) => context.docker(args, timeout),
+          () => {
+            // Archive validation can refuse without changing the operation.
+            // Publish ownership before the first mutation, even when the
+            // initiating process never gets a result from that image load.
+            assertOperationActive(input.signal);
+            assertJournal();
+            verifyConfiguration();
+            const leaseOperation = context.operation();
+
+            if (state.phase !== 'rollback-started' || state.leaseOperation !== leaseOperation) {
+              const start = { ...state, leaseOperation, phase: 'rollback-started' };
+              try {
+                save(filename, start);
+              } catch (error) {
+                let unchanged = false;
+                try {
+                  unchanged = readPrivateInput(filename).equals(initial);
+                } catch {
+                  // An unreadable journal cannot prove that publication failed.
+                }
+
+                if (!unchanged) {
+                  context.critical();
+                }
+
+                throw error;
+              }
+              Object.assign(state, start);
             }
 
-            return context.docker(args, timeout);
+            context.critical();
           },
         );
         ensure(
@@ -729,8 +745,23 @@ export class PairedUpdateService {
       );
       failed = false;
       return result;
+    } catch (error) {
+      failure = { error };
+      throw error;
     } finally {
-      context.finish(failed);
+      try {
+        context.finish(failed);
+      } catch (error) {
+        if (failure) {
+          throw new AggregateError(
+            [failure.error, error],
+            'controller-rollback-and-lease-settlement-failed',
+            { cause: failure.error },
+          );
+        }
+
+        throw error;
+      }
     }
   }
 }

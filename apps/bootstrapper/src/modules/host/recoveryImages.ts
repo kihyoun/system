@@ -47,6 +47,7 @@ export class RecoveryImageService {
     descriptors: Record<string, unknown>,
     expected: Record<string, Record<string, unknown>>,
     command: (args: string[], timeout: number) => Promise<string>,
+    beforeFirstLoad?: () => void,
   ): Promise<Record<string, Record<string, unknown>>> {
     requireValue(
       Object.keys(descriptors).sort().join(',') === Object.keys(expected).sort().join(','),
@@ -58,6 +59,7 @@ export class RecoveryImageService {
       requireValue(Array.isArray(rows) && rows.length === 1, 'unexpected-image-inspection');
       return record(rows[0]);
     };
+    let begin = beforeFirstLoad;
     for (const [role, selected] of Object.entries(expected)) {
       const row = record(descriptors[role]),
         relative = String(row.file),
@@ -81,13 +83,15 @@ export class RecoveryImageService {
           fileSha(filename) === row.sha256,
         'previous-image-archive-changed',
       );
+      const reference = String(selected.originalReference ?? selected.reference);
+      const alias = retainedRecoveryAlias(reference, row.imageId as string, row.sha256);
+      begin?.();
+      begin = undefined;
       await command(['image', 'load', '--input', filename], 600);
       requireValue(
         (await inspect(row.imageId)).Id === selected.imageId,
         'loaded-image-id-mismatch',
       );
-      const reference = String(selected.originalReference ?? selected.reference);
-      const alias = retainedRecoveryAlias(reference, row.imageId as string, row.sha256);
       const found = (
         await command(['image', 'ls', '--filter', 'reference=' + alias, '--format', '{{.ID}}'], 300)
       ).trim();
