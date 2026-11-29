@@ -369,3 +369,279 @@ test('an issued token remains visibly unsettled until explicit reconciliation ve
   assert.equal(f.service.inspect(f.opts.directory).state, 'revoked');
   assert.equal(f.calls.filter(([verb]) => verb === 'POST').length, 1);
 });
+
+async function nativePublicRecovery(runtime, root, request) {
+  const fs = require('node:fs'), path = require('node:path');
+  const assert = require('node:assert/strict'), crypto = require('node:crypto');
+  const { ControllerLeaseService } = require(runtime + '/controllerLease.service');
+  const { ControllerRollbackSequenceService } = require(runtime + '/controllerRollbackSequence.service');
+  const { PairedUpdateService } = require(runtime + '/pairedUpdate.service');
+  const { PublicUpgradeService } = require(runtime + '/publicUpgrade.service');
+  const { UpgradeLifecycleService } = require(runtime + '/upgradeLifecycle.service');
+  const { RecoveryImageService } = require(runtime + '/recoveryImages');
+  const { PublicUpgradeTransportService } = require(path.join(runtime, '../testing/publicUpgradeTransport.service'));
+  const names = ['system_bootstrapper_1', 'system_wizard_1'];
+  const state = path.join(root, 'configuration');
+  const checkpoint = path.join(root, 'recovery/controller-updates/guided-selected');
+  const fixture = path.join(root, 'transport');
+  const journal = path.join(checkpoint, 'operation.json');
+  const trace = event => fs.appendFileSync(path.join(root, 'native-trace.jsonl'), JSON.stringify(event) + '\n');
+  const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const config = { _root: root, _main: path.join(state, '.docker.env') };
+  const images = new Map();
+  const recovery = read(path.join(checkpoint, 'baseline-before.json')).selectedImages;
+  const after = read(path.join(root, 'fixture-selected.json'));
+  const active = () => fs.existsSync(path.join(fixture, 'compose-ran'));
+  const current = name => ({
+    Id: (name === names[1] ? '2' : active() ? '3' : '4').repeat(64),
+    Image: (active() ? recovery : after)[name].imageId,
+    Config: {Labels:{'com.docker.compose.project':'system',
+      'com.docker.compose.service': name === names[0] ? 'bootstrapper' : 'wizard'}},
+    State: { Running: active() || !fs.existsSync(path.join(fixture, 'stopped')) },
+  });
+  const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+
+  const runner = { run(command, argv) {
+    assert.equal(command, 'docker');
+    assert.deepEqual(argv.slice(0, 3), ['--host=unix:///var/run/docker.sock', 'image', 'inspect']);
+    return JSON.stringify([{ Id: images.get(argv[3]) }]);
+  } };
+  const lease = new ControllerLeaseService();
+  const context = {
+    config, operation: () => lease.operation,
+    acquire: operation => operation ? lease.adopt({root}, operation) : lease.acquire({root}),
+    finish: failed => lease.finish(failed),
+    critical: () => { lease.critical = true; },
+    pairedBaseline() {},
+    rollbackServices: () => Object.fromEntries(names.map(name => [name, current(name)])),
+    inspect: name => current(name === names[1] ? names[1] : names[0]),
+    reload() {},
+    async docker(args, _timeout, _stdin, reference) {
+      if (args[0] === 'image') {
+        if (args[1] === 'load') {
+          const owner = read(path.join(state, '.gitlab-upgrade-lock/controller-owner.json'));
+          trace({action:'image-load', phase:read(journal).phase, owner:owner.operation,
+            journalOwner:read(journal).leaseOperation});
+          const role = path.basename(args[3]).includes('-a-') ? names[0] : names[1];
+          if (fs.existsSync(path.join(fixture, 'fail-image-prefix-once'))) {
+            fs.unlinkSync(path.join(fixture, 'fail-image-prefix-once'));
+            throw Error('fixture-early-retained-image-load-failed');
+          }
+          assert.equal(fs.readFileSync(args[3], 'utf8'), role + '\n');
+          const id = recovery[role].imageId;
+          images.set(id, id);
+          return '';
+        }
+        if (args[1] === 'inspect') return JSON.stringify([{Id:images.get(args[2])}]);
+        if (args[1] === 'ls') return '';
+        assert.equal(args[1], 'tag');
+        images.set(args[3], images.get(args[2]));
+        return '';
+      }
+      if (args[0] === 'compose') {
+        trace({action:'compose',phase:read(journal).phase, alias:/^system-bootstrapper-recovery:/.test(reference)});
+        const transport = new PublicUpgradeTransportService();
+        const result = await transport.docker('docker', args, {
+          ...process.env, SYSTEM_PUBLIC_UPGRADE_FIXTURE: fixture, BOOTSTRAPPER_IMAGE: reference,
+        });
+        if (result.status) throw Error('fixture-native-compose-' + result.status);
+        return '';
+      }
+      if (args[0] === 'stop') fs.writeFileSync(path.join(fixture, 'stopped'), '');
+      else assert.equal(args[0], 'update');
+      return '';
+    },
+    services: () => Object.fromEntries(names.map(name => [name, current(name)])),
+    waitReady: () => {
+      assert(active());
+      assert.equal(read(journal).recoveredConfigurationSha256, sha(fs.readFileSync(config._main)));
+      return { passed: true };
+    },
+  };
+  const paired = new PairedUpdateService(runner, { verifyCheckout: () => {} },
+    { manifestAbsent: () => {} }, { context: () => context }, {},
+    new RecoveryImageService(runner), {}, {}, new ControllerRollbackSequenceService({}));
+  const publicUpgrade = new PublicUpgradeService({ rootUser: () => true, environment: {} },
+    { settings: () => config }, {}, {}, {}, {}, {}, paired, {}, {},
+    new UpgradeLifecycleService(), {}, {}, {}, {});
+  try {
+    const result = await publicUpgrade.execute({ ...request,
+      ...(request.operation === 'recover' ? { gitlabRead: {} } : {}),
+    });
+    process.stdout.write(JSON.stringify(result));
+  } finally {
+    lease.detach();
+  }
+}
+
+function nativeGuidedRecovery(t, f, plan, failure) {
+  const { execFileSync } = require('node:child_process');
+  const fixtures = path.join(f.root, 'transport'), checkpoint = path.join(f.root, 'recovery/controller-updates/guided-selected');
+  const before = path.join(checkpoint, 'main-before.env');
+  const journal = path.join(checkpoint, 'operation.json');
+  mkdir(fixtures); mkdir(checkpoint);
+  privateFile(path.join(f.root, 'VERSION'), plan.edge.to + '\n');
+  mkdir(path.join(f.state, '.projects.env'));
+  mkdir(path.join(f.root, 'host/letsencrypt'));
+  mkdir(path.join(plan.pairedDirectory, 'images'));
+  const cube = fs.readFileSync(path.join(__dirname, '../../infrastructure/system/.docker.env.example'), 'utf8').slice(0, 1184);
+  const container = 'system_bootstrapper_1', wizard = 'system_wizard_1';
+  const previousController = { reference:'docker.io/example/controller@sha256:'+'1'.repeat(64),
+    imageId:'sha256:'+'5'.repeat(64), restartPolicy:{Name:'no'} };
+  const previousWizard = { reference:'docker.io/example/wizard@sha256:'+'2'.repeat(64), imageId:'sha256:'+'6'.repeat(64) };
+  const currentController = { ...previousController, imageId:'sha256:'+'7'.repeat(64) };
+  const currentWizard = { ...previousWizard, imageId:'sha256:'+'8'.repeat(64) };
+  const original = cube + "\nexport BOOTSTRAPPER_IMAGE='" + previousController.reference + "'\n" +
+    "export WIZARD_IMAGE='" + previousWizard.reference + "'\n";
+  const upgraded = original + '# candidate configuration\n';
+  privateFile(before,original); privateFile(path.join(f.state,'.docker.env'),upgraded);
+  const stat = fs.statSync(before);
+  const earlier = '9'.repeat(32);
+  privateFile(journal,body({
+    format:'system-public-controller-update-v1',phase:'completed',leaseOperation:earlier,
+    completedAt:'2026-01-01T00:00:00.000Z',databaseRewound:false,otherServiceImagesPreserved:true,
+    configurationChangedOnlyReleaseImages:true,
+    release:{sourceRevision:revision}, wizard:currentWizard,controller:currentController,previousController,previousWizard,
+    configurationBeforeSha256:sha(original),configurationAfterSha256:sha(upgraded),
+    configurationMetadata:{mode:stat.mode&0o777,uid:stat.uid,gid:stat.gid}}));
+  privateFile(path.join(f.root,'fixture-selected.json'),body({[container]:currentController,[wizard]:currentWizard}));
+  privateFile(path.join(checkpoint,'baseline-before.json'),body({
+    selectedImages:{[container]:previousController,[wizard]:previousWizard},
+    configurationFiles:{'configuration/.docker.env':sha(original)},
+  }));
+  privateFile(path.join(plan.pairedDirectory,'operation.json'),body({format:'system-public-upgrade-operation-v1',phase:'completed'}));
+  const descriptors={};
+  for(const [role,selected,name,letter] of [
+    ['controller',previousController,container,'a'],['wizard',previousWizard,wizard,'b'],
+  ]){
+    const file='images/controller-'+letter+'-aaaa.tar.gz', content=name+'\n';
+    privateFile(path.join(plan.pairedDirectory,file),content);
+    descriptors[role]={file,imageId:selected.imageId,sha256:sha(content)};
+  }
+  privateFile(path.join(plan.pairedDirectory,'previous-images.json'),body(descriptors));
+  if (failure === 'changed-archive') {
+    privateFile(path.join(plan.pairedDirectory, descriptors.controller.file), 'changed fixture archive\n');
+  }
+  privateFile(path.join(fixtures,'images.tsv'),
+    previousController.reference.replace(/^docker.io\//, '') + '\t' + previousController.imageId + '\tprevious\n' +
+    previousWizard.reference.replace(/^docker.io\//, '') + '\t' + previousWizard.imageId + '\tprevious\n');
+  privateFile(path.join(fixtures,'offline-recovery'),'previous transport disabled\n');
+  const compose = path.join(fixtures,'docker-compose.native');
+  fs.writeFileSync(compose,'#!'+process.execPath+'\nrequire("node:fs").writeFileSync('+
+    JSON.stringify(path.join(fixtures,'compose-ran'))+', "owned fixture");\n',{mode:0o700});
+  // Keep the exact real Compose one-shot for the late scenario; the early
+  // failure represents the unobserved prefix before that condition can run.
+  privateFile(path.join(fixtures,failure),'one-shot\n');
+  const runtime = path.resolve(__dirname,'../../apps/bootstrapper/dist/modules/host');
+  t.mock.method(f.service.paired,'execute',request=>{
+    const portable={...request,signal:undefined,gitlabRead:undefined,progress:undefined};
+    const worker='('+nativePublicRecovery.toString()+')(process.argv[1],process.argv[2],JSON.parse(process.argv[3]))'+
+      '.catch(error=>{process.stderr.write(error.message);process.exitCode=1;});';
+    try {
+      return JSON.parse(execFileSync(process.execPath,['-e',worker,runtime,f.root,JSON.stringify(portable)],
+        {encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe']}));
+    } catch(error) {
+      if (!error.status) throw error;
+      throw Error(String(error.stderr).trim().split('\n').at(-1));
+    }
+  });
+  return {
+    journal, earlier, descriptors, previousController, previousWizard, fixtures,
+    trace: path.join(f.root, 'native-trace.jsonl'),
+    owners: [
+      'configuration/.gitlab-upgrade-lock',
+      'configuration/.storage-operation-lock',
+      'host/letsencrypt/.system-bootstrapper-certificate-lock',
+      'configuration/.projects.env/.wizard.env.environments.lock',
+    ].map(name => path.join(f.root, name, 'controller-owner.json')),
+  };
+}
+
+for (const [label, failure, expected] of [
+  ['retained image prefix','fail-image-prefix-once','fixture-early-retained-image-load-failed'],
+  ['native Compose one-shot','fail-recovery-once','fixture-native-compose-88'],
+]) test('guided recovery resumes a real native journal after '+label+' interruption', async t => {
+  if (process.getuid() !== 0) {
+    t.skip('requires namespace root for private controller configuration');
+    return;
+  }
+  const f = fixture(t, false);
+  const plan = await f.service.execute(f.input);
+  await f.service.execute(apply(f,plan));
+  const native = nativeGuidedRecovery(t,f,plan,failure);
+  const recover = {...apply(f,plan),operation:'recover-paired'};
+  await assert.rejects(f.service.execute(recover),{message:expected});
+  const read = file => JSON.parse(fs.readFileSync(file,'utf8'));
+  const first = read(native.journal);
+  const owners = native.owners.map(file => fs.existsSync(file) ? read(file) : undefined);
+  assert(!fs.existsSync(path.join(native.fixtures, failure)));
+  assert(!fs.existsSync(path.join(native.fixtures, 'compose-ran')));
+  assert.equal((await f.service.execute({...f.input,operation:'status'})).phase,'paired-recovery-started');
+  if (failure === 'fail-recovery-once') {
+    const foreign = native.owners.at(-1);
+    const originalOwner = fs.readFileSync(foreign);
+    const replacement = body({ ...JSON.parse(originalOwner), operation: 'e'.repeat(32) });
+    privateFile(foreign, replacement);
+    const commandsBefore = fs.readFileSync(native.trace);
+    await assert.rejects(f.service.execute(recover), /controller-recovery-lease-ownership-mismatch/);
+    assert.equal(fs.readFileSync(foreign, 'utf8'), replacement);
+    assert.deepEqual(fs.readFileSync(native.trace), commandsBefore);
+    assert.deepEqual(read(native.journal), first);
+    privateFile(foreign, originalOwner);
+  }
+  const retry = await f.service.execute(recover).catch(error => ({error:error.message}));
+  assert.deepEqual({nativePhase:first.phase,leaseMatches:owners.every(owner =>
+    owner?.operation===first.leaseOperation && owner.storageLease==='live-v1'),
+    guidedOutcome:retry.phase??retry.error},
+  {nativePhase:'rollback-started',leaseMatches:true,guidedOutcome:'paired-rolled-back'});
+  assert.notEqual(first.leaseOperation,native.earlier);
+  const settled = read(native.journal);
+  assert.equal(settled.phase,'rolled-back');
+  assert.equal(settled.databaseRewound,false);
+  assert.equal(settled.leaseOperation,first.leaseOperation);
+  assert(native.owners.every(file => !fs.existsSync(path.dirname(file))));
+  const retained = read(path.join(f.state,'.release-images.recovered.json'));
+  const { retainedRecoveryAlias } = require('../../apps/bootstrapper/dist/modules/host/recoveryImages');
+  const runtime = fs.readFileSync(path.join(f.state,'.docker.env'), 'utf8');
+  for (const [role, previous, key] of [
+    ['controller',native.previousController,'BOOTSTRAPPER_IMAGE'],
+    ['wizard',native.previousWizard,'WIZARD_IMAGE'],
+  ]) {
+    const reference = retainedRecoveryAlias(previous.reference, previous.imageId, native.descriptors[role].sha256);
+    assert.equal(retained.images[role].imageId, previous.imageId);
+    assert.equal(retained.images[role].reference, reference);
+    assert(runtime.includes('export ' + key + "='" + reference + "'"));
+  }
+  assert.equal(retained.configurationSha256, sha(runtime));
+  const commands = fs.readFileSync(native.trace,'utf8').trim().split('\n').map(JSON.parse);
+  if (failure === 'fail-image-prefix-once') {
+    const firstLoad = commands.find(event => event.action === 'image-load');
+    assert.equal(firstLoad.phase, 'rollback-started');
+    assert.equal(firstLoad.owner, firstLoad.journalOwner);
+  }
+  const compose = commands.filter(event => event.action === 'compose');
+  assert.equal(compose.length, failure === 'fail-recovery-once' ? 2 : 1);
+  assert(compose.every(event => event.phase === 'rollback-started' && event.alias));
+  assert.equal((await f.service.execute(recover)).phase, 'paired-rolled-back');
+  assert.equal((await f.service.execute({...f.input,operation:'status'})).phase, 'paired-rolled-back');
+  assert.deepEqual(fs.readFileSync(native.trace,'utf8').trim().split('\n').map(JSON.parse),commands);
+});
+
+test('guided recovery retains indeterminate intent after a nonmutating retained archive refusal', async t => {
+  if (process.getuid() !== 0) {
+    t.skip('requires namespace root for private controller configuration');
+    return;
+  }
+  const f = fixture(t, false);
+  const plan = await f.service.execute(f.input);
+  await f.service.execute(apply(f, plan));
+  const native = nativeGuidedRecovery(t, f, plan, 'changed-archive');
+  const recovery = {...apply(f, plan), operation: 'recover-paired'};
+  const prior = fs.readFileSync(native.journal);
+  await assert.rejects(f.service.execute(recovery), /previous-image-archive-changed/);
+  assert.deepEqual(fs.readFileSync(native.journal), prior);
+  assert(native.owners.every(file => !fs.existsSync(path.dirname(file))));
+  assert.equal((await f.service.execute({...f.input,operation:'status'})).phase, 'paired-recovery-started');
+  await assert.rejects(f.service.execute(recovery), /guided-paired-recovery-unconfirmed/);
+  assert(!fs.existsSync(native.trace), 'no daemon mutation is authorized');
+});
