@@ -232,6 +232,15 @@ approved plan hash and `--confirm-checkpoint CHECKPOINT_SHA256` to apply the
 independently verified cold rollback. The GitLab recovery restores the cold
 data before starting its previous image. Keep both checkpoints available.
 
+If GitLab is still starting after a backup, wait until an authenticated read
+succeeds. Check the credential receipt and reconcile any outstanding credential
+before retrying. The guide records the paired recovery attempt once it has the
+read credential. Before loading the first verified recovery image, the native
+updater records which operation owns the rollback. After an interruption, use
+`--operation recover-paired` with the same plan hash. If the guide reports
+`guided-paired-recovery-unconfirmed`, preserve the checkpoint, operation journal
+and lease records so the last confirmed step can be inspected.
+
 After runtime verification, the result reports the upgrade and post-upgrade
 backup independently. Omit `--post-backup-file` in the plan to defer the backup,
 or create or retry it later with `--operation backup`, the approved plan hash
