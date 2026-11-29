@@ -1,4 +1,4 @@
-import { cancellationPort } from './operationCancellation';
+import { assertOperationActive, cancellationPort } from './operationCancellation';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -546,7 +546,8 @@ export class PairedUpdateService {
     },
   ): Promise<Row> {
     const { checkpoint } = input,
-      state = this.status(input.config, checkpoint);
+      filename = path.join(checkpoint, 'operation.json'),
+      { bytes: initial, state } = this.checkpointJournal(input.config, checkpoint);
     this.source.verifyCheckout(state.release, input.checkout);
     ensure(
       !['rolled-back', 'rolled-back-stopped'].includes(String(state.phase)) &&
@@ -560,13 +561,60 @@ export class PairedUpdateService {
     context.acquire(locked ? String(state.leaseOperation) : undefined);
     let failed = true;
     try {
+      const assertJournal = () =>
+        ensure(
+          readPrivateInput(filename).equals(initial),
+          'controller-rollback-checkpoint-changed',
+        );
+      assertJournal();
+      const original = readPrivateInput(path.join(checkpoint, 'main-before.env')),
+        baseline = record(
+          JSON.parse(readPrivateInput(path.join(checkpoint, 'baseline-before.json')).toString()),
+        ),
+        selection = state.releaseSelection as ReleaseSelection | undefined;
+      const verifyConfiguration = () =>
+        ensure(
+          bytesSha(original) === state.configurationBeforeSha256 &&
+            [
+              state.configurationBeforeSha256,
+              state.configurationAfterSha256,
+              state.recoveredConfigurationSha256,
+            ].includes(bytesSha(fs.readFileSync(context.config._main))),
+          'controller-rollback-configuration-changed',
+        );
+      verifyConfiguration();
+
+      if (selection) {
+        this.selections.verify(context.config._main, selection, true);
+        this.selections.verifyCheckpoint(checkpoint, selection);
+      }
+
       if (input.retainedImages) {
         ensure(state.wizard, 'retained-images-require-paired-rollback');
+        context.pairedBaseline(baseline, state);
+        await context.rollbackServices(baseline, state);
+        let loading = false;
         const restored = await this.images.restoreRetained(
           input.retainedImages.directory,
           input.retainedImages.descriptors,
           { controller: record(state.previousController), wizard: record(state.previousWizard) },
-          (args, timeout) => context.docker(args, timeout),
+          (args, timeout) => {
+            if (!loading && args[0] === 'image' && args[1] === 'load') {
+              // Archive validation can refuse without changing the operation.
+              // Before the first Docker mutation, publish who owns recovery,
+              // even if the caller never gets a result from the image load.
+              assertOperationActive(input.signal);
+              assertJournal();
+              verifyConfiguration();
+              state.leaseOperation = context.operation();
+              state.phase = 'rollback-started';
+              context.critical();
+              save(filename, state);
+              loading = true;
+            }
+
+            return context.docker(args, timeout);
+          },
         );
         ensure(
           !state.recoveredImages || isDeepStrictEqual(state.recoveredImages, restored),
@@ -575,10 +623,6 @@ export class PairedUpdateService {
         state.recoveredImages = restored;
       }
 
-      const original = readPrivateInput(path.join(checkpoint, 'main-before.env')),
-        baseline = record(
-          JSON.parse(readPrivateInput(path.join(checkpoint, 'baseline-before.json')).toString()),
-        );
       let before = original;
 
       if (state.recoveredImages) {
@@ -595,21 +639,7 @@ export class PairedUpdateService {
         state.recoveredConfigurationSha256 = bytesSha(before);
       }
 
-      ensure(
-        bytesSha(original) === state.configurationBeforeSha256 &&
-          [
-            state.configurationBeforeSha256,
-            state.configurationAfterSha256,
-            state.recoveredConfigurationSha256,
-          ].includes(bytesSha(fs.readFileSync(context.config._main))),
-        'controller-rollback-configuration-changed',
-      );
-      const selection = state.releaseSelection as ReleaseSelection | undefined;
-
-      if (selection) {
-        this.selections.verify(context.config._main, selection, true);
-        this.selections.verifyCheckpoint(checkpoint, selection);
-      }
+      verifyConfiguration();
 
       if (state.recoveredImages) {
         for (const [role, key, name] of [
@@ -632,8 +662,12 @@ export class PairedUpdateService {
           'previous-controller-image-unavailable-or-retargeted',
         );
       }
-      context.pairedBaseline(baseline, state);
-      await context.rollbackServices(baseline, state);
+
+      if (!input.retainedImages) {
+        context.pairedBaseline(baseline, state);
+        await context.rollbackServices(baseline, state);
+      }
+
       const result = await this.rollbacks.run(
         {
           record: state,
@@ -646,7 +680,7 @@ export class PairedUpdateService {
         },
         cancellationPort(
           {
-            journal: (value) => save(path.join(checkpoint, 'operation.json'), value),
+            journal: (value) => save(filename, value),
             mainSha: () => bytesSha(fs.readFileSync(context.config._main)),
             pairedBaseline: (value) => context.pairedBaseline(value, state),
             verifySelection: (checkpointed) => {
