@@ -52,7 +52,7 @@ docker run --rm --network none --read-only --tmpfs /tmp:exec \
 ```
 
 This uses the runtime's actual temporary filesystem, without Docker access or live state.
-Build the root backend package before running the compatibility commands. Runner
+Build the Bootstrapper package before running the compatibility commands. Runner
 setup shares the persistent controller lease; an inherited upgrade must supply
 its exact operation identity and remain the live ancestor of the runner command.
 
@@ -68,7 +68,7 @@ If the old token cannot be recovered, explicitly rotate the exact runner ID in
 the prepared controller mount namespace:
 
 ```sh
-node dist/modules/lifecycle/entry.js runner-rotate "$PWD" RUNNER_ID ROTATION_OPERATION
+node apps/bootstrapper/dist/modules/lifecycle/entry.js runner-rotate "$PWD" RUNNER_ID ROTATION_OPERATION
 ```
 
 Replace `RUNNER_ID` with the existing instance runner's numeric ID and
@@ -81,14 +81,14 @@ containers, resets the token once, updates the private receipt, manager tokens a
 main configuration, and leaves managers stopped. Schedule this operation when
 jobs may be interrupted. It preserves the runner record, configuration fields and
 manager system IDs; it does not unregister managers. Restart through
-`node dist/modules/lifecycle/entry.js runner-start "$PWD" main` after success.
+`node apps/bootstrapper/dist/modules/lifecycle/entry.js runner-start "$PWD" main` after success.
 
 An interrupted request retains its exact Docker exec ID and private response
 files. For a normally returned failure without a retained startup barrier, repeat the
 same operation. If the startup barrier was retained after interruption, use:
 
 ```sh
-node dist/modules/lifecycle/entry.js runner-reconcile "$PWD" STARTUP_OPERATION ROTATION_OPERATION
+node apps/bootstrapper/dist/modules/lifecycle/entry.js runner-reconcile "$PWD" STARTUP_OPERATION ROTATION_OPERATION
 ```
 
 `STARTUP_OPERATION` is `startup-` followed by the operation from the private

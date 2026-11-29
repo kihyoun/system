@@ -1,9 +1,9 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {ResourceCollectorService,quantity,pair,number,summary,role,runnerSettings}=require('../../../dist/modules/resources/collector.service');
-const {ObservationProcess,ObservationFailure}=require('../../../dist/modules/resources/process');
-const {ResourceBenchmarkService,inputManifest}=require('../../../dist/modules/resources/benchmark.service');
-const {WindowsResourceService}=require('../../../dist/modules/resources/windows.service');
+const {ResourceCollectorService,quantity,pair,number,summary,role,runnerSettings}=require('../../../apps/bootstrapper/dist/modules/resources/collector.service');
+const {ObservationProcess,ObservationFailure}=require('../../../apps/bootstrapper/dist/modules/resources/process');
+const {ResourceBenchmarkService,inputManifest}=require('../../../apps/bootstrapper/dist/modules/resources/benchmark.service');
+const {WindowsResourceService}=require('../../../apps/bootstrapper/dist/modules/resources/windows.service');
 const root=path.resolve(__dirname,'../../..');
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function directory(t){const value=fs.mkdtempSync(path.join(os.tmpdir(),'resources-offline-'));t.after(()=>fs.rmSync(value,{recursive:true,force:true}));return value;}
@@ -19,7 +19,7 @@ class FixtureCollector extends ResourceCollectorService{
  }
 }
 test('passive metrics retain sanitized schema, inventory bounds, literal units and incomplete coverage',async()=>{
- const {NestFactory}=require('../../../node_modules/@nestjs/core'),{ResourcesModule}=require('../../../dist/modules/resources/resources.module');
+ const {NestFactory}=require('../../../apps/bootstrapper/node_modules/@nestjs/core'),{ResourcesModule}=require('../../../apps/bootstrapper/dist/modules/resources/resources.module');
  const app=await NestFactory.createApplicationContext(ResourcesModule,{logger:false});assert(app.get(ResourceCollectorService));await app.close();
  assert.equal(quantity('1.5GiB'),1610612736);assert.deepEqual(pair('1kB / 2KiB'),[1000,2048]);
  for(const value of ['NaN','Infinity','-1','SECRET','0x10',null,{},'']){assert.equal(number(value),null);assert.equal(quantity(value),null);}
@@ -33,7 +33,26 @@ test('passive metrics retain sanitized schema, inventory bounds, literal units a
 test('bounded command transport redacts errors, bounds both streams and kills only owned descendants on timeout/cancellation',async t=>{
  const transport=new ObservationProcess(),subject=new ResourceCollectorService(transport),folder=directory(t);
  subject.deadline=performance.now()+3000;assert.equal(await subject.run(['/nonexistent/SECRET'],'fixture'),null);assert.deepEqual(subject.unavailable,['fixture:command-unavailable']);subject.deadline=0;assert.equal(await subject.run(['never-start'],'expired'),null);assert(subject.unavailable.includes('expired:sample-budget'));
- assert.equal(await transport.run([process.execPath,'-e','console.log("metric");console.error("SECRET")'],3000),'metric\n');
+ const stdout = [], stderr = [];
+ const text = await transport.run([process.execPath, '-e',
+   'process.stdout.write("metric\\r\\nmore\\r");process.stderr.write("SECRET")'], 3000, undefined, chunk => {
+   (chunk.includes('SECRET') ? stderr : stdout).push(Buffer.from(chunk));
+ });
+ assert.equal(text, 'metric\nmore\n');
+ assert.equal(Buffer.concat(stdout).toString(), 'metric\r\nmore\r');
+ assert.equal(Buffer.concat(stderr).toString(), 'SECRET');
+ await assert.rejects(transport.run([process.execPath, '-e', 'process.stderr.write("SECRET");process.exitCode=3'], 3000),
+   error => error instanceof ObservationFailure && error.message === 'command-unavailable');
+ await assert.rejects(transport.run([process.execPath, '-e', 'process.stdout.write("metric")'], 3000, undefined,
+   () => { throw Error('SECRET'); }), error => error.message === 'command-unavailable');
+ const alreadyAborted = AbortSignal.abort();
+ await assert.rejects(transport.run(['/nonexistent/SECRET'], 3000, alreadyAborted), error => error.message === 'cancelled');
+ let observedBytes = 0;
+ const maximum = await transport.run([process.execPath, '-e',
+   'process.stdout.write("x".repeat(1000000));process.stderr.write("y".repeat(1000000))'], 3000,
+   undefined, chunk => { observedBytes += chunk.length; });
+ assert.equal(maximum.length, 1000000);
+ assert.equal(observedBytes, 2000000);
  for(const stream of ['stdout','stderr','combined']){const program=stream==='combined'?'process.stdout.write("x".repeat(1100000));process.stderr.write("x".repeat(1100000));setInterval(()=>{},1000)':`process.${stream}.write('x'.repeat(2100000));setInterval(()=>{},1000)`;await assert.rejects(transport.run([process.execPath,'-e',program],3000),error=>error instanceof ObservationFailure&&error.reason==='output-limit');}
  for(const cancel of [false,true]){
   const marker=path.join(folder,cancel?'cancelled-survived':'timeout-survived'),pidfile=marker+'.pid';
@@ -44,6 +63,54 @@ test('bounded command transport redacts errors, bounds both streams and kills on
   if(cancel){for(let i=0;i<100&&!fs.existsSync(pidfile);i++)await wait(10);assert(fs.existsSync(pidfile));abort.abort();}
   await failure;assert(performance.now()-started<2000);await wait(1250);assert(!fs.existsSync(marker));
  }
+});
+test('Windows compatibility adapters target only their spawned PID trees', async t => {
+ const { EventEmitter } = require('node:events');
+ const { PassThrough } = require('node:stream');
+ const native = require('node:child_process');
+ const { startTransport } = require('../../../apps/bootstrapper/dist/modules/mirror/transport');
+ const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+ Object.defineProperty(process, 'platform', { value: 'win32' });
+ t.after(() => Object.defineProperty(process, 'platform', platform));
+
+ const probe = Object.assign(new EventEmitter(), { pid: 101, stdout: new PassThrough(), stderr: new PassThrough() });
+ const git = Object.assign(new EventEmitter(), { pid: 202 });
+ const taskkill = Object.assign(new EventEmitter(), { kill() {} });
+ const killedTrees = [], directSignals = [];
+ t.mock.method(process, 'kill', (pid, signal) => { directSignals.push([pid, signal]); return true; });
+ t.mock.method(native, 'spawn', (binary, args, options) => {
+   if (binary === 'synthetic-probe') {
+     assert.deepEqual(options.stdio, ['ignore', 'pipe', 'pipe']);
+     return probe;
+   }
+   if (binary === 'git') {
+     assert.equal(options.stdio, 'ignore');
+     return git;
+   }
+   assert.equal(path.basename(binary), 'taskkill.exe');
+   assert.equal(options.stdio, 'ignore');
+   killedTrees.push(args);
+   return taskkill;
+ });
+ t.mock.method(native, 'spawnSync', (binary, args, options) => {
+   assert.equal(path.basename(binary), 'taskkill.exe');
+   assert.equal(options.timeout, 5000);
+   killedTrees.push(args);
+   return { status: 0 };
+ });
+
+ const abort = new AbortController();
+ const observation = new ObservationProcess().run(['synthetic-probe'], 10000, abort.signal);
+ const rejected = assert.rejects(observation, error => error.reason === 'cancelled');
+ abort.abort();
+ probe.emit('close', null);
+ taskkill.emit('close', 0);
+ await rejected;
+ const mirror = startTransport(['--version']);
+ mirror.cancel();
+ assert.equal(await mirror.done, 124);
+ assert.deepEqual(killedTrees, [['/PID', '101', '/T', '/F'], ['/PID', '202', '/T', '/F']]);
+ assert.deepEqual(directSignals, [[101, 'SIGKILL']]);
 });
 test('local cgroup reads require matching daemon identity and reject unrelated PID namespace',t=>{
  const folder=directory(t),proc=path.join(folder,'proc'),groups=path.join(folder,'cgroups');fs.mkdirSync(path.join(proc,'1'),{recursive:true});fs.mkdirSync(groups);fs.writeFileSync(path.join(proc,'1/cgroup'),'0::/unrelated\n');

@@ -1,27 +1,29 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto');
-const {UpgradePrerequisiteService}=require('../../dist/modules/host/upgradePrerequisite.service');
-const {validateUpgradeGraph,upgradePath}=require('../../dist/modules/host/upgradeGraph');
-const {releaseLayout}=require('../../dist/common/runtime/checkoutLayout');
-const security=require('../../config/gitlab/security-release.json');
+const {UpgradePrerequisiteService}=require('../../apps/bootstrapper/dist/modules/host/upgradePrerequisite.service');
+const {validateUpgradeGraph,upgradePath}=require('../../apps/bootstrapper/dist/modules/host/upgradeGraph');
+const {releaseLayout}=require('../../apps/bootstrapper/dist/common/runtime/checkoutLayout');
+const security=require('../../infrastructure/gitlab/security-release.json');
 const id=n=>'sha256:'+n.repeat(64),sha=b=>crypto.createHash('sha256').update(b).digest('hex');
 test('database transition declares native prerequisite without preservation claims',()=>{
- const graph=require('../../config/releases/upgrade-paths.json');validateUpgradeGraph(graph);
+ const graph=require('../../infrastructure/releases/upgrade-paths.json');validateUpgradeGraph(graph);
  const edge=graph.transitions.find(e=>e.to==='2.0.0');assert.equal(edge.from,'1.2.0');assert.equal(edge.databaseMigration,true);assert.equal(edge.serviceImagesPreserved,false);
- for(const mutate of [e=>e.serviceImagesPreserved=true,e=>delete e.gitlabPrerequisite,e=>e.gitlabPrerequisite.toVersion='19.7.0']){const bad=structuredClone(graph);mutate(bad.transitions.at(-1));assert.throws(()=>validateUpgradeGraph(bad));}
+ for(const mutate of [e=>e.serviceImagesPreserved=true,e=>delete e.gitlabPrerequisite,e=>e.gitlabPrerequisite.toVersion='19.7.0']){const bad=structuredClone(graph);mutate(bad.transitions.find(e=>e.from===edge.from&&e.to===edge.to));assert.throws(()=>validateUpgradeGraph(bad));}
 });
-test('current patch release has one explicitly tested direct predecessor and preserves historical edges',()=>{
- const graph=require('../../config/releases/upgrade-paths.json');validateUpgradeGraph(graph);
+test('current release has one explicitly tested direct predecessor and preserves historical edges',()=>{
+ const graph=require('../../infrastructure/releases/upgrade-paths.json');validateUpgradeGraph(graph);
  const current=fs.readFileSync(path.join(__dirname,'../../VERSION'),'utf8').trim();
- assert.equal(current,'2.0.1');
- assert.equal(require('../../package.json').version,current);
- assert.equal(require('../../package-lock.json').version,current);
- assert.equal(require('../../package-lock.json').packages[''].version,current);
+ assert.equal(current,'2.1.0');
+ assert.equal(require('../../apps/bootstrapper/package.json').version,current);
+ assert.equal(require('../../apps/bootstrapper/package-lock.json').version,current);
+ assert.equal(require('../../apps/bootstrapper/package-lock.json').packages[''].version,current);
  const incoming=graph.transitions.filter(e=>e.to===current);assert.equal(incoming.length,1);
- const old=graph.transitions.find(e=>e.from==='1.2.0'&&e.to==='2.0.0');
- assert.deepEqual(incoming[0],{...old,to:current,requiredStage:'public-release-upgrade-1-2-0-to-2-0-1'});
- assert.deepEqual(upgradePath(graph,'1.2.0',current).transitions,incoming);
- assert.deepEqual(upgradePath(graph,'1.1.3',current).transitions.map(e=>e.to),['1.2.0',current]);
+ const historical=graph.transitions.find(e=>e.from==='1.2.0'&&e.to==='2.0.1');
+ assert.equal(historical.databaseMigration,true);assert.equal(historical.requiredStage,'public-release-upgrade-1-2-0-to-2-0-1');
+ assert.deepEqual(incoming[0],{...graph.transitions[0],from:'2.0.1',to:current,requiredStage:'public-release-upgrade-2-0-1-to-2-1-0'});
+ assert.deepEqual(upgradePath(graph,'1.2.0',current).transitions,[historical,...incoming]);
+ assert.deepEqual(upgradePath(graph,'2.0.1',current).transitions,incoming);
+ assert.deepEqual(upgradePath(graph,'1.1.3',current).transitions.map(e=>e.to),['1.2.0','2.0.1',current]);
  assert.equal(upgradePath(graph,'2.0.0',current).status,'unsupported');
  assert.equal(releaseLayout('1.2.0'),'historical');assert.equal(releaseLayout('2.0.0'),'native');
  assert.equal(releaseLayout(current),'native');assert.equal(releaseLayout('2.0.2'),undefined);

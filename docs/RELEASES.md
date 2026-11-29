@@ -31,13 +31,15 @@ Each stable release provides:
 - `quickstart.sh`, bound to that release tag, and `release-notes.md`.
 
 The public manifest format remains `system-accepted-release-v1`. Releases from the
-shared repository explicitly declare `sourceLayout: system-monorepo-v1` and the
+shared repository explicitly declare `sourceLayout: system-monorepo-v2` and the
 exact `wizardSourceTree`. Historical releases record the separate Wizard gitlink.
 All data comes from the accepted same-pipeline candidate, Docker Hub publication
 and matching source-publication evidence. Raw internal receipts, private registry URLs,
 configuration, Seeds, credentials and operating logs are not release assets.
 Metadata and checksum are both obtained from the trusted GitHub release; their
 checksum detects inconsistent transfer, not an independent signing identity.
+
+The verifier also accepts `system-monorepo-v1` for releases with the regular Wizard tree at `wizard/`. The v2 layout binds the tree at `apps/wizard/`.
 
 Example retrieval for an explicitly selected version:
 
@@ -64,10 +66,9 @@ Wizard submodule contents; they are not a complete recursive checkout. Retained
 Wizard release refs make the pinned gitlink publicly retrievable without changing
 the Wizard default branch.
 
-For 2.0.0 and later shared-source releases, check out the exact recorded System
-revision. Wizard is an ordinary directory in that commit: compare
-`git rev-parse HEAD:wizard` with the recorded Wizard tree. No separate Wizard clone, source
-publication or submodule initialization is needed for this layout.
+For shared-source releases, check out the exact recorded System revision. Compare
+the reported `wizardSourceTree` with `git rev-parse HEAD:wizard` for
+`system-monorepo-v1` or `git rev-parse HEAD:apps/wizard` for `system-monorepo-v2`.
 
 Install a fresh host using [Quickstart](QUICKSTART.md), which prepares its runtime.
 For the explicit path, complete [host runtime preparation](../Prepare-Host.md#prepare-the-host-operations-runtime)
@@ -79,6 +80,27 @@ alone do not preserve image payloads: retain verified image archives or make sur
 public/private registries remain recoverable for the required recovery period.
 
 ## Trusted publication and retry behavior
+
+The protected default-branch pipeline reads `VERSION` from the accepted commit.
+It publishes both tested images under `vMAJOR.MINOR.PATCH` and the existing
+`sha-<commit>-job-<candidate-job>` tag. For example, a release with `VERSION`
+equal to `2.1.0` uses `systembootstrapper/system:v2.1.0` and
+`systembootstrapper/wizard:v2.1.0` in the official repositories. Installation,
+upgrade and recovery use the manifest digests in the accepted release metadata.
+Existing public releases retain their original tags.
+
+Run `system-bootstrapper runtime-version` on the installed host to see the
+semantic version from the active Controller image. An unavailable version is
+reported as `null`. The Wizard footer also shows its own build revision and
+UTC build time. The CLI package identifies itself with `system-bootstrapper --version`.
+
+The two repositories are checked for conflicting tags before the first push.
+A retry finishes missing tags after verifying any tags already present. A new
+candidate with a different digest needs a new reviewed version. GitLab serializes
+the project's publishers. On both destination repositories, protect semantic
+and candidate tags against writers outside this project with the immutable-tag
+pattern `^(v[0-9]+\.[0-9]+\.[0-9]+|sha-[a-f0-9]{40}-job-[0-9]+)$`.
+See [Docker Hub tag mutability settings](https://docs.docker.com/docker-hub/repos/manage/hub-images/immutable-tags/).
 
 The required component, browser, candidate image and disposable platform checks,
 reviewed merge, post-merge checks, public image copy and source mirror remain in
@@ -113,7 +135,162 @@ Keep both tokens unavailable to untrusted MR code and outside the checkout and
 artifact paths. Missing credentials fail closed. No existing mirror SSH key is
 assumed to be a usable API token. Public metadata never embeds these credentials.
 
+## GitLab operational artifact retention
+
+Use the [cleanup guide](operations/cleanup.md) to preview which internal job
+artifacts and candidate registry tags are eligible for removal. Cleanup protects
+the latest verified public release, current development, active jobs,
+publication retries and recorded recovery dependencies. It requires evidence
+from the selected project before removing anything. GitLab manages when deleted
+registry blobs actually release disk space.
+
+Before a scheduled Harvest, preview source-project retention with
+`system-bootstrapper cleanup --scope artifacts,registry --dry-run`. Review
+the eligible artifacts and tags and the reported protected recovery dependencies.
+Run the same command with `--apply` during the chosen maintenance window.
+GitLab reclaims eligible data on its own storage schedule. A subsequent Seed
+captures the resulting state. Historical Seed generations retain their original
+contents and remain independently verifiable.
+
+### GitLab cleanup access
+
+Ordinary CI jobs use their GitLab job token to read job state. Grant
+`READ_JOBS` through the project's fine-grained job-token permissions where
+supported. When GitLab cannot confirm a prior job's state, cleanup retains its
+resources.
+
+### Protected maintenance setup
+
+1. Select the source project by its numeric GitLab ID and run from its reviewed
+   default-branch checkout. Provide `SYSTEM_CLEANUP_GITLAB_API` as the GitLab
+   HTTPS API base including `/api/v4`, and
+   `SYSTEM_CLEANUP_GITLAB_PROJECT_PATH` as its namespace and project, such as
+   `example/platform`.
+2. Set `GITHUB_RELEASE_REPOSITORY` to the public publisher's `owner/repository`.
+   Create a GitLab project access token with the project's Maintainer role and
+   `api` scope. For host use, put it in a private regular file readable only by
+   the cleanup user and set `SYSTEM_CLEANUP_GITLAB_TOKEN_FILE` to its absolute
+   path.
+3. Record dependencies on internal images and CI receipts from staged
+   promotion, active environments, verified recovery checkpoints and operator
+   investigations. Use an empty array for a field only after reviewing its
+   dependencies. For host use, set `SYSTEM_CLEANUP_RETAIN_FILE` to the absolute
+   path of a private regular file containing a manifest like this one.
+
+   ```json
+   {
+     "format": "system-ci-retention-v1",
+     "projectId": 123,
+     "revisions": [],
+     "pipelineIds": [],
+     "jobIds": [],
+     "digests": []
+   }
+   ```
+
+   Use numeric pipeline and job IDs, full System commit IDs, and
+   `sha256:<digest>` image manifest digests. Maintain this file alongside the
+   corresponding recovery and promotion records. Keep the dependency file
+   synchronized with changes to those operations. Review the dry run before
+   starting manual deletion.
+4. For GitLab CI, create the protected, masked and hidden variables
+   `SYSTEM_CLEANUP_GITLAB_TOKEN` and `SYSTEM_CLEANUP_RETAIN_JSON` with type
+   **Variable**, disabled expansion and exact environment scope
+   `operational-retention`. Store the project token and compact, single-line
+   manifest respectively. Keep debug tracing and service debug logging
+   disabled. Select one input transport per job. A runner that supplies both
+   inputs through private files can continue to use the two absolute file
+   selectors. File selectors require private permissions on the supplied files.
+5. Use an authorized, protected default-branch push or schedule. The job first
+   verifies the token and inventories artifacts and registry tags in a strict
+   dry run. Both inventories must be available for the apply command to start.
+   Apply repeats inventory and revalidates identity and dependencies before
+   removal. The job publishes separate `manual-dry-run-JOB_ID.json` and
+   `manual-JOB_ID.json` reports. For post-publication cleanup, the job follows
+   the enabled publication jobs so the new Current and its dependencies are
+   visible. Restrict who can start maintenance and update retained dependencies.
+
 ## Upgrade and rollback
+
+### Guided native upgrade
+
+The direct predecessor for 2.1.0 is the published 2.0.1 release. Use the
+verified 2.1.0 CLI with the 2.1.0 checkout while the 2.0.1 controller
+continues to run. Follow [the staging procedure](../Prepare-Host.md#stage-210-while-201-is-running)
+and use its `A_NODE`, `TARGET_CLI`, and `TARGET_CHECKOUT` in the commands
+below. This transition replaces the controller and Wizard and
+preserves the selected GitLab and Runner images. Installations on 1.2.0
+must complete the published 2.0.1 transition first. An installation on 2.0.0
+has no declared path to 2.1.0. The target must supply its accepted predecessor
+evidence before a plan can proceed.
+
+The guide resolves the published release and recovery evidence, plans any
+declared GitLab prerequisite, and records the exact inputs in a private directory under
+`PERSISTENT_DIR/recovery/guided-upgrades`. Select new ZIP filenames on the
+configured Seed filesystem and reserve a maintenance window.
+
+```sh
+"$A_NODE" "$TARGET_CLI" upgrade guided \
+  --checkout "$TARGET_CHECKOUT" --persistence-env /etc/system-bootstrapper/persistence.env \
+  --plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/next-release \
+  --target 2.1.0 --backup-file /mnt/backup/configuration-before.zip \
+  --post-backup-file /mnt/backup/configuration-after.zip
+```
+
+Review the returned plan and its `confirmPlanSha256`. Apply only that approved
+transition. A GitLab migration first creates and verifies a protected
+configuration-and-Seed pair. It then retains and verifies the independent
+GitLab cold rollback checkpoint. Once the new GitLab runtime is verified, the
+guide computes the paired controller/Wizard plan against that runtime. The
+paired updater retains its own matching pair and previous images. Leave space
+for the second ZIP and its paired Seed.
+
+```sh
+"$A_NODE" "$TARGET_CLI" upgrade guided --operation apply \
+  --checkout "$TARGET_CHECKOUT" --persistence-env /etc/system-bootstrapper/persistence.env \
+  --plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/next-release \
+  --confirm-plan REVIEWED_PLAN_SHA256
+```
+
+The guide uses the installed GitLab automation authority initialized by
+`gitlab-credentials`. It obtains a short-lived `read_api` credential for instance
+readiness and data checks. The owner of the automation account needs instance
+read visibility for runner managers and the sampled records. The guide keeps
+only issuance and revocation evidence on disk and verifies revocation when
+the read scope ends. [GitLab access-token scopes](https://docs.gitlab.com/security/tokens/access_token_scopes/)
+
+Use the same staged CLI, checkout, persistence selector and plan directory with
+`--operation status` to inspect progress after an interruption. Its GitLab
+recovery details include the retained checkpoint SHA-256 when available. For a credential
+receipt still marked requested or issued, use `--operation recover-credential`
+and provide the approved plan hash if planning had completed. A lost response
+requires exact GitLab ownership and revocation evidence before another temporary
+credential can be issued. If the guide stopped before producing a plan, inspect
+its retained directory and select a new directory for a fresh plan.
+
+Use `--operation recover-paired` with the approved plan hash to restore the
+controller/Wizard boundary. It preserves the already-migrated GitLab database.
+Once the paired boundary is settled, use `--operation recover-gitlab` with the
+approved plan hash and `--confirm-checkpoint CHECKPOINT_SHA256` to apply the
+independently verified cold rollback. The GitLab recovery restores the cold
+data before starting its previous image. Keep both checkpoints available.
+
+If GitLab is still starting after a backup, wait until an authenticated read
+succeeds. Check the credential receipt and reconcile any outstanding credential
+before retrying. The guide records the paired recovery attempt once it has the
+read credential. Before loading the first verified recovery image, the native
+updater records which operation owns the rollback. After an interruption, use
+`--operation recover-paired` with the same plan hash. If the guide reports
+`guided-paired-recovery-unconfirmed`, preserve the checkpoint, operation journal
+and lease records so the last confirmed step can be inspected.
+
+After runtime verification, the result reports the upgrade and post-upgrade
+backup independently. Omit `--post-backup-file` in the plan to defer the backup,
+or create or retry it later with `--operation backup`, the approved plan hash
+and a new `--post-backup-file`. A failed backup leaves the verified release
+result intact. Inspect any unconfirmed backup operation before retrying.
+
+### Earlier release procedures
 
 Publication never upgrades an existing installation. Quickstart remains the
 fresh-install path; rerunning it or pulling Git is not an upgrade. The Wizard
@@ -287,7 +464,7 @@ HTTPS and its reviewed publication workflow. Hashes establish a consistent
 publication; a checksum alongside its payload is not an independent signature.
 No consumer check disables the publisher's native merge or acceptance gates.
 
-Maintain `config/releases/upgrade-paths.json` with each supported release. Add only
+Maintain `infrastructure/releases/upgrade-paths.json` with each supported release. Add only
 explicitly exercised ascending edges, prerequisites, ordered steps and the named
 candidate stage; preserve mandatory intermediate releases. The CLI and offline
 Wizard bundle use this same metadata. Export the Docs bundle, review English,

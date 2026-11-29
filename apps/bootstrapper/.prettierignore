@@ -1,0 +1,3 @@
+# Exact System Cube signature and CLI presentation bytes.
+/src/common/configurationSignature.ts
+/src/cli/presentation.ts

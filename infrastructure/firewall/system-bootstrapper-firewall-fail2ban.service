@@ -1,0 +1,20 @@
+# Managed by System Bootstrapper firewall v1
+[Unit]
+Description=System Bootstrapper scoped SSH authentication detection
+After=system-bootstrapper-firewall.service
+Requires=system-bootstrapper-firewall.service
+RequiresMountsFor=@STATE@
+
+[Service]
+Type=simple
+RuntimeDirectory=system-bootstrapper-firewall
+RuntimeDirectoryMode=0700
+Environment=TZ=UTC
+ExecStart=/usr/bin/fail2ban-server -f -x -c @FAIL2BAN@ -s @F2B_SOCKET@ -p @F2B_PID@ start
+ExecStop=/usr/bin/fail2ban-client -s @F2B_SOCKET@ stop
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

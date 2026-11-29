@@ -3,10 +3,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { HostLifecycleService } = require('../../dist/modules/host-lifecycle/lifecycle.service');
-const { HostLifecycleModule } = require('../../dist/modules/host-lifecycle/hostLifecycle.module');
-const { HostPersistenceService } = require('../../dist/modules/host-lifecycle/persistence.service');
-const { NestFactory } = require('@nestjs/core');
+const { execFileSync } = require('node:child_process');
+const { HostLifecycleService } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/lifecycle.service');
+const { HostLifecycleModule } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/hostLifecycle.module');
+const { HostPersistenceService } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/persistence.service');
+const { NestFactory } = require('../../apps/bootstrapper/node_modules/@nestjs/core');
 function fixture(t, active = true, failure = false, runtime = {version: '2.0.0', cli: true}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-lifecycle-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -64,8 +65,43 @@ test('host lifecycle Nest context provides shared services without starting host
   } finally { await app.close(); }
 });
 
+test('the storage preflight accepts one visible media bind and refuses a stacked mount', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-media-mountinfo-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const workspace = path.join(root, 'workspace'), media = path.join(workspace, 'media');
+  const data = path.join(media, 'live'), table = path.join(root, 'mountinfo');
+  fs.mkdirSync(media, { recursive: true });
+  const mounts = [
+    '10 0 0:41 / / rw - overlay overlay rw',
+    '11 10 0:42 /workspace ' + workspace + ' rw - ext4 /dev/fixture rw',
+    '12 11 0:43 / ' + media + ' rw - tmpfs tmpfs rw',
+  ];
+  const service = new HostPersistenceService({
+    async run(binary, args) {
+      if (binary === 'mountpoint') {
+        assert.deepEqual(args, ['-q', '--', media]);
+        return '';
+      }
+      if (binary === 'findmnt') {
+        return execFileSync(binary, ['--kernel', '--tab-file', table, ...args], { encoding: 'utf8', timeout: 5000 });
+      }
+      if (binary === 'realpath') return path.resolve(args.at(-1)) + '\n';
+      if (binary === 'stat') return 'tmpfs\n';
+      assert.equal(binary, 'df');
+      return 'Available\n2147483648\n';
+    },
+  });
+  const environment = { PERSISTENCE_MODE: 'volume', PERSISTENT_MOUNT: media, PERSISTENT_DIR: data, PERSISTENCE_CHECK_ONLY: '1' };
+  fs.writeFileSync(table, [...mounts, '13 12 0:43 / ' + media + ' rw - tmpfs tmpfs rw'].join('\n') + '\n');
+  await assert.rejects(service.prepare(environment, 0), { message: 'Persistent storage: mountpoint mismatch.' });
+  assert(!fs.existsSync(data));
+  fs.writeFileSync(table, mounts.join('\n') + '\n');
+  assert.equal((await service.prepare(environment, 0)).PERSISTENT_DIR, data);
+  assert(!fs.existsSync(data));
+});
+
 test('configuration adapter accepts data and refuses execution or cancelled work', async t => {
-  const { readEnvironment } = require('../../dist/modules/host-lifecycle/lifecycle.service');
+  const { readEnvironment } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/lifecycle.service');
   const f = fixture(t), file = path.join(f.root, 'configuration.env');
   const runner = {run(){assert.fail('configuration must not spawn a process');}};
   fs.writeFileSync(file, 'export TEST_VALUE=kept\n');
@@ -76,7 +112,7 @@ test('configuration adapter accepts data and refuses execution or cancelled work
   await assert.rejects(readEnvironment(runner, [file], {}, f.root, abort.signal), /external-command-failed/);
 });
 test('release fallback keeps empty build selector offline and rejects special file modes', t => {
-  const { releaseFallback } = require('../../dist/modules/host-lifecycle/lifecycle.service');
+  const { releaseFallback } = require('../../apps/bootstrapper/dist/modules/host-lifecycle/lifecycle.service');
   const f = fixture(t), file = path.join(f.root, 'release');
   fs.writeFileSync(file, 'BOOTSTRAPPER_IMAGE=docker.io/example/system@sha256:' + 'a'.repeat(64) + '\nWIZARD_IMAGE=docker.io/example/wizard@sha256:' + 'b'.repeat(64) + '\n', { mode: 0o600 });
   assert.equal(releaseFallback(file, { SYSTEM_BOOTSTRAPPER_SKIP_BUILD: '' }).SYSTEM_BOOTSTRAPPER_SKIP_BUILD, '1');

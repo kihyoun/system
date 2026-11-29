@@ -8,7 +8,7 @@ caller; the controller CLI adapters use `/templates`.
 
 The public HTTP configuration API is unchanged. The central
 `system-bootstrapper projects-routing` command and HTTP adapters use the same
-compiled capability module. Public Compose data lives in `config/`; NGINX source
+compiled capability module. Public Compose data lives in `infrastructure/`; NGINX source
 templates live in `templates/nginx/`. Native routing commands resolve process and
 configuration adapters through Nest dependency injection.
 
@@ -32,7 +32,7 @@ the managed deployment helper. Recovery renders only GitLab and registry routes.
 Certificate aliases retain exact-host, ownership, private-key and validity checks.
 Configuration imports retain the exact System Cube and server-owned receipts.
 
-Run `npm run build` at the repository root, then `node --test
+Run `npm --prefix apps/bootstrapper run build` at the repository root, then `node --test
 tests/operations/projects-routing.test.cjs` from the checkout. Existing nginx,
 configuration-impact and Sync import contracts exercise the shared native services
 with disposable files and mocked service transports. These offline checks do not

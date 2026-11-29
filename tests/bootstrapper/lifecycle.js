@@ -1,12 +1,12 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
-const {LifecycleService}=require('../../dist/modules/lifecycle/lifecycle.service');
-const {RootPasswordService}=require('../../dist/modules/lifecycle/rootPassword.service');
-const {RunnerComposeService}=require('../../dist/modules/lifecycle/runnerCompose.service');
-const {RunnerLifecycleService}=require('../../dist/modules/lifecycle/runner.service');
-const {ManagedChildProcess}=require('../../dist/common/runtime/managedChild');
-const {NativeProcessRunner,ProcessFailure}=require('../../dist/common/runtime/process');
-const {LiteralConfiguration}=require('../../dist/modules/projects-routing/ports');
+const {LifecycleService}=require('../../apps/bootstrapper/dist/modules/lifecycle/lifecycle.service');
+const {RootPasswordService}=require('../../apps/bootstrapper/dist/modules/lifecycle/rootPassword.service');
+const {RunnerComposeService}=require('../../apps/bootstrapper/dist/modules/lifecycle/runnerCompose.service');
+const {RunnerLifecycleService}=require('../../apps/bootstrapper/dist/modules/lifecycle/runner.service');
+const {ManagedChildProcess}=require('../../apps/bootstrapper/dist/common/runtime/managedChild');
+const {NativeProcessRunner,ProcessFailure}=require('../../apps/bootstrapper/dist/common/runtime/process');
+const {LiteralConfiguration}=require('../../apps/bootstrapper/dist/modules/projects-routing/ports');
 function fixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'typed-lifecycle-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  for(const folder of ['config/system/.projects.env','state','config/gitlab','wizard','config/gitlab-runner','gitlabConfig','gitlabData','syncTemplates'])fs.mkdirSync(path.join(root,folder),{recursive:true});
@@ -17,15 +17,24 @@ function fixture(t){
  fs.writeFileSync(path.join(root,'config/gitlab/security-release.json'),JSON.stringify({runner:{helperImage:'helper@sha256:'+'a'.repeat(64)}}));
  const read = fs.readFileSync;
  t.mock.method(fs,'readFileSync',(file,...args)=>file==='/proc/self/mountinfo' ? '1 0 0:1 / '+path.join(root,'state')+' rw - tmpfs tmpfs rw\n' : read(file,...args));
- fs.copyFileSync(path.resolve(__dirname,'../../config/gitlab-runner/docker-compose.yml'),path.join(root,'config/gitlab-runner/docker-compose.yml'));
+ fs.copyFileSync(path.resolve(__dirname,'../../infrastructure/gitlab-runner/docker-compose.yml'),path.join(root,'config/gitlab-runner/docker-compose.yml'));
  const calls=[],children={async run(binary,args,options){calls.push({binary,args,options});return args[0]==='inspect'?'127.0.0.2\n':'';}};
  const configuration=new LiteralConfiguration(),routing={run(value){calls.push({route:value.action});}},runners={async runPools(context,action){calls.push({runner:action});}};
  const context={root,state:path.join(root,'state'),environment:{...process.env,SYSTEM_CONFIG_DIR:path.join(root,'state')}};
  const recovery={async recover(options){calls.push({recovery:options});return {state:'available'};}};
  const rootPassword=new RootPasswordService(),publicSettings={publishMounted(state,directory){assert.equal(state,context.state);assert.equal(directory,'/wizard-public');assert(fs.existsSync(path.join(state,'.storage-operation-lock/startup-owner.json')));assert(fs.lstatSync(path.join(root,'config/system/.docker.env')).isSymbolicLink());calls.push({settings:'published'});}};
  const paths=Object.fromEntries(['gitlabConfig','gitlabData','syncTemplates'].map(name=>[name,path.join(root,name)]));
- return {root,calls,children,configuration,routing,runners,recovery,context,service:new LifecycleService(children,configuration,routing,runners,recovery,rootPassword,publicSettings,paths)};
+ return {root,calls,children,configuration,routing,runners,recovery,context,service:new LifecycleService(children,configuration,routing,runners,recovery,rootPassword,publicSettings,paths,async()=>async()=>{})};
 }
+test('first access launches the prebuilt Wizard and Sync proxy with Compose builds disabled',async t=>{
+ const f=fixture(t);
+ fs.rmSync(path.join(f.root,'config/system/.docker.env'));
+ await f.service.wizard(f.context,true);
+ await f.service.sync(f.context,true);
+ const launches=f.calls.filter(call=>call.args?.includes('compose')&&call.args.includes('up'));
+ assert.deepEqual(launches.map(call=>call.args.at(-1)),['wizard','sync']);
+ for(const call of launches){assert(call.args.includes('--no-build'));assert(!call.args.includes('--build'));}
+});
 test('runner failure leaves Wizard startup available, while registry recovery failure prevents downstream writers',async t=>{
  const f=fixture(t);f.runners.runPools=async()=>{f.calls.push({runner:'failed'});throw Error('registration failed');};
  await f.service.intermediate(f.context,true);
@@ -101,7 +110,7 @@ test('managed foreground child has no time limit and cancellation kills only its
 });
 
 test('nested runner lifecycle requires identical upgrade owners and a live ancestor identity',t=>{
- const f=fixture(t),{inheritedUpgrade}=require('../../dist/modules/lifecycle/upgradeLease');
+ const f=fixture(t),{inheritedUpgrade}=require('../../apps/bootstrapper/dist/modules/lifecycle/upgradeLease');
  const operation='b'.repeat(32),owner={format:'system-gitlab-upgrade-lock-v1',operation,pid:process.pid,start:fs.readFileSync('/proc/self/stat','utf8').split(' ').at(21)};
  const files=['.gitlab-upgrade-lock','.storage-operation-lock','.projects.env/.wizard.env.environments.lock'].map(name=>{const directory=path.join(f.context.state,name);fs.mkdirSync(directory,{recursive:true});const file=path.join(directory,'upgrade-owner.json');fs.writeFileSync(file,JSON.stringify(owner));return file;});
  assert.equal(inheritedUpgrade(f.context.state,operation),true);assert.equal(inheritedUpgrade(f.context.state,undefined),false);assert.throws(()=>inheritedUpgrade(f.context.state,'c'.repeat(32)));
@@ -118,10 +127,10 @@ test('verified upgrade children stay in the supervisor process group',async()=>{
 test('native runner entry reuses only the verified parent upgrade lease and leaves every barrier intact',t=>{
  const f=fixture(t),operation='d'.repeat(32),owner={format:'system-gitlab-upgrade-lock-v1',operation,pid:process.pid,start:fs.readFileSync('/proc/self/stat','utf8').split(' ').at(21)};
  const files=['.gitlab-upgrade-lock','.storage-operation-lock','.projects.env/.wizard.env.environments.lock'].map(name=>{const directory=path.join(f.context.state,name);fs.mkdirSync(directory,{recursive:true});const file=path.join(directory,'upgrade-owner.json');fs.writeFileSync(file,JSON.stringify(owner));return file;});
- for(const file of ['docker-compose.yml'])fs.copyFileSync(path.resolve(__dirname,'../../config/gitlab-runner',file),path.join(f.root,'config/gitlab-runner',file));
+ for(const file of ['docker-compose.yml'])fs.copyFileSync(path.resolve(__dirname,'../../infrastructure/gitlab-runner',file),path.join(f.root,'config/gitlab-runner',file));
  fs.mkdirSync(path.join(f.root,'bin'));const marker=path.join(f.root,'called');fs.writeFileSync(path.join(f.root,'bin/docker'),'#!/bin/sh\nprintf called > "$MARKER"\n',{mode:0o755});
  const env={...f.context.environment,PATH:path.join(f.root,'bin')+':'+process.env.PATH,MARKER:marker,SYSTEM_GITLAB_UPGRADE_OPERATION:operation,GITLAB_RUNNER_SCALE:'0',PERSISTENT_DIR:path.join(f.root,'data')};
- const invoke=(extra,action='runner-pool')=>require('node:child_process').spawnSync(process.execPath,[path.resolve(__dirname,'../../dist/cli/main.js'),'lifecycle',action,f.root,'down','runner'],{env:{...env,...extra},encoding:'utf8',timeout:5000});
+ const invoke=(extra,action='runner-pool')=>require('node:child_process').spawnSync(process.execPath,[path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js'),'lifecycle',action,f.root,'down','runner'],{env:{...env,...extra},encoding:'utf8',timeout:5000});
  const good=invoke({});assert.equal(good.status,0,good.stderr);assert(fs.existsSync(marker));for(const file of files)assert.deepEqual(JSON.parse(fs.readFileSync(file)),owner);
  const main=path.join(f.root,'config/system/.docker.env');if(fs.existsSync(main))fs.unlinkSync(main);
  const gitlab=invoke({},'gitlab-start');assert.equal(gitlab.status,0,gitlab.stderr);

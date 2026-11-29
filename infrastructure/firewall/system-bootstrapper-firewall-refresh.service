@@ -1,0 +1,12 @@
+# Managed by System Bootstrapper firewall v1
+[Unit]
+Description=Refresh System Bootstrapper firewall addresses and ban state
+Requires=system-bootstrapper-firewall.service
+After=system-bootstrapper-firewall.service
+RequiresMountsFor=@STATE@
+
+[Service]
+Type=oneshot
+ExecStart=@NODE@ @CLI@ firewall host-refresh --state @STATE@ --checkout @CHECKOUT@
+TimeoutStartSec=120
+NoNewPrivileges=yes

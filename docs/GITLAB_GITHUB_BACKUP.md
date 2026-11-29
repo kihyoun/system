@@ -105,9 +105,9 @@ The development and test path must not need a successful GitHub read to proceed.
 
 ## Helper contract
 
-`node dist/modules/mirror/entry.js ci` runs in a checkout with an `origin`
+`node apps/bootstrapper/dist/modules/mirror/entry.js ci` runs in a checkout with an `origin`
 pointing to the intended primary GitLab project. Prepare the pinned Node runtime
-and compiled root backend package first. The shared `MirrorModule` owns transport,
+and compiled Bootstrapper package first. The shared `MirrorModule` owns transport,
 locking and cleanup through native Git and OpenSSH tools. Configuration comes
 from the protected CI job:
 
@@ -131,7 +131,8 @@ merges reach it; a shell script cannot prove that review took place.
 The helper fetches complete source ancestry, including unshallowing CI clones.
 The runner therefore needs read access to the primary and write access to the
 mapped backup. It changes neither `origin`, the checkout, nor local branches.
-Temporary refs under `refs/system-backup/` are removed on normal exit/signals.
+The helper removes temporary refs under `refs/system-backup/` after confirming
+local transport settlement.
 Those scratch refs are replaceable; the destination branch is never force-pushed.
 
 Each invocation forwards the **same merged commit**, using a normal Git push:
@@ -145,13 +146,14 @@ Each invocation forwards the **same merged commit**, using a normal Git push:
 
 Push explicitly disables inherited `push.followTags`; only the configured
 branch is forwarded. Each fetch/push runs under the Node transport boundary
-with a wall-clock deadline. On Unix it owns a process group, sends TERM and
-then KILL after two seconds even if the leader exited first. On Windows the
-offline fixture targets only its own recorded child PID/tree using `taskkill`.
-Cancellation uses the same tree cleanup. The CI job must retain a finite job
-timeout with runner process cleanup as an outer safety boundary. A deadline
-failure releases the checkout lock; an uncatchable host/process termination
-still requires the interrupted-owner inspection described below.
+with a wall-clock deadline. On Linux, cancellation and deadlines ask the shared
+process runner to terminate the owned group. It sends TERM, escalates to KILL
+after two seconds if needed and confirms group settlement even if the leader
+exits first. Other Unix systems use the platform process-group signals. On
+Windows the offline fixture targets its recorded child PID/tree using `taskkill`.
+Keep a finite CI job timeout with runner process cleanup as an outer safety
+boundary. On Linux, an unconfirmed local transport stops retries and retains
+the checkout lock and temporary refs for inspection.
 
 A checkout-local lock rejects overlapping invocations using the same Git object
 database. An uncatchable termination can leave that lock behind; inspect the
@@ -168,11 +170,10 @@ terminal/credential-manager prompts are disabled and SSH uses BatchMode with
 strict host-key checking. The job must pre-provision verified `known_hosts`;
 unknown keys fail rather than prompt or bypass verification. The core helper
 does not read a private-key variable, print a remote URL or install credentials.
-The CI wrapper reads the selected private key and starts an owned temporary
-SSH agent. That setup must use protected/masked credentials and verified host
-keys; do not enable
-CI debug tracing or echo secrets in surrounding commands. Retain the existing
-protected `GITHUB_SSH_PRIVATE_KEY` identity unless separately authorized.
+The CI wrapper makes private temporary copies of the selected identity and
+verified host keys, then removes those copies. Use protected credentials and
+verified host keys. Keep CI debug tracing disabled and credential values out
+of surrounding commands.
 
 ## Integrate with the selected CI configuration
 
@@ -273,7 +274,7 @@ variables alongside the normal GitHub mirror configuration:
 Use the Wizard repository's authorized publishing identity; a System deploy key
 does not imply access to another repository. The existing independently verified
 GitHub host-key file must also apply to that destination. The wrapper keeps the
-two identities separate and removes its private copies and SSH agent on exit.
+two identities separate and removes its private copies on exit.
 
 `system-bootstrapper wizard-source-publish` reads the exact historical gitlink from the protected
 System default-branch push, obtains it from the same-instance canonical Wizard

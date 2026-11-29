@@ -6,6 +6,11 @@
 /config/system/.projects.env/
 /config/nginx-proxy/.projects/.*.env
 /config/gitlab-runner/.hosts/
+/infrastructure/gitlab/.docker.env
+/infrastructure/system/.docker.env
+/infrastructure/system/.projects.env/
+/infrastructure/nginx-proxy/.projects/.*.env
+/infrastructure/gitlab-runner/.hosts/
 bootstrapper.json
 bootstrapper_initial_root_password
 
@@ -25,3 +30,4 @@ __pycache__/
 # Source-built CI command installation.
 /.ci-cli/
 /.ci-cli-package/
+/.system-ci-scratch/

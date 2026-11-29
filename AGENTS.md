@@ -83,11 +83,11 @@ Change only intended assignments after the signature. Verify the signature and
 an authenticated Fetch response when modifying configuration. Keep the strict
 validator; the MD5 format check is not cryptographic authentication.
 
-Relevant copies are in `src/common/configurationSignature.ts` and `wizard/src/api/Helper.tsx`.
+Relevant copies are in `apps/bootstrapper/src/common/configurationSignature.ts` and `apps/wizard/src/api/Helper.tsx`.
 Configuration validation and routing also live in
-`src/modules/projects-routing/wizardAliases.ts` and
-`src/modules/projects-routing/projectsRouting.service.ts`; lifecycle
-readiness uses `src/modules/lifecycle/lifecycle.service.ts`.
+`apps/bootstrapper/src/modules/projects-routing/wizardAliases.ts` and
+`apps/bootstrapper/src/modules/projects-routing/projectsRouting.service.ts`; lifecycle
+readiness uses `apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts`.
 
 ## Persistence and recovery
 
@@ -117,14 +117,14 @@ readiness uses `src/modules/lifecycle/lifecycle.service.ts`.
 ## Repository-owned initialization and operations
 
 - Put explicitly approved executable scripts outside the NestJS implementation
-  under the top-level `tools/` directory, grouped by purpose (for example,
-  `tools/quickstart/` and `tools/gitlab/`). Document each exception and its caller.
+  under `infrastructure/`, grouped by service (for example,
+  `infrastructure/quickstart/` and `infrastructure/gitlab/`). Document each exception and its caller.
   The allowed bootstrap exceptions are the initial Quickstart before Node is
   available and the minimal official GitLab Rails invocation needed to create
   the first temporary administrator token. Keep token lifecycle, provisioning
   and all subsequent orchestration in shared NestJS services; revoke the
   temporary bootstrap token when its work is complete.
-- Moving legacy scripts into `tools/` does not satisfy their migration. Replace
+- Moving legacy scripts into `infrastructure/` does not satisfy their migration. Replace
   our operational Bash, Python and Ruby logic, including embedded shell programs,
   with shared TypeScript services. Keep native upstream utilities as typed
   subprocess dependencies. Reserved historical recipe artifacts retain their
@@ -184,7 +184,7 @@ that Nest requires a particular domain architecture.
   providers. Avoid global service collections, circular dependencies and
   routine `forwardRef` workarounds. Do not introduce microservices or CQRS merely
   to organize code in this single platform.
-- Keep the NestJS application sources under root `src/`: HTTP adapters in `src/api`, CLI adapters in `src/cli`, capability modules and their services in `src/modules`, and shared runtime infrastructure in `src/common`. Do not retain operational JavaScript compatibility launchers in legacy source directories. React Wizard remains a separate frontend. Keep templates/static configuration outside the application source and explicitly allowed bootstrap exceptions under `tools/`.
+- Keep the NestJS application sources under `apps/bootstrapper/src/`. Within that application, keep HTTP adapters in `src/api`, CLI adapters in `src/cli`, capability modules and their services in `src/modules`, and shared runtime infrastructure in `src/common`. Do not retain operational JavaScript compatibility launchers in legacy source directories. React Wizard remains a separate frontend. Keep templates/static configuration outside the application source and explicitly allowed bootstrap exceptions under `infrastructure/`.
 - Put one blank line between adjacent methods. Preserve that spacing when editing and formatting classes.
 - Use braces for control-flow bodies. Keep `if` bodies on new lines after the opening brace and closing braces on their own line; separate each complete `if` statement from surrounding statements with one blank line, including nested `if` statements. Do not add a padding line solely before an enclosing closing brace. The root ESLint configuration enforces braces, multiline block layout and this spacing throughout the NestJS sources.
 - Use camelCase filenames and conventional suffixes such as `.module.ts`,

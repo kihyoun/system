@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const { test, after } = require('node:test');
-const cli = path.resolve(__dirname, '../../dist/cli/main.js');
+const cli = path.resolve(__dirname, '../../apps/bootstrapper/dist/cli/main.js');
 
 function run(args) {
   return spawnSync(process.execPath, [cli, ...args], {
@@ -28,7 +28,50 @@ test('help and version work without host tools, configuration or services', () =
   assert.match(help.stdout, /--artifact/);
   const version = run(['--version']);
   assert.equal(version.status, 0, version.stderr);
-  assert.equal(version.stdout, require('../../package.json').version + '\n');
+  assert.equal(version.stdout, require('../../apps/bootstrapper/package.json').version + '\n');
+});
+
+test('Backup group help works without resolving an installed host', async () => {
+  const args = ['backup', '--help'];
+  const help = run(args);
+  assert.equal(help.status, 0, help.stderr);
+  assert.equal(help.stderr, '');
+  for (const line of [
+    'system-bootstrapper backup [start] [--wait] [--json]',
+    'system-bootstrapper backup status [ID] [--json]',
+    'system-bootstrapper backup export ID --output /absolute/file.zip [--json]',
+    'system-bootstrapper backup sync ID --destination SSH_ALIAS:TARGET [--json]',
+    'system-bootstrapper backup verify-restore --configuration /absolute/file.zip',
+    '--descriptor /absolute/pair.json --seed /absolute/seed --work-dir /absolute/work',
+    '[--project GROUP/PROJECT --commit SHA] [--json]',
+    '--checkout /absolute/source [--persistence-env /absolute/selector]',
+  ]) {
+    assert(help.stdout.includes(line), line);
+  }
+
+  const { resolveHostArguments } = require('../../apps/bootstrapper/dist/cli/main.js');
+  assert.deepEqual(await resolveHostArguments(args, () => assert.fail('help resolved a host')), args);
+  assert.deepEqual(await resolveHostArguments(['backup'], storage => {
+    assert.equal(storage, false);
+    return { checkout: '/reviewed', persistenceEnv: '/private/persistence.env' };
+  }), ['backup', '--checkout', '/reviewed', '--persistence-env', '/private/persistence.env']);
+
+  const rehearsal = run(['backup', 'verify-restore', '--help']);
+  assert.equal(rehearsal.status, 0, rehearsal.stderr);
+  assert.match(rehearsal.stdout, /verify-restore --configuration .*--descriptor .*--seed .*--work-dir /);
+  const invalid = run(['backup', '--help', '--checkout', '/nonexistent']);
+  assert.equal(invalid.status, 1);
+  assert.equal(invalid.stdout, '');
+});
+
+test('firewall help shows the required reviewed migration plan file', () => {
+  for (const args of [['firewall'], ['firewall', '--help']]) {
+    const help = run(args);
+    assert.equal(help.status, 0, help.stderr);
+    assert.equal(help.stderr, '');
+    assert.match(help.stdout, /firewall migrate --file \/absolute\/migration-plan\.json/);
+    assert.match(help.stdout, /firewall migration-plan/);
+  }
 });
 
 test('bare startup greets the user without starting an operation', () => {
@@ -56,13 +99,13 @@ test('explicit recovery commands require source and image before any native comm
     const result=run(args); assert.equal(result.status,1); assert.equal(result.stdout,'');
     assert.match(result.stderr,/explicit-host-checkout-required|accepted-controller-image-required/);
   }
-  const {parseHostArguments}=require('../../dist/cli/main.js');
+  const {parseHostArguments}=require('../../apps/bootstrapper/dist/cli/main.js');
   assert.deepEqual(parseHostArguments(['restore','--checkout','/source','--image','pin','--check-only','--configuration-backup','/backup.zip']),{
     checkout:'/source',image:'pin',persistenceEnv:'/etc/system-bootstrapper/persistence.env',configurationBackup:'/backup.zip',checkOnly:true,forward:[]
   });
   assert.throws(()=>parseHostArguments(['harvest','--image','one','--image','two']),/duplicate-option/);
   for (const action of ['controller-update','upgrade','recovery','promote','gitlab-upgrade']) {
-    const {resolveHostArguments}=require('../../dist/cli/main.js');await assert.rejects(resolveHostArguments([action],async()=>{throw Error('cli-installation-required');}),/cli-installation-required/);
+    const {resolveHostArguments}=require('../../apps/bootstrapper/dist/cli/main.js');await assert.rejects(resolveHostArguments([action],async()=>{throw Error('cli-installation-required');}),/cli-installation-required/);
     const invalid=run([action,'--checkout','/source','--force']);assert.equal(invalid.status,1);assert.equal(invalid.stdout,'');assert.match(invalid.stderr,/operation-failed/);
   }
 });
@@ -106,10 +149,10 @@ function installationFixture(t, runtimeOnly = false) {
   fs.chmodSync(path.join(data, 'configuration'), 0o700);
   const nodeExecutable = path.join(root, 'node');
   fs.linkSync(fixtureNode(),nodeExecutable);
-  const metadata = require('../../package.json');
+  const metadata = require('../../apps/bootstrapper/package.json');
   fs.writeFileSync(path.join(packageRoot, 'package.json'), JSON.stringify({name: metadata.name, version: metadata.version, bin: metadata.bin}));
   for (const name of ['main.js', 'presentation.js', 'applicationCommands.js'])
-    fs.copyFileSync(path.resolve(__dirname, '../../dist/cli', name), path.join(packageRoot, 'dist/cli', name));
+    fs.copyFileSync(path.resolve(__dirname, '../../apps/bootstrapper/dist/cli', name), path.join(packageRoot, 'dist/cli', name));
   const source = {sourceCommit: 'a'.repeat(40), sourceTree: 'b'.repeat(40), sourceLayout: 'system-monorepo-v1', wizardSourceTree: 'c'.repeat(40)};
   const controller = 'docker.io/example/system@sha256:' + 'd'.repeat(64);
   const persistenceEnv = path.join(privateDirectory, 'persistence.env');
@@ -121,7 +164,7 @@ function installationFixture(t, runtimeOnly = false) {
   const paths = {binding: path.join(privateDirectory, 'cli-installation.json'), command: path.join(commandDirectory, 'system-bootstrapper'), packageRoot, nodeExecutable};
   const calls = [];
   const host = {rootUser: () => true, source(directory) {calls.push(directory); assert([checkout,packageRoot].includes(directory)); return source;}};
-  const {CliInstallationService} = require('../../dist/modules/host-bootstrap/cliInstallation.service');
+  const {CliInstallationService} = require('../../apps/bootstrapper/dist/modules/host-bootstrap/cliInstallation.service');
   const service = new CliInstallationService(host, paths);
   return {root, runtime, packageRoot, checkout, data, persistenceEnv, source, controller, paths, calls, host, service, main, receipt};
 }
@@ -150,7 +193,7 @@ test('installed npm command works in fresh and sudo-style sessions while host se
       env: {PATH: path.dirname(f.paths.command), HOME: '/nonexistent', NO_COLOR: ''},
     });
     assert.equal(result.status, 0, result.stderr);
-    assert(result.stdout.startsWith(f.paths.command + '\n' + require('../../package.json').version + '\n'));
+    assert(result.stdout.startsWith(f.paths.command + '\n' + require('../../apps/bootstrapper/package.json').version + '\n'));
     assert.match(result.stdout, /Usage: system-bootstrapper/);
     assert(!result.stdout.includes(f.persistenceEnv));
   }
@@ -160,7 +203,7 @@ test('installed npm command works in fresh and sudo-style sessions while host se
     assert.deepEqual(f.service.resolve(), {checkout: f.checkout, persistenceEnv: f.persistenceEnv});
   } finally {process.chdir(previousDirectory);}
   assert.deepEqual(f.service.resolve(true), {checkout: f.checkout, persistenceEnv: f.persistenceEnv, image: f.controller});
-  const {resolveHostArguments} = require('../../dist/cli/main.js');
+  const {resolveHostArguments} = require('../../apps/bootstrapper/dist/cli/main.js');
   assert.deepEqual(await resolveHostArguments(['harvest'], storage => f.service.resolve(storage)), ['harvest', '--checkout', f.checkout, '--image', f.controller, '--persistence-env', f.persistenceEnv]);
   const previous = process.env.PERSISTENCE_ENV_FILE;
   try {
@@ -185,7 +228,7 @@ test('CLI installation refuses missing, unsafe, changed and foreign bindings bef
   assert.equal(fs.readFileSync(f.paths.command, 'utf8'), 'foreign command');
   fs.unlinkSync(f.paths.command);
   assert.throws(() => f.service.install({checkout: 'relative', persistenceEnv: f.persistenceEnv}), /absolute-path-required/);
-  const {CliInstallationService} = require('../../dist/modules/host-bootstrap/cliInstallation.service');
+  const {CliInstallationService} = require('../../apps/bootstrapper/dist/modules/host-bootstrap/cliInstallation.service');
   assert.throws(() => new CliInstallationService({...f.host, rootUser: () => false}, f.paths).install({checkout: f.checkout}), /requires-root/);
   const unsafe = installationFixture(t);
   fs.chownSync(unsafe.packageRoot,1000,1000);
@@ -273,8 +316,8 @@ test('CLI installation refuses missing, unsafe, changed and foreign bindings bef
 
 test('accepted runtime-only CLI installation exposes help without inventing a host checkout', {skip: process.getuid?.() !== 0}, t => {
   const f = installationFixture(t, true);
-  const {hash, integrity} = require('../../dist/modules/release/npmIdentity');
-  const version = require('../../package.json').version;
+  const {hash, integrity} = require('../../apps/bootstrapper/dist/modules/release/npmIdentity');
+  const version = require('../../apps/bootstrapper/package.json').version;
   const provenance = {format: 'system-cli-source-v1', version, sourceRevision: f.source.sourceCommit, sourceTree: f.source.sourceTree, pipelineId: 1, packageJobId: 2};
   fs.mkdirSync(path.join(f.packageRoot, 'assets'));
   const provenanceFile = path.join(f.packageRoot, 'assets/source.json');

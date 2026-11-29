@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 const crypto=require('node:crypto');
-const {validateNpmPublication:validate}=require('../../dist/modules/release');
+const {validateNpmPublication:validate}=require('../../apps/bootstrapper/dist/modules/release');
 const bytes=Buffer.from('accepted package fixture');
 const revision='a'.repeat(40),tree='b'.repeat(40);
 const env={GITLAB_CI:'true',NPM_PUBLISH_ENABLED:'true',CI_COMMIT_REF_PROTECTED:'true',CI_PIPELINE_SOURCE:'push',CI_COMMIT_BRANCH:'master',CI_DEFAULT_BRANCH:'master',CI_COMMIT_SHA:revision,CI_PIPELINE_ID:'42'};
@@ -17,9 +17,9 @@ console.log('PASS: npm release binds protected source, accepted version, exact p
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const {NpmPublicationService,ReleaseModule}=require('../../dist/modules/release');
-const {NestFactory}=require('../../node_modules/@nestjs/core');
-const {publicPackagePayload}=require('../../dist/common/publicPayload');
+const {NpmPublicationService,ReleaseModule}=require('../../apps/bootstrapper/dist/modules/release');
+const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core');
+const {publicPackagePayload}=require('../../apps/bootstrapper/dist/common/publicPayload');
 for(const value of [null,[],{...receipt,pipelineId:NaN},{...receipt,pipelineId:9007199254740992},{...receipt,version:'02.0.0'},{...receipt,sourceRevision:'invalid'}])assert.throws(()=>validate(value,metadata,env,bytes));
 assert.throws(()=>validate(receipt,metadata,{...env,CI_DEFAULT_BRANCH:undefined,CI_COMMIT_BRANCH:undefined},bytes));
 async function scenario(change={}){
@@ -28,6 +28,17 @@ async function scenario(change={}){
  for(const [file,value] of Object.entries(files)){fs.mkdirSync(path.dirname(path.join(root,file)),{recursive:true});fs.writeFileSync(path.join(root,file),value);}
  const jobs=[{name:'test:npm-package',id:17},{name:'deploy:github-release',id:18}].map(job=>({...job,status:'success',allow_failure:false,commit:{id:revision},pipeline:{id:42}}));
  const requests=[],commands=[],temporaries=[],sleeps=[];let published=false;let pending=change.delayed??0;
+ const removeDirectory=fs.rmSync, refusedDirectories=new Set();
+ if(change.cleanup){
+  fs.rmSync=function(filename,options){
+   if(path.dirname(filename)!==os.tmpdir()||!path.basename(filename).startsWith('system-npm-')){
+    return removeDirectory(filename,options);
+   }
+   if(change.cleanup==='lost-reply')removeDirectory(filename,options);
+   else refusedDirectories.add(filename);
+   throw Error('synthetic private cleanup failure');
+  };
+ }
  const ports={
   evidence:async()=>({projectId:1,pipelineId:42,sourceRevision:revision,jobs:change.jobs?change.jobs(jobs):jobs,artifact:async(id,file)=>change.corruptArtifact?Buffer.from('foreign'):files[file]}),
   token:()=>change.token??'npm_testCredential',
@@ -52,15 +63,37 @@ async function scenario(change={}){
   const app=await NestFactory.createApplicationContext(ReleaseModule.registerNpm(ports),{logger:false,abortOnError:false});
   try{
    const result=app.get(NpmPublicationService).publish({...env,NPM_CONFIG_REGISTRY:'https://attacker.invalid',NODE_OPTIONS:'--require evil',SYSTEM_RELEASE_GITLAB_TOKEN:'private'},root);
-   if(change.reject)await assert.rejects(result);else assert.deepEqual(await result,receipt);
+   if(change.errorCode){
+    await assert.rejects(result,error=>{
+     assert.equal(error.message,change.errorCode);
+     if(change.primary){
+      assert(error instanceof AggregateError);
+      assert.equal(error.cause,error.errors[0]);
+      assert.equal(error.errors[0].message,change.primary);
+      assert.equal(error.errors[1].message,'npm-private-directory-cleanup-unconfirmed');
+     }else assert.equal(error.cause.message,'npm-private-directory-cleanup-unconfirmed');
+     return true;
+    });
+   }else if(change.reject)await assert.rejects(result);else assert.deepEqual(await result,receipt);
   }finally{await app.close();}
-  assert.equal(commands.length,change.commands??0);assert.equal(sleeps.length,change.sleeps??0);for(const directory of temporaries)assert.equal(fs.existsSync(directory),false);
- }finally{fs.rmSync(root,{recursive:true,force:true});}
+  assert.equal(commands.length,change.commands??0);assert.equal(sleeps.length,change.sleeps??0);
+  if(change.reads!==undefined)assert.equal(requests.length,change.reads);
+  for(const directory of temporaries)assert.equal(fs.existsSync(directory),refusedDirectories.has(directory));
+ }finally{
+  fs.rmSync=removeDirectory;
+  for(const directory of refusedDirectories)removeDirectory(directory,{recursive:true,force:true});
+  removeDirectory(root,{recursive:true,force:true});
+ }
 }
 (async()=>{
  await scenario({commands:1});
  await scenario({commands:1,delayed:3,sleeps:3});
  await scenario({commands:1,throw:true,delayed:2,sleeps:2});
+ await scenario({commands:1,cleanup:'lost-reply',delayed:1,sleeps:1});
+ await scenario({commands:1,throw:true,cleanup:'refused',reads:2,errorCode:'npm-publication-verified-private-cleanup-unconfirmed'});
+ await scenario({commands:1,throw:true,lost:true,cleanup:'refused',reads:2,errorCode:'npm-publication-unconfirmed-and-private-cleanup-unconfirmed',primary:'npm-publication-unconfirmed'});
+ await scenario({commands:1,different:true,cleanup:'refused',reads:2,errorCode:'npm-publication-version-conflict-and-private-cleanup-unconfirmed',primary:'existing-public-npm-version-differs'});
+ await scenario({token:'invalid token',cleanup:'refused',reads:1,errorCode:'npm-preparation-failed-and-private-cleanup-unconfirmed',primary:'invalid-npm-credential'});
  await scenario({commands:1,delayed:2,sleeps:2,different:true,reject:true});
  await scenario({exists:true});
  await scenario({exists:true,different:true,reject:true});
@@ -79,7 +112,7 @@ for(const failure of [undefined,'dirty','filename','source','pipeline','version'
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'npm-prepare-test-'));
  try{
   fs.mkdirSync(path.join(root,'assets'),{recursive:true});
-  for(const file of [...publicPackagePayload,'assets/public-runtime.json']){fs.mkdirSync(path.dirname(path.join(root,file)),{recursive:true});fs.copyFileSync(path.join(__dirname,'../..',file),path.join(root,file));}
+  for(const file of [...publicPackagePayload,'assets/public-runtime.json']){fs.mkdirSync(path.dirname(path.join(root,file)),{recursive:true});fs.copyFileSync(path.join(__dirname,'../../apps/bootstrapper',file),path.join(root,file));}
   fs.writeFileSync(path.join(root,'VERSION'),'2.0.0\n');
   fs.writeFileSync(path.join(root,'package.json'),JSON.stringify({name:receipt.name,version:failure==='version'?'1.0.0':'2.0.0'}));
   const calls=[];

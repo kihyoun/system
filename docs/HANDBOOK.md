@@ -77,7 +77,7 @@ below with that release's values. Public Docker Hub pulls do not require an
 account. The declared release targets `linux/amd64`.
 
 Install Git and check out that exact release including its Wizard source. New
-releases include wizard/ directly; submodule initialization below applies only
+releases include apps/wizard/ directly; submodule initialization below applies only
 to historical releases that record a Wizard gitlink:
 
 ```bash
@@ -185,11 +185,11 @@ The Bootstrapper initially starts the Wizard and Sync access point. GitLab is no
 fully configured at this stage. Image downloads and later GitLab initialization
 still take time; a public release removes the source build, not service startup.
 
-Check the containers and view the startup output with:
+Check managed services and recent startup events:
 
 ```bash
-sudo docker ps
-sudo docker logs system_bootstrapper_1
+sudo system-bootstrapper status
+sudo system-bootstrapper logs controller
 ```
 
 **Keep an Ubuntu console open under WSL** while using the platform. A running
@@ -386,7 +386,7 @@ alone does not change the server configuration.
 GitLab's first startup may take several minutes. Check its status in Ubuntu:
 
 ```bash
-sudo docker ps
+sudo system-bootstrapper status gitlab
 ```
 
 The GitLab container should eventually report `healthy`. Then open
@@ -579,7 +579,11 @@ retrying; do not repeatedly request new certificates to diagnose routing.
 `--cert-name example.com` fixes the lineage directory name; it does not add the
 bare domain to the certificate. The installed deploy hook copies the certificate
 and private key to `PERSISTENT_DIR/ssl/live/example.com/`. The explicit command
-also makes that first copy available before a proxy exists.
+also makes that first copy available before a proxy exists. The hook asks Docker
+whether the proxy is running. A stopped or absent proxy will use the copied
+certificate at startup. A running proxy validates and reloads its configuration.
+If Docker cannot confirm the proxy state, restore access to the daemon and
+repeat the explicit install command above for the existing lineage.
 
 | Purpose | Path |
 | --- | --- |
@@ -603,8 +607,8 @@ sudo env GITLAB_SSH_BIND=127.0.0.1:2222 GITLAB_REGISTRY_BIND=127.0.0.1:5050 \
   system-bootstrapper install --checkout "$PWD" \
   --controller "$CONTROLLER_RELEASE" --wizard "$WIZARD_RELEASE" \
   --persistence-env /etc/system-bootstrapper/persistence.env
-sudo docker ps
-sudo docker logs system_bootstrapper_1
+sudo system-bootstrapper status
+sudo system-bootstrapper logs controller
 ```
 
 The installer validates the source, exact controller and matching Wizard,
@@ -657,7 +661,7 @@ adornment displayed beside an input is not a replacement for that prefix. Use
 hostnames without a scheme in the `*_HOST` fields. The generated GitLab and
 registry external URLs must be `https://gitlab.example.com` and
 `https://registry.example.com`, without `:5050`. The historical
-`config/system/.docker.env.example` contains `/live/...` paths without the `/ssl` mount
+`infrastructure/system/.docker.env.example` contains `/live/...` paths without the `/ssl` mount
 prefix; those paths are inactive in HTTP mode and must not be copied unchanged
 when enabling HTTPS. Review **General → Website** and
 replace the public operator examples before publishing your site.
@@ -672,7 +676,7 @@ HTTPS routing takes over. Do not invoke Seed to perform this fresh setup.
 Keep SSH access and the external restriction while services start. On the server:
 
 ```bash
-sudo docker ps
+sudo system-bootstrapper status
 sudo docker exec system_web_1 nginx -t
 curl --resolve www.example.com:443:127.0.0.1 -I https://www.example.com/
 curl --resolve gitlab.example.com:443:127.0.0.1 -I https://gitlab.example.com/users/sign_in
@@ -802,7 +806,7 @@ This optional procedure changes an existing HTTPS installation to this layout:
 | Service | Host port | Intended inbound access |
 | --- | --- | --- |
 | Ubuntu administration | TCP 2222 | Only the trusted administrator's public source address |
-| GitLab SSH | TCP 22 | Public; GitLab authenticates repository users |
+| GitLab SSH | TCP 22 | Trusted sources on the managed firewall; GitLab authenticates repository users |
 | HTTP and HTTPS | TCP 80 and 443 | Public, as configured above |
 | Direct registry listener | `127.0.0.1:5050` | Loopback only; external registry clients use HTTPS 443 |
 
@@ -815,7 +819,10 @@ host `authorized_keys` and GitLab permissions are separate. The two SSH services
 also have separate host keys. Verify fingerprints independently instead of
 accepting an unexpected key after the port changes.
 
-The Bootstrapper does not configure the host's SSH daemon or firewalls. The
+The Bootstrapper preserves the host's SSH daemon configuration. On a managed
+installation, configure trusted sources in the [host firewall](operations/firewall.md)
+before testing a new SSH path. The provider firewall still needs its own rules.
+The
 following OS configuration examples use the locally assigned server IPv4
 `203.0.113.10` and trusted administrator source `198.51.100.25/32`; replace both.
 For a server behind NAT, bind an address actually assigned to the host and adapt
@@ -824,7 +831,7 @@ have provider-console recovery available throughout the change.
 
 #### Stage and test the new administrative listener
 
-First allow TCP 2222 from the trusted source in the provider firewall and UFW,
+For a host using an independently managed UFW policy, first allow TCP 2222 from the trusted source in the provider firewall and UFW,
 while retaining the rule for the working administrative port. Keep the existing
 80/443 rules. Use a default-deny incoming policy, with no broader allowance for
 2222. If UFW is inactive, allow the working SSH path **before** enabling it;
@@ -1248,6 +1255,21 @@ MongoDB images or planning kernel maintenance, and when configuring or verifying
 Docker log retention. It covers Ubuntu upstream-kernel evidence, CPU/image failure
 diagnoses, size/count rotation, preserved configuration and deliberate recreation.
 
+### Update the installed command
+
+To install an exact reviewed public CLI release, replace the version placeholder
+and run on the installed host:
+
+```sh
+sudo system-bootstrapper self-update install vMAJOR.MINOR.PATCH
+sudo system-bootstrapper self-update status
+```
+
+The operation verifies the public CLI package and selects it atomically. The
+previous version remains available through `self-update rollback`. Use
+`self-update recover` after an interruption. Platform upgrades follow their
+own reviewed procedure.
+
 ## Replace a host while retaining its data volume
 
 Before native host installation, start/stop, persistence checks or recovery,
@@ -1483,13 +1505,12 @@ Use the image settings from chapter 0 for the local test.
 6. Check the Ubuntu console:
 
    ```bash
-   sudo docker ps
+   sudo system-bootstrapper status runners
+   sudo system-bootstrapper logs runners
    ```
 
-   With a count of 1, `runner_docker_1` should be present. A running container
-   alone does not confirm successful registration. After registration, the
-   Bootstrapper reports `Runner runner-docker-1 registered.`, or
-   `Runner runner-docker-1 verified.` when checking an existing registration.
+   With a count of 1, the shared pool should show `runner/1`. The log snapshot
+   can show failures while checking for jobs. Verify registration in GitLab.
 7. Sign into GitLab as an administrator and check **System Bootstrapper Docker
    pool** under **Admin → CI/CD → Runners**. Its connected runner managers must
    be online. Projects can use this instance runner when instance runners are
@@ -1699,20 +1720,28 @@ to the shared instance pool.
 
 | Observation | Next step |
 | --- | --- |
-| `localhost` does not open | Keep an Ubuntu console open and check `sudo docker ps` |
+| `localhost` does not open | Keep an Ubuntu console open and check `sudo system-bootstrapper status` and `sudo system-bootstrapper logs controller` |
 | Connect reports Network Error | Check the address through Edit: `http://localhost/sync` at local first startup, then the configured Sync domain |
 | Login is rejected | Retrieve the active values using the private local command in section 0.4; saved main settings override first-startup credentials |
 | The form contains Example values | Connect and run Fetch first; an unconnected form is not the server configuration |
 | Fetch returns 404 on a fresh instance | Reload the Wizard; both the Wizard and Sync must use versions supporting suggestions |
 | Saved Example values return | Fetch prioritizes saved settings. Correct them explicitly in the Wizard; suggestions do not overwrite existing configuration |
-| GitLab is not reachable yet | After Push triggers its automatic restart, wait for `healthy` and inspect GitLab logs if needed |
+| GitLab is not reachable yet | After Push triggers its automatic restart, wait for `healthy` using `sudo system-bootstrapper status gitlab`; check `sudo system-bootstrapper logs gitlab` if needed |
 | Four configured runner containers appear as one GitLab runner | Open the runner detail page and inspect **Runner managers**; the shared pool has one entry with independent manager system IDs |
 | Startup reports missing persistent storage | Check the selected mode and directory; mount an explicitly selected live volume instead of changing modes to bypass its guard |
 | A pipeline waits for its runner after a GitLab restart | Register checks the pool and updates managed internal IP endpoints to the stable Docker service name |
 | A pipeline cannot resolve `registry.localhost` | Run `sudo system-bootstrapper host-bootstrap prepare-local --checkout "$PWD"` again in Ubuntu; WSL may reset local hosts entries at startup |
 | MongoDB fails before database initialization | Run `system-bootstrapper host-bootstrap container-preflight --checkout "$PWD"` on the daemon host; distinguish CPU, Ubuntu upstream kernel and image execution using the [host operations guide](HOST_OPERATIONS.md) |
 | Container logs have no verified rotation | Inspect the exact containers with `system-bootstrapper host-bootstrap log-policy --checkout "$PWD"`; apply and verify the bounded policy through a deliberate deployment, with no assumed maximum age |
-| `docker ps` shows no separate Sync Node container | Expected: Node runs inside the Bootstrapper container. `system_sync_1` is the NGINX access point at first startup |
+| Status shows no separate Sync Node service | Node runs inside the Controller. At first startup, `sync` is the NGINX access point |
+
+If the CLI or platform is unavailable, use Docker directly on the daemon host.
+Keep raw logs private. They can contain operator or request data.
+
+```bash
+sudo docker ps -a
+sudo docker logs --tail 60 system_bootstrapper_1
+```
 
 See [Prepare-Host.md](../Prepare-Host.md) for further technical details.
 
@@ -1879,7 +1908,7 @@ migration results for an upgrade.
 
 ### 5.4 Example: a GitLab security patch is a system evolution
 
-The committed [security release profile](../config/gitlab/security-release.json)
+The committed [security release profile](../infrastructure/gitlab/security-release.json)
 declares a GitLab CE **19.5.3 → 19.6.1** transition and a GitLab Runner
 **19.5.1 → 19.6.0** transition with its matching helper. The linked upstream
 [patch advisory](https://docs.gitlab.com/releases/patches/patch-release-gitlab-19-6-1-released/)
@@ -1924,11 +1953,11 @@ private local script does not.
 To retain source independently, run these standard Git commands from the clean
 accepted checkout on your management host while its sources are available:
 
-New releases include ordinary wizard/ source in the System bundle. The conditional
+New releases include ordinary apps/wizard/ source in the System bundle. The conditional
 Wizard bundle commands apply only to a historical commit whose tree records a
 gitlink; preserve that exact second repository for its historical recovery.
 Source identity is layout-specific: shared releases record sourceLayout as
-system-monorepo-v1, sourceRevision as the System commit and wizardSourceTree as
+system-monorepo-v2, sourceRevision as the System commit and wizardSourceTree as
 the Wizard directory tree. A missing source layout retains the strict historical
 gitlink interpretation. Neither configuration imports nor Seed restores rewrite
 this evidence or published Git history.
@@ -1975,7 +2004,7 @@ independent management connection, rather than relying on a CI job to survive
 stopping the GitLab that coordinates it.
 
 For the declared CE 19.5.3 → 19.6.1 transition,
-[`config/gitlab/security-release.json`](../config/gitlab/security-release.json) contains the
+[`infrastructure/gitlab/security-release.json`](../infrastructure/gitlab/security-release.json) contains the
 allowed image pins. Before planning or entering downtime, pull all six image
 references: `fromImage`, `toImage`, `runner.fromImage`, `runner.toImage`,
 `runner.fromHelperImage` and `runner.helperImage`. These include both GitLab
@@ -2136,7 +2165,7 @@ After GitLab migration and acceptance, run the committed recovery exporter from
 the same clean accepted checkout:
 
 ```bash
-sudo node dist/modules/host/recoveryExportEntry.js --checkout "$PWD" \
+sudo node apps/bootstrapper/dist/modules/host/recoveryExportEntry.js --checkout "$PWD" \
   --persistence-env /etc/system-bootstrapper/persistence.env \
   --release /root/system-successor/release.json \
   --evidence /root/system-successor/candidate-results.json \

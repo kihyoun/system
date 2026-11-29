@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test'),
   assert = require('node:assert/strict');
-const { RecoveryImageService, HostInstallService, canonicalDigest } = require('../../dist/modules/host');
+const { RecoveryImageService, HostInstallService, canonicalDigest } = require('../../apps/bootstrapper/dist/modules/host');
 const id = (n) => 'sha256:' + n.repeat(64);
 function fixture() {
   const manifest = {
@@ -112,27 +112,30 @@ test('native recovery archive publishes complete private bytes and cleans failed
     os = require('node:os'),
     path = require('node:path'),
     crypto = require('node:crypto');
-  const { spawn } = require('node:child_process'),
-    { gunzipSync } = require('node:zlib');
-  const { RecoveryArchiveService } = require('../../dist/modules/host/recoveryArchive.service');
-  const { DockerArchiveProcess } = require('../../dist/common/runtime/archiveProcess');
+  const { gunzipSync } = require('node:zlib');
+  const { RecoveryArchiveService } = require('../../apps/bootstrapper/dist/modules/host/recoveryArchive.service');
+  const { DockerArchiveProcess } = require('../../apps/bootstrapper/dist/common/runtime/archiveProcess');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'recovery-native-archive-'));
   fs.mkdirSync(path.join(directory, 'images'));
   const source = ['a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40)],
     image = id('1');
-  const child = (script) =>
-    spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const { ManagedChildProcess, ManagedChildFailure } = require('../../apps/bootstrapper/dist/common/runtime/managedChild');
+  const runner = new ManagedChildProcess();
+  const native = (script, timeout, binary = process.execPath, onStart = () => {}) =>
+    new RecoveryArchiveService(new DockerArchiveProcess({ run(program, args, options) {
+      assert.equal(program, 'docker');
+      assert.deepEqual(args, ['--host=unix:///var/run/docker.sock', 'image', 'save', image]);
+      const operation = runner.start(binary, ['-e', script], options);
+      onStart(operation);
+      return operation.result;
+    } }, timeout));
+  const expect = kind => error => error instanceof ManagedChildFailure && error.failureKind === kind;
   try {
-    const service = new RecoveryArchiveService(
-      new DockerArchiveProcess((reference) => {
-        assert.equal(reference, image);
-        return child('process.stdout.write("fixture image bytes")');
-      }),
-    );
+    const service = native('process.stdout.write(Buffer.alloc(2 * 1024 * 1024, 0x41))');
     const result = await service.save(directory, 'controller:accepted', image, source);
     const filename = path.join(directory, result.file),
       bytes = fs.readFileSync(filename);
-    assert.equal(gunzipSync(bytes).toString(), 'fixture image bytes');
+    assert.deepEqual(gunzipSync(bytes), Buffer.alloc(2 * 1024 * 1024, 0x41));
     assert.equal(result.bytes, bytes.length);
     assert.equal(result.sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
     assert.equal(fs.statSync(filename).mode & 0o777, 0o600);
@@ -144,40 +147,41 @@ test('native recovery archive publishes complete private bytes and cleans failed
       'process.stdout.write("partial");process.exitCode=7',
       'process.stdout.end();process.exitCode=1',
     ]) {
-      const failing = new RecoveryArchiveService(new DockerArchiveProcess(() => child(script)));
+      const failing = native(script);
       await assert.rejects(
         failing.save(directory, 'controller:accepted', image, source),
-        /archive-failed/,
+        expect('nonzero-exit'),
       );
       assert.deepEqual(fs.readdirSync(path.join(directory, 'images')), before);
     }
     const cancel = new AbortController();
-    let launched;
-    const waiting = new RecoveryArchiveService(
-      new DockerArchiveProcess(() => {
-        launched = child('setInterval(()=>process.stdout.write("chunk"),10)');
-        setTimeout(() => cancel.abort(), 60);
-        return launched;
-      }),
-    );
-    await assert.rejects(
-      waiting.save(directory, 'controller:accepted', image, source, cancel.signal),
-      /archive-failed/,
-    );
-    assert.equal(launched.signalCode, 'SIGKILL');
+    let cancelIssued = false;
+    const waiting = native('setInterval(()=>process.stdout.write("chunk"),10)', undefined,
+      process.execPath, operation => {
+        operation.events$.subscribe(event => {
+          if (event.type === 'activity' && !cancelIssued) {
+            cancelIssued = true;
+            cancel.abort();
+          }
+        });
+      });
+    await assert.rejects(waiting.save(directory, 'controller:accepted', image, source, cancel.signal),
+      error => expect('cancelled')(error) && error.spawned && error.terminationConfirmed());
+    assert(cancelIssued);
+    await assert.rejects(waiting.save(directory, 'controller:accepted', image, source, cancel.signal),
+      /controller-image-archive-cancelled/);
     assert.deepEqual(fs.readdirSync(path.join(directory, 'images')), before);
-    const absent = new RecoveryArchiveService(
-      new DockerArchiveProcess(() =>
-        spawn('/nonexistent-bootstrapper-test-binary', [], { stdio: ['ignore', 'pipe', 'ignore'] }),
-      ),
-    );
-    await assert.rejects(
-      absent.save(directory, 'controller:accepted', image, source),
-      /archive-failed/,
-    );
+
+    const expired = native('setInterval(()=>process.stdout.write("chunk"),10)', 50);
+    await assert.rejects(expired.save(directory, 'controller:accepted', image, source),
+      error => expect('timeout')(error) && error.terminationConfirmed());
+    assert.deepEqual(fs.readdirSync(path.join(directory, 'images')), before);
+
+    const absent = native('', undefined, '/nonexistent-bootstrapper-test-binary');
+    await assert.rejects(absent.save(directory, 'controller:accepted', image, source), expect('spawn-failure'));
     assert.deepEqual(fs.readdirSync(path.join(directory, 'images')), before);
     // The export use case owns the same durable lease through asynchronous archive completion.
-    const { RecoveryExportService } = require('../../dist/modules/host/recoveryExport.service');
+    const { RecoveryExportService } = require('../../apps/bootstrapper/dist/modules/host/recoveryExport.service');
     const calls = [],
       main = path.join(directory, 'main'),
       manifest = path.join(directory, 'images.json');
@@ -201,7 +205,8 @@ test('native recovery archive publishes complete private bytes and cleans failed
     config._root = retained;
     config._main = path.join(retained, 'recovery', 'main');
     let failArchive = false,
-      failValidation = false;
+      failValidation = false,
+      failRelease = false;
     const controller = {
       Image: id('1'),
       State: { Running: true },
@@ -266,6 +271,7 @@ test('native recovery archive publishes complete private bytes and cleans failed
         },
         finish(failed) {
           calls.push(failed ? 'failed' : 'released');
+          if (failRelease) throw Error('fixture lease cleanup');
         },
       },
       {
@@ -320,6 +326,11 @@ test('native recovery archive publishes complete private bytes and cleans failed
       );
       assert.equal(calls.at(-1), 'failed');
       assert.deepEqual(fs.readFileSync(path.join(retained, 'recovery', 'images.json')), published);
+      failRelease = true;
+      await assert.rejects(exported.record(config, release, evidence, '/checkout', path.join(retained, 'result.json')),
+        error => error instanceof AggregateError && error.cause.message === 'archive refused' &&
+          error.errors[1].message === 'fixture lease cleanup');
+      failRelease = false;
       failArchive = false;
       failValidation = true;
       // Exercise candidate publication validation directly, preserving existing bytes and history.
@@ -338,9 +349,9 @@ test('native recovery archive publishes complete private bytes and cleans failed
 });
 
 test('recovery operation shares offline authority and refuses legacy loading before I/O', async () => {
-  const { NestFactory } = require('@nestjs/core');
-  const { HostModule, RecoveryOperationService, RecoveryManifestService, RecoveryImageService } = require('../../dist/modules/host');
-  const { parseRecoveryInput } = require('../../dist/modules/host/recoveryEntry');
+  const { NestFactory } = require('../../apps/bootstrapper/node_modules/@nestjs/core');
+  const { HostModule, RecoveryOperationService, RecoveryManifestService, RecoveryImageService } = require('../../apps/bootstrapper/dist/modules/host');
+  const { parseRecoveryInput } = require('../../apps/bootstrapper/dist/modules/host/recoveryEntry');
   const input = parseRecoveryInput(['load', '--directory', '/retained', '--checkout', '/source', '--configuration', '/saved/main.sh']);
   const app = await NestFactory.createApplicationContext(HostModule.register(), { logger: false });
   const calls = [], manifest = { archives: [] };
@@ -365,4 +376,82 @@ test('recovery operation shares offline authority and refuses legacy loading bef
     assert.equal(calls.length, 1);
     for (const args of [[], ['verify', 'load'], ['unknown'], ['verify', '--directory', '/retained']]) assert.throws(() => parseRecoveryInput(args));
   } finally { await app.close(); }
+});
+
+test('recovery archive preserves the stream failure and attempts both private cleanup operations', async t => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { ManagedChildProcess, ManagedChildFailure } = require('../../apps/bootstrapper/dist/common/runtime/managedChild');
+  const { DockerArchiveProcess } = require('../../apps/bootstrapper/dist/common/runtime/archiveProcess');
+  const { RecoveryArchiveService } = require('../../apps/bootstrapper/dist/modules/host/recoveryArchive.service');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'archive-write-failure-'));
+  const images = path.join(root, 'images');
+  fs.mkdirSync(images);
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const writeError = Object.assign(Error('private-fixture-write-path'), { code: 'ENOSPC' });
+  const closeError = Error('fixture-close-error'), unlinkError = Error('fixture-unlink-error');
+  const actions = [];
+  const open = fs.promises.open.bind(fs.promises), rm = fs.promises.rm.bind(fs.promises);
+  t.mock.method(fs.promises, 'open', async (filename, ...options) => {
+    const fd = await open(filename, ...options);
+    if (filename.startsWith(images + path.sep) && filename.endsWith('.tmp')) {
+      const close = fd.close.bind(fd);
+      fd.write = async () => { throw writeError; };
+      fd.close = async () => { actions.push('close'); await close(); throw closeError; };
+    }
+    return fd;
+  });
+  t.mock.method(fs.promises, 'rm', async (filename, ...options) => {
+    await rm(filename, ...options);
+    if (filename.startsWith(images + path.sep) && filename.endsWith('.tmp')) {
+      actions.push('unlink');
+      throw unlinkError;
+    }
+  });
+  const managed = new ManagedChildProcess();
+  const archive = new RecoveryArchiveService(new DockerArchiveProcess({ run(_binary, _args, options) {
+    return managed.run(process.execPath, ['-e', 'setInterval(()=>process.stdout.write("chunk"),10)'], options);
+  } }));
+  await assert.rejects(archive.save(root, 'controller:retained', id('a'),
+    ['a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40)]), error => {
+    assert(error instanceof AggregateError);
+    assert(error.cause instanceof ManagedChildFailure);
+    assert.equal(error.cause.failureKind, 'output-handler');
+    assert.equal(error.cause.cause, writeError);
+    assert(error.cause.terminationConfirmed());
+    assert(error.errors.includes(closeError) && error.errors.includes(unlinkError));
+    assert(!JSON.stringify(error.cause).includes(writeError.message));
+    return true;
+  });
+  assert.deepEqual(actions.sort(), ['close', 'unlink']);
+  assert.deepEqual(fs.readdirSync(images), []);
+});
+
+test('recovery archive refuses a replaced temporary name without publishing or removing it', async t => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { Readable } = require('node:stream');
+  const { pipeline } = require('node:stream/promises');
+  const { RecoveryArchiveService } = require('../../apps/bootstrapper/dist/modules/host/recoveryArchive.service');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'archive-name-identity-'));
+  const images = path.join(root, 'images');
+  fs.mkdirSync(images);
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let temporary;
+  const archive = new RecoveryArchiveService({ async save(_reference, destination) {
+    await pipeline(Readable.from([Buffer.from('archive fixture bytes')]), destination);
+    temporary = path.join(images, fs.readdirSync(images).find(name => name.endsWith('.tmp')));
+    fs.renameSync(temporary, path.join(root, 'original-open-file'));
+    fs.writeFileSync(temporary, 'replacement bytes');
+  } });
+  await assert.rejects(archive.save(root, 'controller:retained', id('a'),
+    ['a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40)]), error => {
+    assert(error instanceof AggregateError);
+    assert.equal(error.cause.message, 'recovery-archive-temporary-ownership-changed');
+    return true;
+  });
+  assert.deepEqual(fs.readdirSync(images), [path.basename(temporary)]);
+  assert.equal(fs.readFileSync(temporary, 'utf8'), 'replacement bytes');
 });

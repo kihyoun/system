@@ -6,6 +6,7 @@
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const assert=require('node:assert/strict');
 const {spawnSync}=require('node:child_process');
+const {managedBetaFixture}=require('../shared/coordinated-backup-fixture');
 const label='org.system-bootstrapper.restore-probe';
 function run({helperImage,configurationExporter,backup}) {
   assert(helperImage && (configurationExporter || backup),'Candidate image and actual exporter or unchanged ZIP required.');
@@ -52,12 +53,53 @@ function run({helperImage,configurationExporter,backup}) {
       phase='wizard-exporter-integrity';
       const bytes=fs.readFileSync(configurationExporter.archive);
       assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'),configurationExporter.sha256);
-      const example=fs.readFileSync(path.join(sourceRoot,'config/system/.docker.env.example'),'utf8');
+      const example=fs.readFileSync(path.join(sourceRoot,'infrastructure/system/.docker.env.example'),'utf8');
       const main=example.replace(/^(?:export )?GITLAB_IMAGE=.*$/m,"export GITLAB_IMAGE='fixture-gitlab:under-test'") +
         "\nexport SYSTEM_LOG_MAX_SIZE='20m'\nexport SYSTEM_LOG_MAX_FILES='4'\n";
-      code(initializer,`const fs=require('node:fs');fs.writeFileSync('/system/export-configuration.cjs',Buffer.from(${JSON.stringify(bytes.toString('base64'))},'base64'));
-        fs.writeFileSync('/system/input.json',JSON.stringify({main:{data:${JSON.stringify(main)}},projects:[]}));`);
-      phase='actual-wizard-export';docker(['exec',initializer,'node','/system/export-configuration.cjs','/system/input.json','/host/bootstrapper.zip']);
+      phase='actual-coordinated-wizard-export';
+      code(initializer,`const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+        const {execFileSync}=require('node:child_process');
+        const manifest=require('/system/dist/modules/storage/manifest');
+        const backup=require('/system/dist/modules/storage/coordinatedBackup');
+        const {operationDirectory,sha256}=require('/system/dist/modules/storage/backupRecord');
+        const {readBackupPair}=require('/system/dist/modules/storage/backupPair');
+        const {ConfigurationBackupArchive}=require('/system/dist/common/runtime/configurationBackupArchive');
+        const {environmentHash}=require('/system/dist/modules/project-lifecycle/systemBetaBinding');
+        const {record}=require('/system/dist/modules/project-lifecycle/state');
+        const main=${JSON.stringify(main)};
+        const managed=(${managedBetaFixture.toString()})(main.slice(0,1184),environmentHash,record);
+        const state='/host/source-config',certbot='/host/source-certbot',seed='/host/external-seed/seed';
+        const id='a'.repeat(32),generation='g-'+'b'.repeat(32)+'-paired';
+        fs.mkdirSync(state+'/.projects.env',{recursive:true,mode:0o700});
+        fs.mkdirSync(certbot,{mode:0o700});
+        fs.writeFileSync(state+'/.docker.env',main,{mode:0o600});
+        fs.writeFileSync(state+'/.projects.env/.wizard.env',managed.wizardEnv,{mode:0o600});
+        fs.writeFileSync(state+'/.projects.env/.wizard.env.system-beta.json',managed.bindingText,{mode:0o600});
+        fs.writeFileSync('/system/export-configuration.cjs',Buffer.from(${JSON.stringify(bytes.toString('base64'))},'base64'));
+        operationDirectory(state,id,true);
+        process.env.GITLAB_IMAGE='fixture-gitlab:under-test';process.env.GITLAB_IMAGE_ID=${JSON.stringify(image)};
+        const outcome=backup.runWorkflow({state,seed,certbot,id,normalizePreview:value=>value,
+          harvest(){
+            const stage=path.join(seed,'.harvest-'+generation);
+            fs.mkdirSync(stage,{mode:0o700});
+            for(const member of manifest.payloadRoots)
+              fs.cpSync(path.join(seed,'snapshots/fixture',member),path.join(stage,member),{recursive:true});
+            manifest.create(stage,{generation,repository:'b'.repeat(32),owner:'coordinated'});
+            manifest.publish(seed,stage);
+          },
+          exporter(input,output){
+            execFileSync(process.execPath,['/system/export-configuration.cjs',input,output],{timeout:20000});
+          },
+        });
+        assert.equal(outcome.state,'ready');
+        assert(backup.helperCompleted(state,id,'system-storage-harvest-'+'c'.repeat(24)));
+        const paired=readBackupPair(state,id,seed),zip=new ConfigurationBackupArchive(paired.bytes);
+        assert.equal(paired.pair.seed.generation,generation);
+        const recovery=JSON.parse(zip.read('recovery.json'));
+        assert.deepEqual(recovery,JSON.parse(zip.read('bootstrapper.json')).recovery);
+        assert.deepEqual(recovery.seed.systemBetaBinding,{content:managed.bindingText,sha256:sha256(managed.bindingText)});
+        assert(!zip.names().includes('.projects.env/.wizard.env.system-beta.json'));
+        fs.writeFileSync('/host/bootstrapper.zip',paired.bytes,{mode:0o600,flag:'wx'});`);
     } else {
       code(initializer,`require('node:fs').writeFileSync('/host/bootstrapper.zip',Buffer.from(${JSON.stringify(fs.readFileSync(backup).toString('base64'))},'base64'));`);
     }
@@ -90,7 +132,13 @@ function run({helperImage,configurationExporter,backup}) {
       assert.equal(crypto.createHash('md5').update(main.subarray(0,1184)).digest('hex'),'bd4a8426355824593a5e21ad759830c1');
       assert(fs.existsSync('/live/configuration/.projects.env'));
       ${configurationExporter ? `assert.match(main.toString(), /export SYSTEM_LOG_MAX_SIZE=[\"']20m[\"']/);
-      assert.match(main.toString(), /export SYSTEM_LOG_MAX_FILES=[\"']4[\"']/);` : ''}`);
+      assert.match(main.toString(), /export SYSTEM_LOG_MAX_FILES=[\"']4[\"']/);
+      for(const name of ['.wizard.env','.wizard.env.system-beta.json']){
+        const restored='/live/configuration/.projects.env/'+name;
+        const retained='/host/source-config/.projects.env/'+name;
+        assert.deepEqual(fs.readFileSync(restored),fs.readFileSync(retained));
+        assert.equal(fs.statSync(restored).mode&0o777,0o600);
+      }` : ''}`);
     console.log('Native restore ZIP probe passed: unchanged Wizard DOS backup, actual import/Seed/rsync, retained private modes.');
   }catch(error){
     console.error('Native restore ZIP probe failed at '+phase+'.');

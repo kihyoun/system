@@ -5,7 +5,7 @@ const {test}=require('node:test');
 const source=path.resolve(__dirname,'../..');
 test('native proxy reload restores known failures and retains exact ownership evidence for uncertain recovery',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'routing-rollback-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
- fs.symlinkSync(path.join(source,'dist'),path.join(root,'dist'),'dir');
+ fs.symlinkSync(path.join(source,'apps/bootstrapper/dist'),path.join(root,'dist'),'dir');
  for(const directory of ['config/system','config/system/.projects.env','config/gitlab','wizard','config/nginx-proxy/.projects','bin','templates','active'])fs.mkdirSync(path.join(root,directory),{recursive:true});
  fs.cpSync(path.join(source,'templates/nginx'),path.join(root,'templates/nginx'),{recursive:true});
  fs.writeFileSync(path.join(root,'.docker.env'),'BOOTSTRAPPER_IP=127.0.0.1\n');

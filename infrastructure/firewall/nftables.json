@@ -1,0 +1,43 @@
+{
+  "hook": [
+    "iifname @outside meta nfproto ipv%FAMILY% goto in%FAMILY%",
+    "%IP% daddr @self%FAMILY% goto local%FAMILY%"
+  ],
+  "outside": [
+    "ct state established,related return",
+    "meta l4proto != { tcp, udp } return",
+    "%DHCP_REPLY%",
+    "%IP% saddr @trusted%FAMILY% tcp dport @restricted return",
+    "%IP% saddr @self%FAMILY% tcp dport @public return",
+    "%IP% saddr @self%FAMILY% udp dport @public return",
+    "%IP% saddr @self%FAMILY% goto reject%FAMILY%",
+    "%IP% saddr @trusted%FAMILY% tcp dport @public return",
+    "%IP% saddr @trusted%FAMILY% udp dport @public return",
+    "%IP% saddr @trusted%FAMILY% goto reject%FAMILY%",
+    "%IP% saddr @banned%FAMILY% goto reject%FAMILY%",
+    "tcp dport @public return",
+    "udp dport @public return",
+    "tcp flags & (fin|syn|rst|ack) == syn ct state new%BAN%",
+    "meta l4proto udp ct state new%BAN%",
+    "goto reject%FAMILY%"
+  ],
+  "local": [
+    "ct state established,related return",
+    "meta l4proto != { tcp, udp } return",
+    "%IP% saddr @trusted%FAMILY% tcp dport @restricted return",
+    "tcp dport @public return",
+    "udp dport @public return",
+    "goto reject%FAMILY%"
+  ],
+  "reject": [
+    "counter name blocked update @seen%FAMILY% { %IP% saddr timeout 86400s }",
+    "limit rate 50/second burst 100 packets log prefix \"sb-firewall block \"",
+    "drop"
+  ],
+  "dhcpReply": {
+    "4": "udp sport 67 udp dport 68 fib daddr type { local, broadcast } return",
+    "6": "udp sport 547 udp dport 546 fib daddr type local return"
+  },
+  "attemptLimiter": " update @attempt%FAMILY% { %IP% saddr timeout 60s limit rate over %ATTEMPTS%/minute burst %ATTEMPTS% packets }",
+  "ban": "%LIMITER% add @banned%FAMILY% { %IP% saddr timeout %BAN_SECONDS%s } limit rate 20/second burst 80 packets log prefix \"sb-firewall ban \""
+}

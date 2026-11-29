@@ -4,11 +4,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const {execFileSync, spawnSync} = require('child_process');
-const {Upgrade, sourceMarker, buildMarker, environmentMarker, readConfiguration} = require('../../dist/modules/project-lifecycle/upgradeSession');
-const {hash, signature} = require('../../dist/modules/project-lifecycle/productionSession');
-const builds = require('../../dist/modules/project-lifecycle/buildRecipe.service');
-const environments = require('../../dist/modules/project-lifecycle/environmentRecipe.service');
-const logo = require('../../dist/common/configurationSignature').default.textLogo;
+const {Upgrade, sourceMarker, buildMarker, environmentMarker, readConfiguration} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/upgradeSession');
+const {hash, signature} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/productionSession');
+const builds = require('../../apps/bootstrapper/dist/modules/project-lifecycle/buildRecipe.service');
+const environments = require('../../apps/bootstrapper/dist/modules/project-lifecycle/environmentRecipe.service');
+const logo = require('../../apps/bootstrapper/dist/common/configurationSignature').default.textLogo;
 const currentSource = JSON.parse(fs.readFileSync(path.join(__dirname, '../../assets/wizard-source/snapshot.json'), 'utf8')).sourceRevision;
 const helper = 'sha256:' + 'b'.repeat(64), oldHelper = 'sha256:' + 'a'.repeat(64);
 const sourceFile = (name, content, mode = '100644') => ({path: name, mode, sha256: hash(content), content: Buffer.from(content).toString('base64')});
@@ -26,11 +26,11 @@ class Fixture {
     const oldSource = snapshot(companion?.sourceRevision || 'c'.repeat(40), [sourceFile('package.json', modern ? '{"devDependencies":{"vite":"8.3.4"}}' : '{"dependencies":{"react-scripts":"4"}}'),
       sourceFile('src/api/Helper.tsx', logo), sourceFile('.gitlab-ci.yml', '# Upstream roles preserved\n'), sourceFile('obsolete-cra.js', 'old\n'),
       ...(modern ? [sourceFile('src/App.tsx', 'export default function App() {}\n')] : []),
-      ...(companion ? [...require('../../dist/modules/project-ci/cliArtifact').cliArtifactFiles(companion).map(file=>sourceFile(file.path,file.bytes)),sourceFile('.gitlab/producer-v3.json','{}')] : [])], companion);
+      ...(companion ? [...require('../../apps/bootstrapper/dist/modules/project-ci/cliArtifact').cliArtifactFiles(companion).map(file=>sourceFile(file.path,file.bytes)),sourceFile('.gitlab/producer-v3.json','{}')] : [])], companion);
     this.snapshot = snapshot(currentSource, [sourceFile('package.json', '{"devDependencies":{"vite":"8.3.4"}}'),
       sourceFile('src/api/Helper.tsx', logo), sourceFile('.gitlab-ci.yml', '# Upstream roles preserved\n'), sourceFile('scripts/check.sh', '#!/bin/sh\ntrue\n', '100755')]);
     const settings = {review: {enabled: true, domainMode: 2, host: 'review.example.test', ssl: '/ssl/cert.pem', sslKey: '/ssl/key.pem'}, beta: {enabled: true, domainMode: 2, host: 'beta.example.test', ssl: '/ssl/cert.pem', sslKey: '/ssl/key.pem'}};
-    const build = companion ? require('../../dist/modules/project-ci/cliRecipe').generateCliBuildRecipe(logo,path.resolve(__dirname,'../..'),companion.sha256) : builds.generate(logo, typeof modern === 'string' ? modern : modern ? 'node24-vite8' : 'legacy'), environment = {version: 1, operation: 'd'.repeat(48), phase: 'ready', settings,
+    const build = companion ? require('../../apps/bootstrapper/dist/modules/project-ci/cliRecipe').generateCliBuildRecipe(logo,path.resolve(__dirname,'../..'),companion.sha256) : builds.generate(logo, typeof modern === 'string' ? modern : modern ? 'node24-vite8' : 'legacy'), environment = {version: 1, operation: 'd'.repeat(48), phase: 'ready', settings,
       settingsHash: hash(JSON.stringify(settings)), helperImage: oldHelper, controller: 'system_bootstrapper_1',
       deployments: {review: {active: null, pending: null, lastPipelineId: 6, stoppedThroughPipelineId: 6,
         tombstone: {projectId: 1, pipelineId: 6, sourceCommit: 'e'.repeat(40), operation: 'd'.repeat(48)}, retired: []}, beta: {active: null, pending: null, stoppedThroughPipelineId: 7}}};
@@ -42,7 +42,7 @@ class Fixture {
     const envRecipe = environments.generate(logo, environment); environment.recipeHash = envRecipe.recipeHash;
     this.receipt = {version: 1, defaultProject: true, template: 'wizard', state: 'complete', operation: 'f'.repeat(48), namespaceId: 1,
       registrationExtra: 'preserve-me', repository: {id: 1, path: 'root/wizard', defaultBranch: 'main', ciPath: '.system-bootstrapper/ci.yml', systemProject: true},
-      wizardWorkflow: {...require('../../dist/modules/source-preparation/wizardSource.service').sourceMetadata(oldSource),version: 1, operation: '1'.repeat(48), phase: 'source-imported', sourceRevision: oldSource.sourceRevision, manifestHash: oldSource.manifestHash,
+      wizardWorkflow: {...require('../../apps/bootstrapper/dist/modules/source-preparation/wizardSource.service').sourceMetadata(oldSource),version: 1, operation: '1'.repeat(48), phase: 'source-imported', sourceRevision: oldSource.sourceRevision, manifestHash: oldSource.manifestHash,
         importCommit: '1'.repeat(40), build: {version: 1, operation: '2'.repeat(48), phase: 'candidate-verified', recipeHash: build.recipeHash, ...(build.cliArtifactSha256 ? {cliArtifactSha256: build.cliArtifactSha256} : {}), activationCommit: '2'.repeat(40)}, environments: environment}};
     this.project = {id: 1, visibility: 'private', path_with_namespace: 'root/wizard', default_branch: 'main', ci_config_path: '.system-bootstrapper/ci.yml',
       description: 'System Bootstrapper operation ' + this.receipt.operation, merge_method: 'merge'};
@@ -299,7 +299,7 @@ const {companionPair}=require('../shared/cli-companion-fixture');
   for (const profile of targetProfile.endsWith('-v7') ? ['node24-vite8-typed-v6'] : targetProfile.endsWith('-v6') ? ['node24-vite8-quickstart-v5'] : ['node24-vite8-cleanup-v2', 'node24-vite8-overview-v3', ...(targetProfile.endsWith('-v5') ? ['node24-vite8-ca-v4', targetProfile] : [])]) await test('explicit ' + targetProfile + ' recipe upgrade from ' + profile + ' preserves source and stopped generations', async f => {
     const previous = JSON.parse(JSON.stringify(f.receipt.wizardWorkflow));
     const historicalOperation = f.upgrade.operation(f.receipt, logo, true);
-    if(targetProfile==='node24-vite8-cli-v7'){const {cliArtifactFiles,selectedCliArtifact}=require('../../dist/modules/project-ci/cliArtifact');const head=f.ref('main');for(const file of cliArtifactFiles(selectedCliArtifact()))head.files.set(file.path,f.row(file.bytes,head.id));}
+    if(targetProfile==='node24-vite8-cli-v7'){const {cliArtifactFiles,selectedCliArtifact}=require('../../apps/bootstrapper/dist/modules/project-ci/cliArtifact');const head=f.ref('main');for(const file of cliArtifactFiles(selectedCliArtifact()))head.files.set(file.path,f.row(file.bytes,head.id));}
     f.upgrade = new Upgrade({...f, helperImage: helper, buildProfile: targetProfile, request: f.request.bind(f), checkHelper: async () => {}});
     const plan = await f.upgrade.plan(true);
     assert.equal(plan.publicPlan.buildRecipeHash, builds.generate(logo, targetProfile).recipeHash);
@@ -362,7 +362,7 @@ global.fetch = async (target, options) => {
       fs.writeFileSync(trace, '');
       fs.writeFileSync(options, JSON.stringify({credentialFile: credential, helperImage: helper,
         config: f.config, mainConfig: f.mainConfig, directory: f.directory, ...extra}), {mode: 0o600});
-      return spawnSync(process.execPath, ['--require', preload, path.resolve(__dirname, '../../dist/cli/main.js'), 'wizard-upgrade', 'build-plan', options],
+      return spawnSync(process.execPath, ['--require', preload, path.resolve(__dirname, '../../apps/bootstrapper/dist/cli/main.js'), 'wizard-upgrade', 'build-plan', options],
         {encoding: 'utf8', timeout: 30000});
     };
     const accepted = invoke({buildProfile: 'node24-vite8-overview-v3'});
@@ -436,8 +436,8 @@ global.fetch = async (target, options) => {
             }),
           /matching source files/,
         );
-        const bootstrap = require('../../dist/modules/project-workflow/projectWorkflow'),
-          configuration = require('../../dist/modules/project-workflow/projectConfiguration');
+        const bootstrap = require('../../apps/bootstrapper/dist/modules/project-workflow/projectWorkflow'),
+          configuration = require('../../apps/bootstrapper/dist/modules/project-workflow/projectConfiguration');
         const previousDirectory = process.env.SYSTEM_CONFIG_DIR,
           previousRails = bootstrap.rails;
         const apiFile = path.join(f.root, '.projects.env/.wizard.env');
@@ -449,7 +449,7 @@ global.fetch = async (target, options) => {
         )) {
           const pipelineId = slot.stoppedThroughPipelineId;
           slot.tombstone = {
-            ...require('../../dist/modules/project-lifecycle/state').record(
+            ...require('../../apps/bootstrapper/dist/modules/project-lifecycle/state').record(
               {
                 action: 'stop',
                 kind,
@@ -468,7 +468,7 @@ global.fetch = async (target, options) => {
         }
         const registeredEnvironment = registered.wizardWorkflow.environments;
         registeredEnvironment.settings =
-          require('../../dist/modules/wizard-environments/settings').normalizeSettings(
+          require('../../apps/bootstrapper/dist/modules/wizard-environments/settings').normalizeSettings(
             registeredEnvironment.settings,
           );
         registeredEnvironment.settingsHash = hash(JSON.stringify(registeredEnvironment.settings));
@@ -488,7 +488,7 @@ global.fetch = async (target, options) => {
         process.env.SYSTEM_CONFIG_DIR = f.root;
         let app;
         try {
-          const workflow = require('../../dist/api/projects/wizardBuildWorkflow');
+          const workflow = require('../../apps/bootstrapper/dist/api/projects/wizardBuildWorkflow');
           assert.equal(workflow.previewWizardBuild().build.phase, 'historical');
           assert.equal(workflow.refreshWizardBuild().build.cliArtifactSha256, old.artifact.sha256);
           bootstrap.rails = async (value) => {
@@ -496,13 +496,13 @@ global.fetch = async (target, options) => {
             assert.equal(value.build.cliArtifactSha256, old.artifact.sha256);
             return { environments: value.environments };
           };
-          app = await require('@nestjs/core').NestFactory.createApplicationContext(
-            require('../../dist/modules/wizard-environments/wizardEnvironments.module')
+          app = await require('../../apps/bootstrapper/node_modules/@nestjs/core').NestFactory.createApplicationContext(
+            require('../../apps/bootstrapper/dist/modules/wizard-environments/wizardEnvironments.module')
               .WizardEnvironmentsModule,
             { logger: false },
           );
           const service = app.get(
-            require('../../dist/modules/wizard-environments/wizardEnvironmentWorkflow.service')
+            require('../../apps/bootstrapper/dist/modules/wizard-environments/wizardEnvironmentWorkflow.service')
               .WizardEnvironmentWorkflowService,
           );
           assert.equal(service.preview().environments.buildRecipeHash, oldHash);
@@ -559,7 +559,7 @@ global.fetch = async (target, options) => {
         delete f.receipt.wizardWorkflow.environments.cliArtifactSha256;
         f.writeReceipt();
         const head = f.ref('main');
-        for (const file of require('../../dist/modules/project-ci/cliArtifact').cliArtifactFiles(
+        for (const file of require('../../apps/bootstrapper/dist/modules/project-ci/cliArtifact').cliArtifactFiles(
           next.artifact,
         )) {
           head.files.set(file.path, f.row(file.bytes, head.id));

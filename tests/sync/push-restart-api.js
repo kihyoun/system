@@ -5,13 +5,13 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const {spawn} = require('child_process');
-const entry = process.env.SYNC_ENTRY || path.resolve(__dirname, '../../dist/api/index.js');
+const entry = process.env.SYNC_ENTRY || path.resolve(__dirname, '../../apps/bootstrapper/dist/api/index.js');
 const startCode = `const path=require('node:path');const paths=require(path.join(path.dirname(process.argv[1]),'../common/runtime/installationPaths'));const fixture=process.argv[2];paths.checkoutRoot=()=>fixture;paths.checkoutPath=(...parts)=>path.join(fixture,...parts);require(process.argv[1]).bootstrap().catch(()=>{process.exitCode=1;});`;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function scenario(validArchive) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'push-restart-'));
-  fs.symlinkSync(path.resolve(__dirname,'../../dist'),path.join(root,'dist'),'dir');
+  fs.symlinkSync(path.resolve(__dirname,'../../apps/bootstrapper/dist'),path.join(root,'dist'),'dir');
   for (const dir of ['config/system', 'state', 'archive']) fs.mkdirSync(path.join(root, dir),{recursive:true});
   fs.mkdirSync(path.join(root, 'nginx'));
   fs.mkdirSync(path.join(root, 'project-bootstrap'));

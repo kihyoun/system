@@ -1,6 +1,17 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
-const {UpgradeLifecycleService}=require('../../dist/modules/host/upgradeLifecycle.service');
+const {UpgradeLifecycleService}=require('../../apps/bootstrapper/dist/modules/host/upgradeLifecycle.service');
 function fixture(t){const directory=fs.mkdtempSync(path.join(os.tmpdir(),'host-lifecycle-'));t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));return {directory,service:new UpgradeLifecycleService()};}
+test('failure records the active upgrade phase and safe operation without storing arbitrary error data',t=>{
+ const {directory,service}=fixture(t);
+ const {ProcessFailure}=require('../../apps/bootstrapper/dist/common/runtime/process');
+ service.transition(directory,'retaining-previous-images');
+ service.transition(directory,'backup-starting',{},'retaining-previous-images');
+ const failure=new ProcessFailure('/private/rsync',23,null,false);
+ failure.privatePayload='private-child-output';
+ const result=service.transition(directory,'needs-inspection',{failure},'backup-starting');
+ assert.equal(result.lastActivePhase,'backup-starting');assert.equal(result.failure.operation,'rsync');
+ assert.equal(result.failure.status,23);assert(!fs.readFileSync(path.join(directory,'operation.json'),'utf8').includes('private'));
+});
 test('upgrade durable phases cannot skip retained images or backup readiness',t=>{
  const {directory,service}=fixture(t);
  let state=service.transition(directory,'retaining-previous-images');

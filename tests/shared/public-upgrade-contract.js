@@ -6,10 +6,31 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const {execFileSync} = require('node:child_process');
-const {download, prepare, archiveConfigDigest, prepareSource, run, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI} = require('../e2e/public-upgrade');
+const {publishedSource, download, prepare, archiveConfigDigest, prepareSource, readConfiguration, run, preserved, replaceController, replaceControllerAndWait, webReconciliation, controllerFixture, waitForServices, NativeCLI, recoveryFaultReadback, interruptedRecovery} = require('../e2e/public-upgrade');
 const {preparationFailure} = require('../e2e/prepare-images');
-const edge = require('../../config/releases/upgrade-paths.json').transitions.find(row => row.to === fs.readFileSync(path.join(__dirname, '../../VERSION'), 'utf8').trim());
+const edge = require('../../infrastructure/releases/upgrade-paths.json').transitions.find(row => row.to === fs.readFileSync(path.join(__dirname, '../../VERSION'), 'utf8').trim());
+const guidedEdge = edge.from === '2.0.1' && edge.to === '2.1.0';
 const id = char => 'sha256:' + char.repeat(64);
+const faultWrapper = guided => 'public-upgrade-native-' + (guided ? 'guided-recover-paired' : 'recover') + '-docker-compose-up-failed';
+test('paired upgrade and rollback compare the restored Beta authorization without returning its payload', t => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'paired-upgrade-binding-'));
+  t.after(() => fs.rmSync(state, {recursive: true, force: true}));
+  const projects = path.join(state, '.projects.env');
+  fs.mkdirSync(projects);
+  fs.writeFileSync(path.join(state, '.docker.env'), 'example');
+  fs.writeFileSync(path.join(projects, '.wizard.env'), 'wizard');
+  const before = readConfiguration(state, false);
+  assert.deepEqual(before, {'.docker.env': 'example', '.projects.env/.wizard.env': 'wizard'});
+  assert.throws(() => readConfiguration(state, true), /public-upgrade-configuration-changed/);
+  const binding = path.join(projects, '.wizard.env.system-beta.json'), content = '{"candidateJobId":42}';
+  fs.writeFileSync(binding, content, {mode: 0o600});
+  const original = readConfiguration(state, true);
+  assert.deepEqual(original, {...before, systemBetaBindingSha256: crypto.createHash('sha256').update(content).digest('hex')});
+  fs.writeFileSync(binding, content + '\n');
+  assert.notEqual(preserved(readConfiguration(state, true)), preserved(original));
+  fs.unlinkSync(binding);
+  assert.throws(() => readConfiguration(state, true), /public-upgrade-configuration-changed/);
+});
 function fixture() {
   const metadata = {format: 'system-accepted-release-v1', version: edge.from, tag: 'v' + edge.from, platform: 'linux/amd64',
     source: {repository: 'https://github.com/example/system.git', revision: 'a'.repeat(40), tree: 'b'.repeat(40), wizardRevision: 'c'.repeat(40)},
@@ -87,7 +108,7 @@ test('controller override retains fixture adapters while native Compose owns ima
   const selected = controllerFixture(baseline, '/recovered-data/platform/fixture').services.bootstrapper;
   assert.deepEqual(Object.keys(selected.environment).sort(), ['GITLAB_OMNIBUS_CONFIG', 'GITLAB_RUNNER_HELPER_IMAGE',
     'SYSTEM_PUBLIC_UPGRADE_FIXTURE', 'SYSTEM_WIZARD_ENVIRONMENT_IMAGE']);
-  const core = fs.readFileSync(path.resolve(__dirname, '../../config/system/docker-compose.yml'), 'utf8');
+  const core = fs.readFileSync(path.resolve(__dirname, '../../infrastructure/system/docker-compose.yml'), 'utf8');
   const environment = core.split('    environment:\n')[1].split('    volumes:\n')[0];
   const nativeKeys = [...environment.matchAll(/^      ([A-Z_]+):/gm)].map(match => match[1]);
   assert(nativeKeys.includes('SYSTEM_BOOTSTRAPPER_STAGED_CONTROLLER'));
@@ -308,6 +329,15 @@ test('previous public fixture is selected explicitly and redirects stay anonymou
   await assert.rejects(download('example/system', edge.from, async () => new Response(null, {status: 302, headers: {location: 'http://attacker.invalid/file'}})), /redirect/);
   await assert.rejects(download('example/system', edge.from, async () => new Response(null, {status: 404})), /unavailable/);
 });
+test('published predecessor layout selects its exact Wizard identity and rejects conflicting fields', async () => {
+  const metadata = fixture();
+  const {wizardRevision, ...source} = metadata.source;
+  metadata.source = {...source, sourceLayout: 'system-monorepo-v1', wizardSourceTree: 'd'.repeat(40)};
+  assert.deepEqual(await download('example/system', edge.from, async () => Response.json(metadata)), metadata);
+  assert.equal(publishedSource(metadata).wizardSourceTree, 'd'.repeat(40));
+  metadata.source.wizardRevision = wizardRevision;
+  await assert.rejects(download('example/system', edge.from, async () => Response.json(metadata)), /identity-invalid/);
+});
 test('image preparation verifies manifest/config independently of the exact accepted daemon ID before saving archives', async () => {
   const metadata = fixture(), calls = [];
   let corrupt = image => image, badManifest = false;
@@ -384,40 +414,183 @@ test('future publication config digests come from verified saved archive bytes i
 test('preparation diagnostics expose only bounded source-owned failure codes', () => {
   assert.match(preparationFailure(Error('previous-public-image-identity-mismatch')), /failed: previous-public-image-identity-mismatch;/);
   assert.match(preparationFailure(Error('previous-public-manifest-identity-mismatch')), /failed: previous-public-manifest-identity-mismatch;/);
+  assert.equal(preparationFailure(Error('public-upgrade-source-archive-failed')),
+    'Candidate image preparation failed: public-upgrade-source-archive-failed; see public build log.');
+  const {requireCandidateFirewall}=require('../../apps/bootstrapper/dist/modules/ci/contextSelection');
+  const marker='apps/bootstrapper/src/modules/firewall/rules.ts';
+  assert.throws(()=>requireCandidateFirewall([marker,'operator-private-input'],'system-monorepo-v2'),error=>{
+    assert.equal(preparationFailure(error),'Candidate image preparation failed: firewall-native-fixture-required: tests/firewall/namespace.js; regenerate the candidate context.');
+    return true;
+  });
   assert.equal(preparationFailure(Error('secret token and private upstream output')),
     'Candidate image preparation failed: candidate-preparation-failed; see public build log.');
 });
-test('source preparation keeps exact target and previous Git objects with a clean native checkout', () => {
+function sourcePreparationFixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'public-upgrade-source-contract-'));
-  try {
-    const origin = path.join(directory, 'origin'), output = path.join(directory, 'output');
-    fs.mkdirSync(origin); fs.mkdirSync(output);
-    const git = args => execFileSync('git', ['-C', origin, ...args], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
-    git(['init']);
-    fs.writeFileSync(path.join(origin, 'VERSION'), edge.to + '\n');
-    git(['add', 'VERSION']);
-    git(['update-index', '--add', '--cacheinfo', '160000,' + 'c'.repeat(40) + ',wizard']);
-    git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Prepared source']);
-    const revision = git(['rev-parse', 'HEAD']);
-    const previous = {source: {repository: origin, revision, tree: git(['rev-parse', 'HEAD^{tree}']), wizardRevision: 'c'.repeat(40)}};
-    const execute = (command, args, options) => {
-      const sourceRoot = path.resolve(__dirname, '../..');
-      return execFileSync(command, args.map(value => value === sourceRoot ? origin : value), options);
-    };
-    const prepared = prepareSource(output, previous, {...process.env, CI_COMMIT_SHA: revision}, execute);
-    assert.match(prepared.sha256, /^[a-f0-9]{64}$/);
-    const restored = path.join(directory, 'restored'); fs.mkdirSync(restored);
-    execFileSync('tar', ['-xzf', prepared.archive, '-C', restored]);
-    assert.equal(execFileSync('git', ['-C', restored, 'rev-parse', 'HEAD'], {encoding: 'utf8'}).trim(), revision);
-    assert.equal(execFileSync('git', ['-C', restored, 'status', '--porcelain'], {encoding: 'utf8'}), '');
-    assert.equal(fs.readFileSync(path.join(restored, 'VERSION'), 'utf8').trim(), edge.to);
-  } finally { fs.rmSync(directory, {recursive: true, force: true}); }
+  t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+  const origin = path.join(directory, 'origin'), output = path.join(directory, 'output');
+  fs.mkdirSync(origin); fs.mkdirSync(output);
+  const gitEnv = {...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_COUNT: '0', GIT_CONFIG_PARAMETERS: '', GIT_ALLOW_PROTOCOL: 'file'};
+  const git = (checkout, args, env = gitEnv) =>
+    execFileSync('git', ['-C', checkout, ...args], {env, encoding: 'utf8', stdio: 'pipe'}).trim();
+  const commit = message => git(origin, ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Fixture',
+    '-c', 'user.email=fixture@example.invalid', 'commit', '-m', message]);
+  git(origin, ['init']);
+  fs.writeFileSync(path.join(origin, 'VERSION'), edge.from + '\n');
+  git(origin, ['add', 'VERSION']);
+  const wizardRevision = 'c'.repeat(40);
+  git(origin, ['update-index', '--add', '--cacheinfo', '160000,' + wizardRevision + ',wizard']);
+  commit('Prepared source');
+  const previous = {source: {repository: origin, revision: git(origin, ['rev-parse', 'HEAD']),
+    tree: git(origin, ['rev-parse', 'HEAD^{tree}']), wizardRevision}};
+  git(origin, ['rm', '--cached', 'wizard']);
+  fs.writeFileSync(path.join(origin, 'VERSION'), edge.to + '\n');
+  fs.mkdirSync(path.join(origin, 'apps/wizard'), {recursive: true});
+  fs.writeFileSync(path.join(origin, 'apps/wizard/index.html'), '<html>native Wizard</html>\n');
+  git(origin, ['add', 'VERSION', 'apps/wizard']);
+  commit('Nested source');
+  const revision = git(origin, ['rev-parse', 'HEAD']);
+  const sourceRoot = path.resolve(__dirname, '../..');
+  const execute = (command, args, options) =>
+    execFileSync(command, args.map(value => value === sourceRoot ? origin : value), options);
+  return {directory, origin, output, previous, revision, gitEnv, git, execute};
+}
+test('source preparation keeps exact target and previous Git objects and disables automatic maintenance for both shallow fetches', t => {
+  const {directory, origin, output, previous, revision, gitEnv, git, execute} = sourcePreparationFixture(t);
+  const trace = path.join(directory, 'fetch-trace.jsonl');
+  const prepared = prepareSource(output, previous, {...gitEnv, CI_COMMIT_SHA: revision, GIT_TRACE2_EVENT: trace}, execute);
+  assert.equal(prepared.sha256, crypto.createHash('sha256').update(fs.readFileSync(prepared.archive)).digest('hex'));
+  const restored = path.join(directory, 'restored');
+  fs.mkdirSync(restored);
+  execFileSync('tar', ['-xzf', prepared.archive, '-C', restored]);
+  const wizardEntries = commit => ['ls-tree', commit, 'wizard', 'apps/wizard'];
+  for (const commit of [revision, previous.source.revision]) {
+    assert.equal(git(restored, ['rev-parse', '--verify', commit + '^{commit}']), commit);
+    assert.equal(git(restored, ['rev-parse', commit + '^{tree}']), git(origin, ['rev-parse', commit + '^{tree}']));
+    assert.equal(git(restored, wizardEntries(commit)), git(origin, wizardEntries(commit)));
+  }
+  assert.equal(git(restored, ['rev-parse', 'HEAD']), revision);
+  assert.equal(git(restored, ['status', '--porcelain']), '');
+  assert.equal(fs.readFileSync(path.join(restored, 'VERSION'), 'utf8').trim(), edge.to);
+  assert.equal(fs.readFileSync(path.join(restored, 'apps/wizard/index.html'), 'utf8'), '<html>native Wizard</html>\n');
+
+  const clean = path.join(directory, 'quickstart'), repository = 'https://github.com/example/system.git';
+  const cloneEnv = {...gitEnv, GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'url.file://' + restored + '.insteadOf', GIT_CONFIG_VALUE_0: repository};
+  git(directory, ['-c', 'core.hooksPath=/dev/null', 'clone', '--no-checkout', '--', repository, clean], cloneEnv);
+  git(clean, ['-c', 'core.hooksPath=/dev/null', 'checkout', '--detach', revision]);
+  assert.equal(git(clean, ['rev-parse', 'HEAD']), revision);
+  assert.equal(git(clean, ['rev-parse', 'HEAD^{tree}']), git(origin, ['rev-parse', 'HEAD^{tree}']));
+  assert.equal(git(clean, wizardEntries('HEAD')), git(origin, wizardEntries('HEAD')));
+  assert.equal(git(clean, ['status', '--porcelain']), '');
+  assert.equal(git(clean, ['config', '--get', 'remote.origin.url']), repository);
+
+  const events = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const shallowFetches = events.filter(event => event.event === 'start' &&
+    event.argv.includes('fetch') && event.argv.includes('--depth=1'));
+  assert.deepEqual(shallowFetches.map(event => event.argv.at(-1)), [revision, previous.source.revision]);
+  const maintenance = shallowFetches.flatMap(fetch => events.filter(event =>
+    event.event === 'child_start' && event.sid === fetch.sid && event.argv.includes('--auto') &&
+    (event.argv.includes('maintenance') || event.argv.includes('gc')))
+    .map(event => ({revision: fetch.argv.at(-1), command: event.argv})));
+  assert.deepEqual(maintenance, [], 'neither shallow fetch starts automatic maintenance');
+});
+test('source preparation leaves no partial archive and preserves a verified archive after a tar failure', async t => {
+  const {directory, output, previous, revision, gitEnv, execute} = sourcePreparationFixture(t);
+  const env = {...gitEnv, CI_COMMIT_SHA: revision};
+  const archiveFailure = 'public-upgrade-source-archive-failed';
+  const partial = Buffer.from('partial archive');
+  const nativeTarFailure = Object.assign(Error('tar: /private/source/.git/objects/pack/tmp_pack: File removed before we read it'),
+    {status: 1, stderr: Buffer.from('private upstream output')});
+  let tarAttempts = 0;
+  const failTar = (command, args, options) => {
+    if (command !== 'tar' || args[0] !== '-czf') {
+      return execute(command, args, options);
+    }
+    tarAttempts++;
+    fs.writeFileSync(args[1], partial);
+    throw nativeTarFailure;
+  };
+  function checkFailure(destination, tar = failTar) {
+    let failure;
+    const before = tarAttempts;
+    try {
+      prepareSource(destination, previous, env, tar);
+    } catch (error) {
+      failure = error;
+    }
+    assert.equal(tarAttempts, before + 1);
+    return failure;
+  }
+  function checkDiagnostic(failure) {
+    assert.equal(failure?.message, archiveFailure);
+    assert.equal(preparationFailure(failure),
+      'Candidate image preparation failed: public-upgrade-source-archive-failed; see public build log.');
+  }
+
+  await t.test('no partial output on the first attempt', () => {
+    const firstOutput = path.join(directory, 'first-output');
+    fs.mkdirSync(firstOutput);
+    const failure = checkFailure(firstOutput);
+    assert.deepEqual(fs.readdirSync(firstOutput), []);
+    checkDiagnostic(failure);
+  });
+  await t.test('a retry preserves the published archive byte for byte', () => {
+    const prepared = prepareSource(output, previous, env, execute);
+    const bytes = fs.readFileSync(prepared.archive);
+    assert.equal(prepared.sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
+    const failure = checkFailure(output);
+    assert.ok(fs.readFileSync(prepared.archive).equals(bytes), 'the verified archive retains its original bytes');
+    assert.deepEqual(fs.readdirSync(output), [path.basename(prepared.archive)]);
+    checkDiagnostic(failure);
+  });
+  await t.test('secondary cleanup failure preserves the original tar failure and emits a fixed notice', child => {
+    const cleanupOutput = path.join(directory, 'cleanup-output');
+    fs.mkdirSync(cleanupOutput);
+    let staging;
+    let cleanupAttempts = 0;
+    let stderr = '';
+    const rmSync = fs.rmSync;
+    const remove = child.mock.method(fs, 'rmSync', (target, options) => {
+      if (target === staging && path.dirname(target) === cleanupOutput) {
+        cleanupAttempts++;
+        throw Error('private cleanup failure');
+      }
+      return rmSync(target, options);
+    });
+    const write = child.mock.method(process.stderr, 'write', bytes => {
+      stderr += bytes.toString();
+      return true;
+    });
+    let failure;
+    try {
+      failure = checkFailure(cleanupOutput, (command, args, options) => {
+        if (command === 'tar' && args[0] === '-czf') {
+          staging = path.dirname(args[1]);
+        }
+        return failTar(command, args, options);
+      });
+    } finally {
+      write.mock.restore();
+      remove.mock.restore();
+    }
+    assert.equal(cleanupAttempts, 1);
+    checkDiagnostic(failure);
+    assert.equal(failure.cause, nativeTarFailure);
+    assert.equal(stderr, 'Public upgrade source cleanup failed.\n');
+  });
 });
 test('same candidate drives real CLI operations, interrupted offline recovery and restart before recording evidence', async () => {
   const metadata = fixture(), events = [], reconciliations = [];
   const files = {'.docker.env': "# fixture\nexport BOOTSTRAPPER_IMAGE='old'\nexport WIZARD_IMAGE='custom'\nKEEP='yes'\n", '.projects.env/.demo.env': 'project-source-preserved\n'};
   let selected = [id('5'), id('6')], working = {...files}, phase = 'planned', controller = 'not-started', interrupt = false;
-  const candidate = {spec: {restore: {base: '/recovered-data/platform'}, publicUpgrade: {metadata, edge}, images: {candidate: {id: id('5')}, wizard: {id: id('6')}, nginx: {id: id('7')}}},
+  let postBackup = {state: 'available-on-request'}, independentFirstFailure;
+  const targetSource = 'e'.repeat(40);
+  const wizardBuild = {version: '2.1.0', revision: targetSource, buildId: '42', createdAt: '2026-01-01T00:00:00.000Z'};
+  const candidate = {id: 'f'.repeat(24), spec: {sourceRevision: targetSource, sourceTree: '7'.repeat(40),
+    sourceLayout: 'system-monorepo-v2', wizardSourceTree: '8'.repeat(40), ciIdentity: {projectId: 5, pipelineId: 31, candidateJobId: 42},
+    restore: {base: '/recovered-data/platform'}, publicUpgrade: {metadata, edge}, images: {candidate: {id: id('5')}, wizard: {id: id('6')}, nginx: {id: id('7')}}},
     evidence: {}, stage: async (_name, action) => action(), call: async () => {}, inner: async args => {
       if (args[0] === 'inspect') {
         assert.deepEqual(args, ['inspect', 'system_web_1']);
@@ -428,7 +601,8 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
       assert.deepEqual(args, ['restart', 'system_bootstrapper_1']);
       return '';
     }};
-  const native = {createCredential: async () => {}, initialize: async () => { events.push('initialize'); selected = [id('3'), id('4')]; },
+  const native = {layoutHandoff: {releasedLayoutRefused: true, checkoutHydrated: true, freshSelectionVerified: true,
+    packageSha256: 'd'.repeat(64)}, createCredential: async () => {}, initialize: async () => { events.push('initialize'); selected = [id('3'), id('4')]; },
     cli: async (operation, confirmation) => {
       events.push(operation);
       if (operation === 'plan') return {installedVersion: edge.from, targetVersion: edge.to, confirmPlanSha256: 'a'.repeat(64), ...(edge.databaseMigration ? {gitlabPrerequisite:{fromVersion:'19.5.3',toVersion:'19.6.1',checkpointSha256:'b'.repeat(64)}} : {})};
@@ -438,16 +612,58 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
         return {phase, dataSampleVerified: true};
       }
       if (operation === 'recover') {
-        if (interrupt) { interrupt = false; controller = 'rollback-started'; throw Error('one-shot-recovery-failure'); }
+        if (interrupt) {
+          interrupt = false;
+          controller = 'rollback-started';
+          throw Object.assign(Error(faultWrapper(false)),{exitCode:1});
+        }
         phase = controller = 'rolled-back'; selected = [id('3'), id('4')];
         working = {...files, '.docker.env': files['.docker.env'].replace("'old'", "'system-bootstrapper-recovery:" + 'b'.repeat(64) + "'").replace("'custom'", "'system-bootstrapper-recovery:" + 'c'.repeat(64) + "'")};
       }
       return {operation: {phase, recoveryImageSelectors: phase === 'rolled-back'}, controller};
-    }, offline: async () => events.push('old-images-removed'), interruptRecovery: async () => { interrupt = true; },
+    },
+    guided: async (operation, confirmation, filename) => {
+      events.push('guided-' + operation);
+      if (operation === 'plan') return {edge, confirmPlanSha256: 'a'.repeat(64), initialPairedPlanSha256: 'b'.repeat(64)};
+      if (operation === 'apply') {
+        if (confirmation !== 'a'.repeat(64)) throw Error('public-upgrade-native-guided-apply-guided-upgrade-approved-plan-mismatch');
+        phase = 'verified'; selected = [id('5'), id('6')];
+      }
+      if (operation === 'backup') {
+        assert.equal(confirmation, 'a'.repeat(64));
+        if (filename === native.backupFile('before')) throw Error('public-upgrade-native-guided-backup-guided-upgrade-backup-filenames-must-differ');
+        assert.equal(filename, native.backupFile('after'));
+        postBackup = {state: 'verified', file: filename, operation: 'a'.repeat(32), receiptSha256: 'f'.repeat(64)};
+      }
+      if (operation === 'recover-paired') {
+        assert.equal(confirmation, 'a'.repeat(64));
+        if (interrupt) {
+          interrupt = false;
+          phase = 'paired-recovery-started';
+          throw independentFirstFailure || Object.assign(Error(faultWrapper(true)),{exitCode:1});
+        }
+        phase = 'paired-rolled-back'; selected = [id('3'), id('4')];
+        working = {...files, '.docker.env': files['.docker.env'].replace("'old'", "'system-bootstrapper-recovery:" + 'b'.repeat(64) + "'").replace("'custom'", "'system-bootstrapper-recovery:" + 'c'.repeat(64) + "'")};
+      }
+      return {phase, upgrade: phase === 'verified' ? 'verified' : 'inspect-phase', credential: 'revoked', postBackup};
+    },
+    backupFile: kind => '/external-seed/' + kind + '.zip',
+    settleGuidedCredential: async () => events.push('reconcile-guided-credential'),
+    offline: async () => events.push('old-images-removed'),
+    waitForRecoveryReadiness: async () => {events.push('authenticated-gitlab-ready');},
+    interruptRecovery: async () => {events.push('armed');interrupt = true;},
+    recoveryFaultObserved: async () => {events.push('fault-observed');return !interrupt;},
+    pairedRecoveryStatus: async () => {events.push('paired-native-status');return {controller:'rollback-started'};},
     restoreOriginal: async () => { events.push('restore-original'); working = {...files}; },
     finish: async () => { events.push('finish'); selected = [id('5'), id('6')]; },
     revokeCredential: async () => events.push('revoke')};
+  const visibleVersions=[];
   const dependencies = {configuration: async () => working, native,
+    routedMetadata: {verifyRoutedBuild: async () => {
+      visibleVersions.push('target'); return {controllerVersion: '2.1.0', wizard: wizardBuild};
+    }, verifyPredecessorRoutes: async () => {
+      visibleVersions.push('predecessor'); return {indexSha256: '1'.repeat(64)};
+    }},
     storage: {attach: async () => events.push('backup-attached'), detach: async () => events.push('backup-detached')}, baseline: {Image: id('5')},
     verify: async (web, images) => {
       if (web) {
@@ -459,25 +675,58 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
       }
     }, dataSample: async () => ({sha256: 'a'.repeat(64), sampledProjects: 1}), imageIds: async () => selected};
   await run(candidate, {}, dependencies);
-  assert.deepEqual(events, ['backup-attached', 'initialize', 'plan', 'apply', 'apply', 'status', 'backup-detached', 'old-images-removed',
-    'recover', 'status', 'recover', 'status', 'restore-original', 'finish', 'revoke']);
+  assert.deepEqual(events, guidedEdge ? [
+    'backup-attached', 'initialize', 'guided-plan', 'guided-apply', 'guided-apply', 'guided-status',
+    'guided-backup', 'guided-status', 'guided-backup', 'guided-status', 'backup-detached', 'old-images-removed',
+    'authenticated-gitlab-ready', 'armed', 'guided-recover-paired', 'fault-observed', 'guided-status', 'paired-native-status', 'guided-recover-paired',
+    'guided-status', 'restore-original', 'finish',
+    'reconcile-guided-credential', 'revoke',
+  ] : ['backup-attached', 'initialize', 'plan', 'apply', 'apply', 'status', 'backup-detached', 'old-images-removed',
+    'armed', 'recover', 'fault-observed', 'status', 'recover', 'status', 'restore-original', 'finish', 'revoke']);
+  if (guidedEdge) {
+    assert.deepEqual(visibleVersions,['predecessor','target','predecessor','predecessor','target']);
+    assert.deepEqual(candidate.evidence.routedMetadata.observations.map(item => item.phase),
+      ['predecessor', 'successor', 'paired-rollback', 'restarted', 'recovered']);
+    assert.equal(candidate.evidence.routedMetadata.observations[0].sourceRevision, metadata.source.revision);
+    assert.equal(candidate.evidence.routedMetadata.observations[1].sourceRevision, targetSource);
+    assert.deepEqual(candidate.evidence.prebuiltLayout, native.layoutHandoff);
+    for (const proof of ['guidedPlanVerified', 'guidedCredentialRevoked', 'guidedPostBackupVerified',
+      'guidedPostBackupFailureSeparated']) assert.equal(candidate.evidence.publicUpgrade[proof], true);
+  }
   assert.equal(candidate.evidence.publicUpgrade.rollbackVerified, true);
   assert.equal(candidate.evidence.publicUpgrade.fromSourceRevision, metadata.source.revision);
   assert.equal(reconciliations.length, 1, 'Explicit recovery restart uses the injected verifier once with its bound web baseline.');
+  if (guidedEdge) {
+    const initialReason = 'public-upgrade-native-guided-recover-paired-file-missing';
+    independentFirstFailure = Object.assign(Error(initialReason), {exitCode: 1});
+    events.length = 0;
+    postBackup = {state: 'available-on-request'};
+    delete candidate.evidence.publicUpgrade;
+    await assert.rejects(run(candidate, {}, dependencies), error => error === independentFirstFailure);
+    assert.equal(events.filter(event => event === 'guided-recover-paired').length, 1);
+    assert(!events.includes('fault-observed')&&!events.includes('paired-native-status'));
+    assert.equal(candidate.evidence.publicUpgrade, undefined);
+    independentFirstFailure = undefined;
+    working = {...files};
+    postBackup = {state: 'available-on-request'};
+  }
   // The real combined flow has already migrated GitLab. Reuse that session and
   // leave recovered selectors intact until the one final database rollback.
-  events.length=0;working={...files};selected=[id('5'),id('6')];
-  native.preparedMigration=true;native.live='/recovered-data/platform';
-  native.planDir='/recovered-data/platform/recovery/upgrade-plans/candidate-fixture';
-  native.selectMigratedPublic=async()=>{events.push('reuse-migrated');selected=[id('3'),id('4')];};
-  await run(candidate,{},dependencies);
-  assert.deepEqual(events,['backup-attached','reuse-migrated','plan','apply','apply','status','backup-detached','old-images-removed',
-    'recover','status','recover','status']);
-  assert.equal(native.pairedCheckpoint,'/recovered-data/platform/recovery/controller-updates/candidate-fixture');
-  assert(working['.docker.env'].includes('system-bootstrapper-recovery:'));
-  delete native.preparedMigration;
+  if (edge.databaseMigration) {
+    events.length=0;working={...files};selected=[id('5'),id('6')];
+    native.preparedMigration=true;native.live='/recovered-data/platform';
+    native.planDir='/recovered-data/platform/recovery/upgrade-plans/candidate-fixture';
+    native.selectMigratedPublic=async()=>{events.push('reuse-migrated');selected=[id('3'),id('4')];};
+    await run(candidate,{},dependencies);
+    assert.deepEqual(events,['backup-attached','reuse-migrated','plan','apply','apply','status','backup-detached','old-images-removed',
+      'armed','recover','fault-observed','status','recover','status']);
+    assert.equal(native.pairedCheckpoint,'/recovered-data/platform/recovery/controller-updates/candidate-fixture');
+    assert(working['.docker.env'].includes('system-bootstrapper-recovery:'));
+    delete native.preparedMigration;
+  }
 
   delete candidate.evidence.publicUpgrade;
+  postBackup = {state: 'available-on-request'};
   let verifications=0;
   dependencies.verify=async()=>{if(++verifications===5)throw Error('final-proof-failed');};
   await assert.rejects(run(candidate,{},dependencies),/final-proof-failed/);
@@ -489,6 +738,144 @@ test('same candidate drives real CLI operations, interrupted offline recovery an
   assert.equal(preserved(files), preserved({...files, '.docker.env': files['.docker.env'].replace("'old'", "'target'")}));
 });
 
+test('offline recovery requires a successful exact full-ID image inventory',async t=>{
+  const previous=fixture();
+  const previousIds=Object.values(previous.images).map(image=>image.imageId);
+  const transport=Object.assign(Error('candidate-overall-timeout'),{systemCode:'ETIMEDOUT',noRetry:true});
+  const cases=[
+    {name:'known exact images absent',rows:[id('f'),'e'.repeat(64)].join('\n')},
+    {name:'empty inventory is valid',rows:''},
+    {name:'previous full ID retained',rows:[id('f'),previousIds[1]].join('\n'),reason:'previous-public-image-not-absent-before-recovery'},
+    {name:'bare full ID still counts',rows:previousIds[0].slice(7),reason:'previous-public-image-not-absent-before-recovery'},
+    {name:'truncated row cannot prove absence',rows:id('f').slice(7,19),reason:'previous-public-image-inventory-invalid'},
+    {name:'failed inventory is unrelated transport failure',error:transport},
+  ];
+  for(const row of cases)await t.test(row.name,async()=>{
+    const calls=[];
+    const native=new NativeCLI({id:'a'.repeat(24),spec:{restore:{base:'/recovered-data/platform'},
+      publicUpgrade:{metadata:previous}},async inner(args){
+      calls.push(args);
+      if(args[1]==='rm')return '';
+      if(row.error)throw row.error;
+      return row.rows;
+    }});
+    native.write=async(...args)=>calls.push(args);
+    if(row.reason||row.error)await assert.rejects(()=>native.offline(),
+      error=>row.error?error===row.error:error.message===row.reason);
+    else await native.offline();
+    assert.deepEqual(calls,[[native.fixture+'/offline-recovery','previous-public-transport-disabled\n'],
+      ...previousIds.map(imageId=>['image','rm','--force',imageId]),['image','ls','--all','--quiet','--no-trunc']]);
+  });
+});
+
+test('guided recovery waits only for transient replies from the authenticated read-only GitLab endpoint',async t=>{
+  const {Candidate,recover}=require('./disposable-candidate');
+  const token='private-owned-read-token', account={id:7,state:'active'};
+  const connected={status:200,body:JSON.stringify(account)};
+  const transport=Object.assign(Error('docker-exec-failed'),{exitCode:1});
+  const cases=[
+    {name:'proxy startup then authenticated account',replies:[{status:502},{status:503},{status:504},connected]},
+    {name:'unauthorized is terminal',replies:[{status:401},connected],reason:'gitlab-api-request-failed',count:1},
+    {name:'unexpected HTTP error is terminal',replies:[{status:500},connected],reason:'gitlab-api-request-failed',count:1},
+    {name:'wrong account is terminal',replies:[{status:200,body:'{"id":8,"state":"active"}'},connected],
+      reason:'public-upgrade-fixture-credential-unverified',count:1},
+    {name:'malformed private response is terminal',replies:[{status:200,body:token},connected],
+      reason:'public-upgrade-fixture-credential-unverified',count:1},
+    {name:'transport is not retried',replies:[transport,connected],reason:transport.message,count:1},
+    {name:'readiness budget bounds any transient retries',replies:[{status:503},{status:502},connected],
+      reason:'readiness-timeout',budget:2000,count:2},
+    {name:'candidate deadline bounds readiness',replies:[{status:503},connected],
+      reason:'readiness-timeout',deadline:1000,count:1},
+    {name:'candidate cancellation is preserved',replies:[{status:503},connected],cancel:true,
+      reason:'canceled-or-overall-timeout',count:1},
+  ];
+  for(const value of cases)await t.test(value.name,async()=>{
+    let now=0, requests=0;
+    const candidate={id:'a'.repeat(24),spec:{restore:{base:'/recovered-data/platform'},readinessMilliseconds:value.budget},
+      results:[],checkpoint:()=>{},now:()=>now,deadline:value.deadline||60000,canceled:false,
+      wait:Candidate.prototype.wait,async sleep(ms){now+=ms;if(value.cancel)this.canceled=true;},
+      async request(url,options){
+        assert.equal(url,'https://gitlab.candidate.test/api/v4/user');
+        assert.deepEqual(options,{method:'GET',headers:{'PRIVATE-TOKEN':token}});
+        const reply=value.replies[requests++];
+        if(reply instanceof Error)throw reply;
+        return reply;
+      }};
+    const native=new NativeCLI(candidate);
+    native.token={token,root_id:7};
+    const execute=()=>Candidate.prototype.stage.call(candidate,'public-release-upgrade-2-0-1-to-2-1-0',
+      ()=>native.waitForRecoveryReadiness());
+    if(value.reason){
+      await assert.rejects(execute(),error=>value.replies[0]===transport?error===transport:error.message===value.reason);
+      const [stage]=recover({runId:candidate.id,resources:[],results:candidate.results}).results;
+      assert.equal(stage.reason,value.reason);
+      assert(!JSON.stringify(stage).includes(token));
+    }else await execute();
+    assert.equal(requests,value.count||value.replies.length);
+    assert.equal(candidate.polling,undefined);
+  });
+});
+
+test('interrupted recovery resumes only after the owned fault and both applicable statuses',async t=>{
+  const {Candidate,recover}=require('./disposable-candidate');
+  for(const guided of [false,true])await t.test(guided?'guided':'historical',async t=>{
+    const operation=guided?'recover-paired':'recover';
+    const initial=Object.assign(Error(faultWrapper(guided)),{exitCode:1});
+    const uncertain=Object.assign(Error(faultWrapper(guided)),{exitCode:1,systemCode:'ENOBUFS',uncertain:true});
+    const unclassified=Object.assign(Error(faultWrapper(guided).replace(/docker-compose-up-failed$/,'unclassified-error')),{exitCode:1});
+    const wrongExit=Object.assign(Error(faultWrapper(guided)),{exitCode:7});
+    const statusFailed=Object.assign(Error('public-upgrade-native-status-file-missing'),{exitCode:1});
+    const cases=[
+      {name:'confirmed owned interruption resumes',fired:true},
+      {name:'fault still armed',error:initial},
+      {name:'unavailable readback preserves initial',readbackError:true,error:initial},
+      {name:'uncertain exit does not count',first:uncertain,error:uncertain},
+      {name:'unclassified native failure stops without evidence readback',first:unclassified,error:unclassified},
+      {name:'wrong native exit does not count',first:wrongExit,error:wrongExit},
+      {name:'status lookup error is independent after confirmed interruption',fired:true,statusError:statusFailed,error:statusFailed},
+      {name:'native status mismatch prevents resume',fired:true,controller:'completed',
+        reason:'public-upgrade-interrupted-recovery-native-status-incomplete'},
+      {name:'unexpected first success prevents resume',succeeded:true,reason:'public-upgrade-interrupted-recovery-not-refused'},
+    ];
+    if(guided)cases.push({name:'guided journal required independently',fired:true,phase:'verified',
+      reason:'public-upgrade-interrupted-recovery-not-journaled'});
+    for(const row of cases)await t.test(row.name,async()=>{
+      const events=[],candidate={id:'a'.repeat(24),resources:[],results:[],now:()=>0,checkpoint:()=>{}};
+      let calls=0;
+      const native={interruptRecovery:async()=>{events.push('armed');},
+        async recoveryFaultObserved(actualGuided){
+          assert.equal(actualGuided,guided);events.push('fault-readback');
+          if(row.readbackError)throw Error('private-path-and-output');
+          return row.fired===true;
+        },
+        async pairedRecoveryStatus(){events.push('native-status');return {controller:row.controller||'rollback-started'};}};
+      const invoke=async(name,confirmation)=>{
+        events.push(name);
+        if(name==='status'){
+          if(row.statusError)throw row.statusError;
+          return {phase:row.phase||'paired-recovery-started',controller:row.controller||'rollback-started'};
+        }
+        assert.equal(name,operation);assert.equal(confirmation,'b'.repeat(64));
+        if(++calls===1&&!row.succeeded)throw row.first||initial;
+        return {phase:'finished'};
+      };
+      const execute=()=>Candidate.prototype.stage.call(candidate,'public-release-upgrade-2-0-1-to-2-1-0',
+        ()=>interruptedRecovery(native,invoke,'b'.repeat(64),guided));
+      if(row.error||row.reason){
+        await assert.rejects(execute(),error=>row.error?error===row.error:error.message===row.reason);
+        assert.equal(calls,1);
+        const sanitized=recover({runId:candidate.id,resources:[],results:candidate.results}).results.at(-1);
+        assert.equal(sanitized.reason,row.error?.message||row.reason);
+        assert(!JSON.stringify(sanitized).includes('private-path-and-output'));
+        if(!row.fired)assert(!events.includes('status'));
+      }else{
+        assert.deepEqual(await execute(),{phase:'finished'});
+        assert.deepEqual(events,['armed',operation,'fault-readback','status',...(guided?['native-status']:[]),operation]);
+      }
+    });
+  });
+});
+
 test('registry adapter preserves arguments and disables previous digest transport during real archive recovery', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'public-upgrade-transport-'));
   try {
@@ -498,8 +885,8 @@ test('registry adapter preserves arguments and disables previous digest transpor
     const reference = 'example/system@' + id('1'), image = id('3');
     fs.writeFileSync(path.join(directory, 'images.tsv'), reference + '\t' + image + '\tprevious\n');
     fs.mkdirSync(path.join(directory,'runtime'));
-    fs.symlinkSync(path.resolve(__dirname,'../../dist'),path.join(directory,'runtime/dist'));
-    fs.symlinkSync(path.resolve(__dirname,'../../node_modules'),path.join(directory,'runtime/node_modules'));
+    fs.symlinkSync(path.resolve(__dirname,'../../apps/bootstrapper/dist'),path.join(directory,'runtime/dist'));
+    fs.symlinkSync(path.resolve(__dirname,'../../apps/bootstrapper/node_modules'),path.join(directory,'runtime/node_modules'));
     fs.writeFileSync(path.join(directory, 'docker.native'), '#!'+process.execPath+'\n'+
       `const fs=require('node:fs');fs.writeFileSync(process.env.SYSTEM_PUBLIC_UPGRADE_FIXTURE+'/arguments',process.argv.slice(2).join('\\n')+'\\n');
        if(process.env.SYSTEM_TEST_NATIVE_INPUT){process.stdout.write(fs.readFileSync(0));process.stderr.write('native-attach-stderr\\n');process.exit(19);}
@@ -508,7 +895,7 @@ test('registry adapter preserves arguments and disables previous digest transpor
        console.log(process.env.SYSTEM_TEST_NATIVE_INSPECT||JSON.stringify([{Id:${JSON.stringify(image)},RepoDigests:[]}]))`, {mode:0o755});
     fs.writeFileSync(path.join(directory, 'docker-compose.native'), '#!'+process.execPath+'\n'+
       `require('node:fs').writeFileSync(process.env.SYSTEM_PUBLIC_UPGRADE_FIXTURE+'/arguments',process.argv.slice(2).join('\\n')+'\\n');process.stdout.write(process.env[process.env.SYSTEM_TEST_COMPOSE_KEY||'BOOTSTRAPPER_IMAGE']||'');`, {mode:0o755});
-    const {PublicUpgradeTransportService}=require('../../dist/modules/testing/publicUpgradeTransport.service');
+    const {PublicUpgradeTransportService}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeTransport.service');
     let output='';
     const service=new PublicUpgradeTransportService({write:bytes=>{output+=bytes.toString();}});
     const invoke=async(program,args,options)=>{
@@ -555,7 +942,7 @@ test('registry adapter preserves arguments and disables previous digest transpor
         directory+'/runtime:/opt/system-public-upgrade:ro',
         ...['/lib/ld-musl-x86_64.so.1','/usr/lib/libstdc++.so.6','/usr/lib/libgcc_s.so.1'].map(file=>directory+'/runtime'+file+':'+file+':ro'),
         directory+'/runtime/lib/ld-musl-x86_64.so.1:/lib/libc.musl-x86_64.so.1:ro'].flatMap(value=>['--volume',value])];
-    const {helperArguments}=require('../../dist/modules/storage/helper');
+    const {helperArguments}=require('../../apps/bootstrapper/dist/modules/storage/helper');
     const nativeArguments=()=>fs.readFileSync(path.join(directory,'arguments'),'utf8').trimEnd().split('\n');
     for(const [ownedImage,runtime]of [[id('3'),['/system/system/seed-operation.js']],
       [id('5'),['/system/dist/cli/main.js','storage']]]){
@@ -657,12 +1044,55 @@ test('registry adapter preserves arguments and disables previous digest transpor
 
     await assert.rejects(() => invoke(docker, args, {env, stdio: 'pipe'}), error => error.status === 87);
     await invoke(docker, ['image', 'inspect', 'system-bootstrapper-recovery:' + 'a'.repeat(64)], {env});
-    fs.writeFileSync(path.join(directory, 'fail-recovery-once'), 'once');
-    const recoveryEnv = {...env, BOOTSTRAPPER_IMAGE: 'system-bootstrapper-recovery:' + 'a'.repeat(64)};
-    await assert.rejects(() => invoke(compose, ['-f', '/source/system/docker-compose.yml', 'up', '-d', 'bootstrapper'],
-      {env: recoveryEnv, stdio: 'pipe'}), error => error.status === 88);
-    assert.equal(fs.existsSync(path.join(directory, 'fail-recovery-once')), false);
-    await invoke(compose, ['-f', '/source/system/docker-compose.yml', 'up', '-d', 'bootstrapper'], {env: recoveryEnv});
+    const marker=path.join(directory,'fail-recovery-once');
+    fs.writeFileSync(marker,'one-shot\n',{mode:0o600});
+    const recoveryEnv={...env,BOOTSTRAPPER_IMAGE:'system-bootstrapper-recovery:'+'a'.repeat(64)};
+    const composeArgs=['--compatibility','-p','system','-f','/source/system/docker-compose.yml',
+      'up','--no-build','--no-deps','--pull','never','-d','bootstrapper'];
+    const rollbackCommand=['--host=unix:///var/run/docker.sock','compose',...composeArgs];
+    const lock=path.join(directory,'configuration/.gitlab-upgrade-lock');
+    const checkpoint=path.join(directory,'recovery/controller-updates/guided-candidate-fixture');
+    fs.mkdirSync(lock,{recursive:true,mode:0o700});
+    fs.mkdirSync(checkpoint,{recursive:true,mode:0o700});
+    const operation='a'.repeat(32), bootId=fs.readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim();
+    const journal=path.join(lock,'host-child.json');
+    const owner=path.join(lock,'controller-owner.json');
+    const state=path.join(checkpoint,'operation.json');
+    const write=(file,value)=>fs.writeFileSync(file,JSON.stringify(value),{mode:0o600});
+    write(owner,{format:'system-controller-operation-v1',operation,bootId});
+    write(state,{format:'system-public-controller-update-v1',leaseOperation:operation,phase:'rollback-started'});
+    const readback=()=>recoveryFaultReadback({fixture:directory,live:directory,checkpoint});
+    assert.equal(readback(),false,'an armed fault is not proof');
+    const guardian=path.resolve(__dirname,'../../apps/bootstrapper/dist/modules/host/guardian.js');
+    const guard=fs.openSync(path.join(lock,'guard'),'w',0o600);
+    try {
+      assert.throws(()=>execFileSync(process.execPath,[guardian,'--guard-fd','3','--journal',journal,
+        '--operation',operation,'--timeout','10','--',process.execPath,docker,...rollbackCommand],
+      {env:recoveryEnv,stdio:['ignore','pipe','pipe',guard]}),error=>{
+        assert.equal(error.status,88);
+        assert.match(error.stderr.toString(),/^Injected one-shot recovery transport failure\.$/m);
+        return true;
+      });
+    }finally{fs.closeSync(guard);}
+    assert.equal(fs.existsSync(marker),false);
+    const completed=JSON.parse(fs.readFileSync(journal,'utf8'));
+    assert.equal(readback(),true,'the actual shim and owned guardian prove which command failed');
+    const legacyCheckpoint=path.join(directory,'recovery/controller-updates/candidate-fixture');
+    fs.mkdirSync(legacyCheckpoint,{mode:0o700});
+    fs.copyFileSync(state,path.join(legacyCheckpoint,'operation.json'));
+    assert.equal(recoveryFaultReadback({fixture:directory,live:directory,checkpoint:legacyCheckpoint}),true,
+      'historical recovery uses the same retained native guardian without a guided journal');
+    const {fixtureDiagnostic}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeHostEntry');
+    assert.equal(fixtureDiagnostic(Error('controller-command-failed'),require('../e2e/public-upgrade-diagnostics.json')),
+      'unclassified-error');
+    for(const changed of [{operation:'b'.repeat(32)},{phase:'running'},{exitCode:1},{bootId:'foreign'}]){
+      write(journal,{...completed,...changed});
+      assert.equal(readback(),false);
+    }
+    write(journal,completed);
+    write(state,{format:'system-public-controller-update-v1',leaseOperation:'b'.repeat(32),phase:'rollback-started'});
+    assert.equal(readback(),false,'a guardian from another checkpoint cannot be adopted');
+    await invoke(docker,rollbackCommand,{env:recoveryEnv});
   } finally { fs.rmSync(directory, {recursive: true, force: true}); }
 });
 
@@ -670,13 +1100,108 @@ test('mount adapter only models the exact owned live filesystem and delegates ba
   const script = path.resolve(__dirname, '../e2e/public-upgrade-findmnt.js');
   const env = {...process.env, SYSTEM_PUBLIC_UPGRADE_LIVE: '/recovered-data/platform'};
   assert.equal(execFileSync(process.execPath, [script, '-rn', '-T', '/recovered-data/platform/configuration', '-o', 'MAJ:MIN'], {env, encoding: 'utf8'}), '0:1\n');
-  const {PublicUpgradeTransportService}=require('../../dist/modules/testing/publicUpgradeTransport.service');
+  const {PublicUpgradeTransportService}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeTransport.service');
   let output='';const service=new PublicUpgradeTransportService({write:bytes=>{output+=bytes.toString();}});
   for (const target of new Set(['/tmp', os.tmpdir()])) {
     const args = ['-rn', '-T', target, '-o', 'MAJ:MIN'];
     output='';assert.equal((await service.findmnt(args,env)).status,0);
     assert.equal(output,execFileSync('/usr/bin/findmnt', args, {encoding: 'utf8'}));
   }
+});
+
+test('leased Docker and GitLab failures reach the native upgrade report without private arguments', async t => {
+  const {ControllerLeaseService} = require('../../apps/bootstrapper/dist/modules/host/controllerLease.service');
+  const {ControllerCommandFailure} = require('../../apps/bootstrapper/dist/modules/host/controllerCommandFailure');
+  const {GitlabNativeApiService} = require('../../apps/bootstrapper/dist/modules/gitlab-provision/nativeApi.service');
+  const {UpgradeReadCredentialService} = require('../../apps/bootstrapper/dist/modules/gitlab-provision/upgradeReadCredential.service');
+  const {fixtureDiagnostic} = require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeHostEntry');
+  const diagnostics = require('../e2e/public-upgrade-diagnostics.json');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'public-recovery-command-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  for (const dir of ['configuration/.projects.env', 'host/letsencrypt', 'bin']) {
+    fs.mkdirSync(path.join(root, dir), {recursive: true, mode: 0o700});
+  }
+  const mock = path.join(root, 'bin/docker');
+  fs.writeFileSync(mock, '#!/bin/sh\necho private-output >&2\nexit 88\n', {mode: 0o700});
+  const lease = new ControllerLeaseService();
+  const environment = {...process.env, PATH: path.dirname(mock) + path.delimiter + process.env.PATH};
+  const socket = '--host=unix:///var/run/docker.sock';
+  lease.acquire({root});
+  try {
+    for (const [args, operation] of [
+      [['image', 'load', '--input', '/private/input'], 'image-load'],
+      [['image', 'inspect', 'private-image'], 'image-inspect'],
+      [['image', 'ls', '--filter', 'reference=private-image'], 'image-ls'],
+      [['image', 'tag', 'private-image', 'private-alias'], 'image-tag'],
+      [['compose', '--compatibility', '-p', 'system', '-f', '/private/compose.yml', 'up', '-d', 'bootstrapper'], 'compose-up'],
+      [['exec', 'private-image', 'echo', 'up'], undefined],
+    ]) {
+      await assert.rejects(lease.command(['docker', socket, ...args], 5, Buffer.alloc(0), environment), error => {
+        assert(error instanceof ControllerCommandFailure);
+        assert.equal(error.exitCode, 88);
+        assert.equal(error.signal, null);
+        assert.equal(error.outputLimit, false);
+        assert.equal(error.operation, operation);
+        assert.equal(fixtureDiagnostic(error, diagnostics), diagnostics.dockerOperations[operation] ?? diagnostics.fallback);
+        assert(!JSON.stringify(error).includes('private'));
+        return true;
+      });
+      const child = JSON.parse(fs.readFileSync(lease.journal, 'utf8'));
+      assert.equal(child.operation, lease.operation);
+      assert.equal(child.phase, 'completed');
+      assert.equal(child.exitCode, 88);
+    }
+  } finally {
+    lease.finish(false);
+  }
+  const api = new GitlabNativeApiService({run: async () => {throw Error('private-output');}});
+  const context = {containerId:'a'.repeat(64), checkout:root};
+  for (const method of ['GET', 'POST']) {
+    await assert.rejects(api.request(context, 'private-token', method, 'user'), error => {
+      assert.equal(error.uncertain, method !== 'GET');
+      assert.equal(fixtureDiagnostic(error, diagnostics), 'gitlab-native-request-incomplete');
+      assert(!JSON.stringify(error).includes('private'));
+      return true;
+    });
+  }
+  assert.equal(fixtureDiagnostic(Error('gitlab-native-request-incomplete'), diagnostics), diagnostics.fallback);
+  const reads = [];
+  const credentials = new UpgradeReadCredentialService({
+    existing: async () => ({context, credential: {token: 'private-token'}, account: {id: 1}}),
+  }, {request: async (_context, _token, method, route) => {
+    reads.push([method, route]);
+    return {status: 503, value: {message: 'private-response'}};
+  }});
+  await assert.rejects(credentials.use({directory:root, checkout:root}, () => assert.fail('unexpected dispatch')), error =>
+    fixtureDiagnostic(error, diagnostics) === 'upgrade-read-credential-authority-invalid');
+  assert.deepEqual(reads, [['GET', 'user'], ['GET', 'personal_access_tokens/self']]);
+  assert.equal(credentials.inspect(root), undefined);
+});
+
+test('fault verification reads the exact edge checkpoint with read-only live storage',async()=>{
+  const calls=[];
+  const candidate={id:'a'.repeat(24),spec:{restore:{base:'/recovered-data/platform'},images:{candidate:{id:id('5')}},
+    publicUpgrade:{metadata:fixture(),edge}},async inner(args,options){
+    calls.push({args,options});
+    return args.includes('-e')?'fired':'{"controller":"rollback-started"}';
+  }};
+  const native=new NativeCLI(candidate);
+  for(const guided of [false,true]){
+    assert.equal(await native.recoveryFaultObserved(guided),true);
+    const {args,options}=calls.at(-1);
+    assert(args.includes('--read-only')&&args.includes('--network')&&args.includes('none'));
+    assert.deepEqual(args.filter((_,index)=>args[index-1]==='--volume'),[native.live+':'+native.live+':ro']);
+    const input=JSON.parse(args.at(-1));
+    assert.deepEqual(input,{fixture:native.fixture,live:native.live,checkpoint:native.live+
+      '/recovery/controller-updates/'+(guided?'guided-':'')+'candidate-'+candidate.id});
+    assert.deepEqual(options,{timeout:30000,boundedTransport:true});
+  }
+  assert.deepEqual(await native.pairedRecoveryStatus(),{controller:'rollback-started'});
+  const {args}=calls.at(-1);
+  assert.equal(args[args.indexOf('--operation')+1],'status');
+  assert.equal(args[args.indexOf('--plan-dir')+1],
+    native.live+'/recovery/public-upgrades/guided-candidate-'+candidate.id);
+  assert(!args.some(value=>value.startsWith('type=bind,src=/external-seed')));
 });
 
 test('native host helper mounts backup strictly for plan/apply and performs recovery/status without backup storage', async () => {
@@ -758,7 +1283,7 @@ test('fixed native diagnostic markers survive the real Docker sanitizer and nati
     fs.writeFileSync(path.join(directory,'docker'),'#!'+process.execPath+'\nconsole.error(process.env.SYSTEM_TEST_PUBLIC_UPGRADE_ERROR);process.exit(7);\n',{mode:0o755});
     process.env.PATH=directory+path.delimiter+previousPath;
     const images=Object.fromEntries(['candidate','wizard','gitlab','runner','nginx'].map(role=>[role,{id:id('7'),archive:'/unused/'+role+'.tar'}]));
-    const candidate=new Candidate({example:fs.readFileSync(path.resolve(__dirname,'../../config/system/.docker.env.example'),'utf8'),
+    const candidate=new Candidate({example:fs.readFileSync(path.resolve(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8'),
       daemonImage:'docker@'+id('8'),images,restore:{base:'/recovered-data/platform'}});
     candidate.daemon='owned-disposable-daemon';
     const native=new NativeCLI(candidate);
@@ -821,6 +1346,89 @@ test('fixed native diagnostic markers survive the real Docker sanitizer and nati
   }
 });
 
+test('prebuilt handoff input binds the immutable npm package to the reviewed source and pipeline', t => {
+  const {packageInput, imageFacts} = require('../e2e/prebuilt-layout');
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'verified-package-input-'));
+  t.after(() => fs.rmSync(temporary, {recursive: true, force: true}));
+  const directory = path.join(temporary, 'test-results/npm-package');
+  fs.mkdirSync(directory, {recursive: true});
+  const {hash, integrity} = require('../../apps/bootstrapper/dist/modules/release/npmIdentity');
+  const bytes = Buffer.from('prebuilt sample');
+  const source = {sourceRevision: 'a'.repeat(40), sourceTree: 'b'.repeat(40)};
+  const identity = {pipelineId: 43, candidateJobId: 15};
+  const receipt = {format: 'system-cli-source-v1', name: '@systembootstrapper/cli',
+    version: '2.1.0', ...source, pipelineId: identity.pipelineId, packageJobId: 14,
+    filename: 'systembootstrapper-cli-2.1.0.tgz', sha256: hash(bytes), integrity: integrity(bytes)};
+  const archive = path.join(directory, receipt.filename);
+  const receiptFile = path.join(directory, 'receipt.json');
+  const writeReceipt = value => fs.writeFileSync(receiptFile, JSON.stringify(value));
+  fs.writeFileSync(archive, bytes);
+  writeReceipt(receipt);
+  const load = () => packageInput(temporary, source, '2.1.0', identity);
+  assert.deepEqual(load(), {receipt, archive});
+  for (const changed of [{sourceTree: 'e'.repeat(40)}, {pipelineId: 42}, {packageJobId: identity.candidateJobId}]) {
+    writeReceipt({...receipt, ...changed});
+    assert.throws(load);
+  }
+  writeReceipt(receipt);
+  fs.writeFileSync(archive, 'substitute');
+  assert.throws(load);
+  fs.unlinkSync(archive);
+  fs.writeFileSync(path.join(directory, 'other'), bytes);
+  fs.symlinkSync('other', archive);
+  assert.throws(load);
+
+  const spec = {sourceRevision: source.sourceRevision, ciIdentity: identity,
+    images: {candidate: {id: id('5'), configDigest: id('5')}, wizard: {id: id('6'), configDigest: id('6')}}};
+  const inspect = ['5', '6'].map(value => ({Id: id(value), Os: 'linux', Architecture: 'amd64',
+    Config: {Labels: {'org.opencontainers.image.revision': source.sourceRevision,
+      'org.system-bootstrapper.source-revision': source.sourceRevision,
+      'org.system-bootstrapper.test-job': String(identity.candidateJobId), untrusted: 'private'}}}));
+  assert.deepEqual(Object.keys(imageFacts(inspect, spec)), ['controller', 'wizard']);
+  assert(!JSON.stringify(imageFacts(inspect, spec)).includes('private'));
+  inspect[1].Config.Labels['org.system-bootstrapper.test-job'] = '16';
+  assert.throws(() => imageFacts(inspect, spec));
+});
+
+test('guided fixture uses the production parser, dedicated journal and proper media binding', async () => {
+  const {parseGuidedUpgrade} = require('../../apps/bootstrapper/dist/modules/host/guidedUpgradeEntry');
+  const candidate = {id: 'a'.repeat(24), spec: {restore: {base: '/recovered-data/platform'},
+    publicUpgrade: {metadata: fixture(), edge: {to: '2.1.0'}}, images: {candidate: {id: id('5')}}}};
+  const calls = [], confirmation = 'e'.repeat(64);
+  candidate.inner = async (args, options) => {
+    const index = args.indexOf('guided');
+    assert(index > 0 && args[index - 1].endsWith('/tests/e2e/public-upgrade-host.js'));
+    const input = parseGuidedUpgrade(args.slice(index + 1));
+    assert.equal(input.directory, '/recovered-data/platform/recovery/guided-upgrades/candidate-' + candidate.id);
+    assert.equal(input.target, input.operation === 'plan' ? '2.1.0' : undefined);
+    assert.equal(input.confirmation, ['plan', 'status'].includes(input.operation) ? undefined : confirmation);
+    assert.equal(args.includes('--token-file'), false);
+    assert.equal(args.includes('type=bind,src=/external-seed,dst=/external-seed'),
+      ['plan', 'apply', 'backup'].includes(input.operation));
+    assert(args.some(value => value.startsWith('NODE_EXTRA_CA_CERTS=')));
+    assert.equal(options.failureCodes['SYSTEM_PUBLIC_UPGRADE_DIAGNOSTIC guided-upgrade-approved-plan-mismatch'],
+      'public-upgrade-native-guided-' + input.operation + '-guided-upgrade-approved-plan-mismatch');
+    calls.push(input.operation);
+    return '{}';
+  };
+  const native = new NativeCLI(candidate);
+  const packagedEntry = '/recovered-data/platform/public-upgrade-fixture-' + candidate.id +
+    '/source/apps/bootstrapper/dist/modules/testing/publicUpgradeHostEntry.js';
+  await native.guided('plan');
+  await native.guided('apply', confirmation);
+  await native.guided('status');
+  await native.guided('backup', confirmation, native.backupFile('after'));
+  await native.guided('recover-paired', confirmation);
+  await native.guided('recover-credential', confirmation);
+  native.layoutHandoff = {checkoutHydrated: true};
+  candidate.inner = async args => {
+    assert.equal(args[args.indexOf('guided') - 1], packagedEntry);
+    return '{}';
+  };
+  await native.guided('status');
+  assert.deepEqual(calls, ['plan', 'apply', 'status', 'backup', 'recover-paired', 'recover-credential']);
+});
+
 test('fixture credential revocation uses the authenticated API before any Rails fallback',async()=>{
   let rails=0;
   const candidate={id:'a'.repeat(24),spec:{restore:{base:'/recovered-data/platform'}},
@@ -828,18 +1436,40 @@ test('fixture credential revocation uses the authenticated API before any Rails 
     rails:async()=>{rails++;}};
   const native=new NativeCLI(candidate);native.token={token:'fixture-token',root_id:1};
   await native.revokeCredential();assert.equal(rails,0);
+  await native.revokeCredential();assert.equal(rails,0,'a cleared credential cannot be reused');
   candidate.api=async()=>{throw Error('unavailable');};
+  native.token={token:'fixture-token',root_id:1};
   await native.revokeCredential();assert.equal(rails,1);
 });
 
+test('a lost verifier credential response reconciles only the owned fixture credential', async () => {
+  const scripts = [];
+  const candidate = {id: 'a'.repeat(24), spec: {restore: {base: '/recovered-data/platform'},
+    publicUpgrade: {edge: {from: '2.0.1', to: '2.1.0', kind: 'controller-wizard', databaseMigration: false}}},
+  rails: async script => {
+    scripts.push(script);
+    if (scripts.length === 1) throw Error('fixture reply lost');
+    return {};
+  }, api: async () => assert.fail('lost response supplies no token')};
+  const native = new NativeCLI(candidate);
+  await assert.rejects(native.createCredential(), /fixture reply lost/);
+  await native.revokeCredential();
+  await native.revokeCredential();
+  assert.equal(scripts.length, 2);
+  const exact = "name:'disposable-public-upgrade-" + candidate.id + "'";
+  assert(scripts.every(script => script.includes(exact)));
+  assert(scripts[0].includes("scopes:['read_api']"));
+  assert(scripts[1].includes('raise if rows.exists?'));
+});
+
 test('native fixture selection adapts only the exact candidate and preserves original selection bytes', () => {
-  const {PublicUpgradeSelectionService} = require('../../dist/modules/testing/publicUpgradeSelection.service');
-  const {imageAssignment} = require('../../dist/modules/host/releaseSelection.service');
+  const {PublicUpgradeSelectionService} = require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeSelection.service');
+  const {imageAssignment} = require('../../apps/bootstrapper/dist/modules/host/releaseSelection.service');
   const service = new PublicUpgradeSelectionService(), directory = fs.mkdtempSync(path.join(os.tmpdir(), 'public-selection-'));
   try {
     const live = path.join(directory, 'live'), configuration = path.join(live, 'configuration');
     fs.mkdirSync(configuration, {recursive:true});
-    const raw = Buffer.concat([fs.readFileSync(path.join(__dirname, '../../config/system/.docker.env.example')), Buffer.from("\nexport BOOTSTRAPPER_IMAGE='"+id('5')+"'\nexport WIZARD_IMAGE='"+id('6')+"'\n")]);
+    const raw = Buffer.concat([fs.readFileSync(path.join(__dirname, '../../infrastructure/system/.docker.env.example')), Buffer.from("\nexport BOOTSTRAPPER_IMAGE='"+id('5')+"'\nexport WIZARD_IMAGE='"+id('6')+"'\n")]);
     const metadata = fixture(), input = {live,previous:metadata,spec:{images:{candidate:{id:id('5')},wizard:{id:id('6')}}}};
     const main = path.join(configuration,'.docker.env'), profile = path.join(configuration,'.release-images.env');
     fs.writeFileSync(main,raw,{mode:0o600});fs.writeFileSync(profile,'original-profile\n',{mode:0o600});
@@ -874,14 +1504,14 @@ test('native fixture selection adapts only the exact candidate and preserves ori
 });
 
 test('future publication fixture is deterministic and verified by the production authority', () => {
-  const {PublicUpgradePublicationService} = require('../../dist/modules/testing/publicUpgradePublication.service');
-  const {HostReleaseAuthorityService} = require('../../dist/modules/host/releaseAuthority.service');
-  const root=path.resolve(__dirname,'../..'), security=require('../../config/gitlab/security-release.json');
+  const {PublicUpgradePublicationService} = require('../../apps/bootstrapper/dist/modules/testing/publicUpgradePublication.service');
+  const {HostReleaseAuthorityService} = require('../../apps/bootstrapper/dist/modules/host/releaseAuthority.service');
+  const root=path.resolve(__dirname,'../..'), security=require('../../infrastructure/gitlab/security-release.json');
   const input=require('./public-upgrade-fixture').publicationFixture();
   const service=new PublicUpgradePublicationService({verify(){throw Error('unexpected checkpoint');}});
   const first=service.prepare(root,input), second=service.prepare(root,input);
   assert(first.proof.equals(second.proof));assert.deepEqual(first.metadata,second.metadata);
-  const generate = "const {PublicUpgradePublicationService}=require('./dist/modules/testing/publicUpgradePublication.service');const input=require('./tests/shared/public-upgrade-fixture').publicationFixture();process.stdout.write(new PublicUpgradePublicationService({verify(){throw Error('unexpected checkpoint');}}).prepare(process.cwd(),input).proof)";
+  const generate = "const {PublicUpgradePublicationService}=require('./apps/bootstrapper/dist/modules/testing/publicUpgradePublication.service');const input=require('./tests/shared/public-upgrade-fixture').publicationFixture();process.stdout.write(new PublicUpgradePublicationService({verify(){throw Error('unexpected checkpoint');}}).prepare(process.cwd(),input).proof)";
   assert(first.proof.equals(execFileSync(process.execPath,['-e',generate],{cwd:root})), 'fresh CLI process must reproduce publication bytes');
   const authority=new HostReleaseAuthorityService({});
   const accepted=authority.publicInputs(first.metadata,first.proof,security);
@@ -899,11 +1529,11 @@ test('future publication fixture is deterministic and verified by the production
 });
 
 test('native host fixture keeps diagnostics fixed and runs initialization through the shared Nest module', async (t) => {
-  const {upgradeCommandFailureCodes}=require('../../dist/modules/gitlab-upgrade/commandFailurePolicy');
-  const {fixtureDiagnostic}=require('../../dist/modules/testing/publicUpgradeHostEntry');
-  const {PublicUpgradeHostService}=require('../../dist/modules/testing/publicUpgradeHost.service');
-  const {HostPolicyError}=require('../../dist/modules/host/install');
-  const {publicUpgradePlanSteps,publicUpgradePlanStep,publicUpgradePlanStepSync,publicUpgradePlanFailureStep}=require('../../dist/modules/host/publicUpgradeFailureContext');
+  const {upgradeCommandFailureCodes}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/commandFailurePolicy');
+  const {fixtureDiagnostic}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeHostEntry');
+  const {PublicUpgradeHostService}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeHost.service');
+  const {HostPolicyError}=require('../../apps/bootstrapper/dist/modules/host/install');
+  const {publicUpgradePlanSteps,publicUpgradePlanStep,publicUpgradePlanStepSync,publicUpgradePlanFailureStep}=require('../../apps/bootstrapper/dist/modules/host/publicUpgradeFailureContext');
   const diagnostics=require('../e2e/public-upgrade-diagnostics.json');
   for(const code of upgradeCommandFailureCodes)assert.equal(diagnostics.errors[code],code);
   assert.deepEqual(Object.keys(diagnostics.planSteps),publicUpgradePlanSteps);
@@ -943,8 +1573,8 @@ test('native host fixture keeps diagnostics fixed and runs initialization throug
     const root=path.resolve(__dirname,'../..'), input=require('./public-upgrade-fixture').publicationFixture();
     input.live=path.join(directory,'live');fs.mkdirSync(path.join(input.live,'configuration'),{recursive:true});
     fs.symlinkSync(root,path.join(directory,'source'),'dir');
-    const {publicUpgradeHostMain}=require('../../dist/modules/testing/publicUpgradeHostEntry');
-    const factory=require('../../node_modules/@nestjs/core').NestFactory;
+    const {publicUpgradeHostMain}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeHostEntry');
+    const factory=require('../../apps/bootstrapper/node_modules/@nestjs/core').NestFactory;
     const previousExitCode=process.exitCode;
     for(const mode of ['bootstrap','request','inner','non-plan']){
       const error=Object.freeze(new Error('private-bootstrap-token:/private/operator'));
@@ -971,8 +1601,8 @@ test('native host fixture keeps diagnostics fixed and runs initialization throug
     }
     fs.writeFileSync(path.join(directory,'fixture.json'),JSON.stringify(input),{mode:0o600});
     const main=path.join(input.live,'configuration/.docker.env');
-    fs.writeFileSync(main,Buffer.concat([fs.readFileSync(path.join(root,'config/system/.docker.env.example')),Buffer.from("\nexport BOOTSTRAPPER_IMAGE='"+input.spec.images.candidate.id+"'\nexport WIZARD_IMAGE='"+input.spec.images.wizard.id+"'\n")]),{mode:0o600});
-    const original=fs.readFileSync(main), security=require('../../config/gitlab/security-release.json');
+    fs.writeFileSync(main,Buffer.concat([fs.readFileSync(path.join(root,'infrastructure/system/.docker.env.example')),Buffer.from("\nexport BOOTSTRAPPER_IMAGE='"+input.spec.images.candidate.id+"'\nexport WIZARD_IMAGE='"+input.spec.images.wizard.id+"'\n")]),{mode:0o600});
+    const original=fs.readFileSync(main), security=require('../../infrastructure/gitlab/security-release.json');
     const service=new PublicUpgradeHostService();service.read=()=>input;
     fs.mkdirSync(path.join(input.live,'runners'));
     const aliases=[['GITLAB_IMAGE','candidate-gitlab:under-test',security.fromImage],['GITLAB_RUNNER_IMAGE','candidate-runner:under-test',security.runner.fromImage]];
@@ -1003,20 +1633,20 @@ test('native host fixture keeps diagnostics fixed and runs initialization throug
     }
     fs.writeFileSync(main,original);
     fs.mkdirSync(path.join(directory,'runtime'),{recursive:true});
-    const {PublicUpgradeRuntimeService}=require('../../dist/modules/testing/publicUpgradeRuntime.service');
+    const {PublicUpgradeRuntimeService}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeRuntime.service');
     new PublicUpgradeRuntimeService().copyApplication(root,path.join(directory,'runtime'));
     const runtime=path.join(directory,'runtime');
     for(const name of ['dist','node_modules','assets'])assert(fs.statSync(path.join(runtime,name)).isDirectory(), 'relocated Root runtime contains '+name);
-    assert(fs.readFileSync(path.join(runtime,'package.json')).equals(fs.readFileSync(path.join(root,'package.json'))));
-    assert(fs.readFileSync(path.join(runtime,'config/gitlab/security-release.json')).equals(fs.readFileSync(path.join(root,'config/gitlab/security-release.json'))));
+    assert(fs.readFileSync(path.join(runtime,'package.json')).equals(fs.readFileSync(path.join(root,'apps/bootstrapper/package.json'))));
+    assert(fs.readFileSync(path.join(runtime,'config/gitlab/security-release.json')).equals(fs.readFileSync(path.join(root,'infrastructure/gitlab/security-release.json'))));
     assert(!fs.existsSync(path.join(runtime,'operations')), 'relocated runtime uses the native Root package');
     assert(!fs.existsSync(path.join(runtime,'gitlab/upgrade-child.js')), 'process watchdog is compiled with the native application');
     const entry=path.join(root,'tests/e2e/public-upgrade-host.js');
     const result=execFileSync(process.execPath,[entry,'initialize'],{env:{...process.env,SYSTEM_PUBLIC_UPGRADE_FIXTURE:directory},encoding:'utf8'});
     assert.deepEqual(JSON.parse(result),{initialized:true});
-    const {NestFactory}=require('../../node_modules/@nestjs/core');
-    const {PublicUpgradeHostModule}=require('../../dist/modules/testing/publicUpgradeHost.module');
-    const {fixtureHostProcess}=require('../../dist/modules/testing/publicUpgradeHost.service');
+    const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core');
+    const {PublicUpgradeHostModule}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeHost.module');
+    const {fixtureHostProcess}=require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeHost.service');
     const app=await NestFactory.createApplicationContext(PublicUpgradeHostModule.register(directory,root),{logger:false,abortOnError:false});
     try{
       const service=app.get(PublicUpgradeHostService),request=service.transport(directory,root);

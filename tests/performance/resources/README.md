@@ -41,11 +41,10 @@ not a fixed sampling frequency. Windows CIM calls each have a three-second
 operation timeout; the service's WSL subprocess also has an outer timeout.
 At most two million stdout bytes are retained; exceeding two million combined
 stdout/stderr bytes triggers cleanup while reading. A timed-out or cancelled
-Linux transport is terminated as its own
-process group, with bounded TERM/KILL cleanup; Windows uses only the recorded
-child PID/tree. Cleanup can add up to about two seconds
-outside the sampling budget. No process-name matching or service shutdown is
-used.
+Linux probe uses the shared process runner to terminate and verify its own process
+group with bounded TERM/KILL cleanup. Windows targets the recorded child PID/tree.
+Cleanup can add up to about two seconds outside the sampling budget. Resource
+observation never signals a process by name or shuts down a service.
 
 ## Report interpretation and privacy
 

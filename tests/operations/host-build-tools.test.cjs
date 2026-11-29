@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {BuildToolsService,runtimePackages}=require('../../dist/modules/host-bootstrap/buildTools.service');
+const {BuildToolsService,runtimePackages}=require('../../apps/bootstrapper/dist/modules/host-bootstrap/buildTools.service');
 const checkout=path.resolve(__dirname,'../..');
 test('reviewed trust replaces old roots and hash links only after hash verification',()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'host-build-trust-'));
@@ -17,15 +17,15 @@ test('reviewed trust replaces old roots and hash links only after hash verificat
   assert.equal(fs.readlinkSync(path.join(root,'etc/ssl/cert.pem')),'certs/ca-certificates.crt');
   const project=path.join(root,'project'),relative='cacert-2026-10-20.crt';
   fs.mkdirSync(path.join(project,'bootstrapper/ca'),{recursive:true});
-  fs.copyFileSync(path.join(checkout,'config/ca',relative),path.join(project,'bootstrapper/ca',relative));
+  fs.copyFileSync(path.join(checkout,'infrastructure/ca',relative),path.join(project,'bootstrapper/ca',relative));
   assert.throws(()=>service.refreshCa(project),error=>error.code==='ENOENT','System layout must not fall back to the project bundle');
   fs.mkdirSync(path.join(project,'config/ca'),{recursive:true});
   fs.writeFileSync(path.join(project,'config/ca',relative),'wrong-system-layout');
   service.refreshCa(project,'project');
   const reviewed=fs.readFileSync(path.join(certs,'ca-certificates.crt'));
-  assert(reviewed.equals(fs.readFileSync(path.join(checkout,'config/ca',relative))));
+  assert(reviewed.equals(fs.readFileSync(path.join(checkout,'infrastructure/ca',relative))));
   assert.throws(()=>service.refreshCa(project),/hash mismatch/,'System selection must not use the valid project bundle');
-  fs.copyFileSync(path.join(checkout,'config/ca',relative),path.join(project,'config/ca',relative));
+  fs.copyFileSync(path.join(checkout,'infrastructure/ca',relative),path.join(project,'config/ca',relative));
   fs.writeFileSync(path.join(project,'bootstrapper/ca',relative),'wrong-project-layout');
   assert.throws(()=>service.refreshCa(project,'project'),/hash mismatch/);
   fs.unlinkSync(path.join(project,'bootstrapper/ca',relative));
@@ -43,7 +43,7 @@ test('runtime installation checks the pinned toolchain and explicit project trus
   const project=path.join(root,'project'),relative='cacert-2026-10-20.crt',commands=[];
   fs.mkdirSync(path.join(root,'etc/ssl/certs'),{recursive:true});
   fs.mkdirSync(path.join(project,'bootstrapper/ca'),{recursive:true});
-  fs.copyFileSync(path.join(checkout,'config/ca',relative),path.join(project,'bootstrapper/ca',relative));
+  fs.copyFileSync(path.join(checkout,'infrastructure/ca',relative),path.join(project,'bootstrapper/ca',relative));
   const prepared=new BuildToolsService({async run(binary,args){commands.push([binary,args]);return binary===process.execPath?'v24.22.0':binary==='npm'?'11.19.1':'';}},root);
   await prepared.installRuntime(project,{},undefined,'project');
   assert(commands.some(([binary])=>binary==='apk'));

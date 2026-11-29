@@ -15,6 +15,122 @@ function fixture(t) {
   fs.writeFileSync(seedArchive,Buffer.from([17,0,128,33]),{mode:0o600});
   return {directory,configArchive,seedArchive,configHash:recovery.hashFile(configArchive),seedHash:recovery.hashFile(seedArchive),base:recovery.BASE,seed:recovery.SEED,expected:{}};
 }
+function selectedPairFixture(t){
+  const {Candidate}=require('./disposable-candidate');
+  const input=fixture(t),calls=[];
+  const seed={manifestSha256:'b'.repeat(64),gitlabImageId:'sha256:'+'c'.repeat(64)};
+  input.pairDescriptor={operation:'d'.repeat(32),seed};
+  input.expected={path:'root/project',head:'e'.repeat(40)};
+  const result={operation:input.pairDescriptor.operation,configurationSha256:input.configHash,
+    manifestSha256:seed.manifestSha256,gitlabImageId:seed.gitlabImageId,ready:true,
+    data:{revisionVerified:true,mergeRequests:1,runners:1}};
+  const digest='sha256:'+'a'.repeat(64);
+  const candidate=new Candidate({daemonImage:'docker:dind@'+digest,restore:input,
+    example:fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8'),
+    images:Object.fromEntries(['candidate','wizard','gitlab','runner','nginx'].map(role=>[role,{id:digest,archive:path.join(input.directory,role)}]))},
+  {now:()=>0,docker(args,options){
+    calls.push({args,options});
+    if(args[3]==='docker'&&args[4]==='run')return JSON.stringify(result);
+    return '';
+  }});
+  candidate.daemon='a'.repeat(64);
+  const run=()=>candidate.stage('selected-pair-isolated-restore',()=>recovery.selectedRestore(candidate,input));
+  return {input,candidate,calls,result,run};
+}
+
+test('selected restore preserves a confirmed primary rejection when exact input cleanup also fails',async t=>{
+  const {candidate,calls,run}=selectedPairFixture(t);
+  const reason='restore-rehearsal-failed-at-verify-pair',secret='private-selected-restore-cleanup';
+  const original=candidate.call.bind(candidate);
+  candidate.call=async(args,options)=>{
+    await original(args,options);
+    if(args[2]==='rm')throw Object.assign(Error(secret),{systemCode:'EACCES'});
+  };
+  candidate.inner=async()=>{throw Object.assign(Error(reason),{exitCode:1});};
+  await assert.rejects(run(),error=>{
+    assert.deepEqual([error.message,error.exitCode,error.fixtureCleanup],[reason,1,'unverified']);
+    assert.equal(error.cause.message,reason);
+    assert.equal(error.errors[1].systemCode,'EACCES');
+    return true;
+  });
+  const target='/candidate-restore-check-'+candidate.id+'/inputs';
+  assert.deepEqual(calls.at(-1).args,['exec',candidate.daemon,'rm','-f',target+'/backup.zip',target+'/pair.json']);
+  assert.deepEqual(candidate.results,[{name:'selected-pair-isolated-restore',status:'failed',milliseconds:0,
+    reason,exitCode:1,fixtureCleanup:'unverified'}]);
+  const {recover}=require('./disposable-candidate');
+  assert.deepEqual(recover({runId:candidate.id,resources:[],results:candidate.results}).results,candidate.results);
+  assert(!JSON.stringify(candidate.results).includes(secret));
+});
+
+test('selected restore records only exact compiled CLI marks on a confirmed exit 1',async t=>{
+  const {Candidate,recover}=require('./disposable-candidate');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'selected-restore-transport-'));
+  const prior=process.env.PATH;
+  t.after(()=>{process.env.PATH=prior;fs.rmSync(directory,{recursive:true,force:true});});
+  process.env.PATH=directory;
+  const digest='sha256:'+'e'.repeat(64),secret='private-restore-output';
+  const execute=new Candidate({daemonImage:'docker:dind@'+digest,
+    example:fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8'),
+    images:Object.fromEntries(['candidate','wizard','gitlab','runner','nginx'].map(role=>[role,{id:digest,archive:path.join(directory,role)}]))}).exec;
+  const phaseReasons=['verify-pair','restore-files','start-isolated-gitlab','wait-gitlab-readiness','verify-restored-gitlab-data']
+    .map(phase=>'restore-rehearsal-failed-at-'+phase);
+  phaseReasons.push('restore-rehearsal-cleanup-unconfirmed');
+  for(const [line,mode,reason,details]of [
+    ...phaseReasons.map(reason=>['System Bootstrapper: '+reason,'1',reason,{exitCode:1}]),
+    ['System Bootstrapper: '+phaseReasons[0],'7','selected-restore-rehearsal-verify-unrecognized-exit',{exitCode:7}],
+    ['System Bootstrapper: '+phaseReasons[0]+' '+secret,'1','selected-restore-rehearsal-verify-unrecognized-exit',{exitCode:1}],
+    ['System Bootstrapper: '+phaseReasons[0],'timeout','selected-restore-rehearsal-verify-transport-failed',{systemCode:'ETIMEDOUT'}],
+    [secret,'0','selected-recovery-data-unverified',{}]
+  ]){
+    const {candidate,run,calls}=selectedPairFixture(t);
+    const instruction=mode==='timeout'?'setInterval(()=>{},1000)':'process.exitCode='+mode;
+    fs.writeFileSync(path.join(directory,'docker'),'#!'+process.execPath+'\n'+
+      'process.stdout.write('+JSON.stringify(secret)+');process.stderr.write('+
+      JSON.stringify(line+'\n'+secret+'\n')+');'+instruction+';\n',{mode:0o700});
+    candidate.inner=(args,options)=>{
+      assert.deepEqual(args.slice(-7),['--work-dir','/candidate-restore-check-'+candidate.id+'/scratch',
+        '--project','root/project','--commit','e'.repeat(40),'--json']);
+      assert.equal(options.timeout,candidate.deadline);
+      return execute(['exec','-i',candidate.daemon,'docker',...args],{...options,timeout:mode==='timeout'?250:5000});
+    };
+    await assert.rejects(run(),error=>{
+      assert.equal(error.message,reason);
+      assert(!String(error.stack).includes(secret));
+      return true;
+    });
+    assert.equal(calls.at(-1).args[2],'rm');
+    const receipt=recover({runId:candidate.id,resources:[],results:candidate.results});
+    assert.deepEqual(receipt.results,[{name:'selected-pair-isolated-restore',status:'failed',milliseconds:0,reason,...details}]);
+    assert(!JSON.stringify(receipt.results).includes(secret));
+  }
+});
+
+test('selected restore keeps existing private mounts, evidence and exact input permissions',async t=>{
+  const {candidate,run,calls,result}=selectedPairFixture(t);
+  const prior=Object.freeze({backupObserverDisconnectVerified:true});
+  candidate.evidence=prior;
+  await run();
+  const target='/candidate-restore-check-'+candidate.id;
+  const [{args:verify}]=calls.filter(({args})=>args[3]==='docker');
+  assert.deepEqual(verify.slice(0,5),['exec','-i',candidate.daemon,'docker','run']);
+  assert(verify.includes('--read-only')&&verify.includes('type=bind,src='+target+'/inputs,dst=/chosen-inputs,readonly'));
+  assert.deepEqual(calls.find(({args})=>args[2]==='chmod').args,
+    ['exec',candidate.daemon,'chmod','600',target+'/inputs/pair.json',target+'/inputs/backup.zip']);
+  assert.deepEqual(candidate.evidence.selectedRestore,{configurationSha256:result.configurationSha256,
+    manifestSha256:result.manifestSha256,gitlabImageId:result.gitlabImageId,ready:true,revisionVerified:true});
+  assert.equal(candidate.evidence.backupObserverDisconnectVerified,true);
+  assert.notEqual(candidate.evidence,prior);
+});
+
+test('selected restore records its first evidence on a fresh Candidate',async t=>{
+  const {candidate,run,result}=selectedPairFixture(t);
+  assert.equal(candidate.evidence,undefined);
+  await run();
+  assert.deepEqual(candidate.evidence,{selectedRestore:{configurationSha256:result.configurationSha256,
+    manifestSha256:result.manifestSha256,gitlabImageId:result.gitlabImageId,ready:true,revisionVerified:true}});
+  assert.deepEqual(candidate.results,[{name:'selected-pair-isolated-restore',status:'passed',milliseconds:0}]);
+});
+
 function original() {
   const events=[];
   return {id:'a'.repeat(24),deadline:12345,spec:{images:{}},secrets:{user:'oracle-only',password:'private-oracle'},evidence:{},events,canceled:false,
@@ -67,11 +183,20 @@ test('recovery removes original host before starting fresh host, preserves budge
   assert(!fs.existsSync(input.directory),'private archives removed only after cleanup');
 });
 
-test('failed original-host removal prevents a second daemon',async t=>{
-  const input=fixture(t),first=original(),deps=dependencies(first,input);
-  first.cleanup=()=>false;
-  await assert.rejects(()=>recovery.run(first,()=>'/unused',deps),/original-host-cleanup-failed/);
-  assert(!first.events.includes('new-host-created'));
+test('failed original-host removal without ACME prevents a second daemon and retains the completed archives',async t=>{
+  for(const throws of [false,true]){
+    const input=fixture(t),first=original(),deps=dependencies(first,input);
+    const failure=Error('original-host-cleanup-failed');
+    first.cleanup=()=>{if(throws)throw failure;return false;};
+    await assert.rejects(()=>recovery.run(first,()=>'/unused',deps),error=>{
+      assert.equal(error.message,'original-host-cleanup-failed');
+      if(throws)assert.equal(error,failure);
+      return true;
+    });
+    assert(!first.events.includes('new-host-created'));
+    assert.equal(recovery.hashFile(input.configArchive),input.configHash);
+    assert.equal(recovery.hashFile(input.seedArchive),input.seedHash);
+  }
 });
 
 for(const [budget,guided,publicUpgrade]of [[3600000,false],[4500000,true],[360*60000,true,{}]])test(`upgrade recovery preserves its shared ${budget/60000}-minute deadline`,async t=>{
@@ -119,9 +244,56 @@ test('cleanup failure fails acceptance and retains private recovery inputs',asyn
   assert.equal(fs.statSync(input.configArchive).mode&0o777,0o600);
 });
 
+for(const [mode,failures]of [
+  ['cleanup refusal',[{message:'restored-host-cleanup-failed',operation:'restored-host-cleanup'}]],
+  ['cleanup exception',[{message:'restored-host-cleanup-failed',operation:'restored-host-cleanup',systemCode:'EACCES'}]],
+  ['report exception',[{message:'restored-host-report-failed',operation:'restored-host-report',systemCode:'EACCES'}]],
+  ['cleanup and report exceptions',[
+    {message:'restored-host-cleanup-failed',operation:'restored-host-cleanup',systemCode:'EACCES'},
+    {message:'restored-host-report-failed',operation:'restored-host-report',systemCode:'EACCES'}
+  ]]
+])test('recovery preserves the second-host failure through '+mode,async t=>{
+  const input=fixture(t),first=original(),deps=dependencies(first,input);
+  const reportOnly=mode==='report exception';
+  const primary=reportOnly?Object.assign(Error('restore-rehearsal-failed-at-verify-pair'),{exitCode:1}):
+    Object.assign(Error('candidate-overall-timeout'),{systemCode:'ETIMEDOUT',noRetry:true});
+  const secret='private-recovery-cleanup-path';
+  let reports=0;
+  deps.acme={cleanup(){first.events.push('authority-cleanup');return true;}};
+  deps.Candidate.prototype.start=async()=>{throw primary;};
+  deps.Candidate.prototype.cleanup=function(){
+    first.events.push('new-host-cleanup');
+    if(mode==='cleanup refusal')return false;
+    if(reportOnly)return true;
+    throw Object.assign(Error(secret),{systemCode:'EACCES'});
+  };
+  deps.Candidate.prototype.report=function(){
+    first.events.push('new-host-receipt');
+    if(++reports===2&&mode.includes('report'))throw Object.assign(Error(secret),{code:'EACCES',path:input.directory});
+  };
+  await assert.rejects(()=>recovery.run(first,()=>'/unused',deps),error=>{
+    assert(error instanceof AggregateError);
+    assert.equal(error.cause,primary);
+    assert.deepEqual([error.message,error.exitCode,error.systemCode,error.noRetry],
+      [primary.message,primary.exitCode,primary.systemCode,primary.noRetry]);
+    assert.equal(error.errors[0],primary);
+    const secondary=error.errors.slice(1).map(({message,operation,systemCode})=>({message,operation,...(systemCode?{systemCode}:{})}));
+    assert.deepEqual(secondary,failures);
+    assert(error.errors.slice(1).every(failure=>!String(failure.stack).includes(secret)&&!failure.path));
+    return true;
+  });
+  assert.equal(reports,2);
+  assert.deepEqual(first.events.slice(-(reportOnly?3:2)),[
+    'new-host-cleanup','new-host-receipt',...(reportOnly?['authority-cleanup']:[])
+  ]);
+  assert.equal(first.events.includes('authority-cleanup'),reportOnly);
+  assert.equal(recovery.hashFile(input.configArchive),input.configHash);
+  assert.equal(recovery.hashFile(input.seedArchive),input.seedHash);
+});
+
 test('bootstrap uses only declared binary streams and restores before normal controller startup',async t=>{
   const input=fixture(t),calls=[],stages=[];
-  const candidate={spec:{restore:input},daemon:'owned-private-daemon',stage:async(name,action)=>{stages.push(name);return action();},call:async(args,options)=>{calls.push({args,options});return '';},inner:async(args,options)=>{calls.push({args,options});return args.includes('source /state/.docker.env; printf "%s" "${WIZARD_IMAGE:-systembootstrapper/wizard}"')?'systembootstrapper/wizard':'';}};
+  const candidate={spec:{restore:input},daemon:'owned-private-daemon',now:()=>0,deadline:200000,stage:async(name,action)=>{stages.push(name);return action();},call:async(args,options)=>{calls.push({args,options});return '';},inner:async(args,options)=>{calls.push({args,options});return args.includes('source /state/.docker.env; printf "%s" "${WIZARD_IMAGE:-systembootstrapper/wizard}"')?'systembootstrapper/wizard':'';}};
   await recovery.bootstrapRestore(candidate,{storage:storageFixture});
   assert(!calls.some(call=>call.args[0]==='cp'),'no Docker cp binary transport');
   const uploads=calls.filter(call=>call.options?.inputFile);
@@ -158,34 +330,89 @@ test('bootstrap uses only declared binary streams and restores before normal con
 });
 
 test('native Seed restore records exact public failures through the Docker boundary and redacts other output',async t=>{
-  const {Candidate}=require('./disposable-candidate');
+  const {Candidate,recover}=require('./disposable-candidate');
+  const {spawnSync}=require('node:child_process');
   const input=fixture(t),bin=path.join(input.directory,'bin');fs.mkdirSync(bin);
-  const example=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),'utf8');
-  const hash='a'.repeat(64),driver=new Candidate({example,daemonImage:'docker:29-dind@sha256:'+hash,
-    images:Object.fromEntries(['candidate','wizard','gitlab','runner','nginx'].map(role=>[role,{id:'sha256:'+hash,archive:path.join(input.directory,role+'.tar')}]))});
-  const previousPath=process.env.PATH;
+  const example=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8');
+  const hash='a'.repeat(64),previousPath=process.env.PATH;
+  const driver=new Candidate({example,daemonImage:'docker:29-dind@sha256:'+hash,
+    images:Object.fromEntries(['candidate','wizard','gitlab','runner','nginx']
+      .map(role=>[role,{id:'sha256:'+hash,archive:path.join(input.directory,role+'.tar')}]))});
+  const storage=path.join(__dirname,'../../apps/bootstrapper/dist/modules/storage');
+  const snapshot=path.join(input.directory,'snapshot');
+  for(const directory of ['srv','ssl','letsencrypt'])fs.mkdirSync(path.join(snapshot,directory),{recursive:true});
+  const payload=path.join(snapshot,'srv','proof');
+  fs.writeFileSync(payload,'original');
+  require(path.join(storage,'manifest')).create(snapshot);
+  fs.writeFileSync(payload,'corrupt');
+  const observe=()=>spawnSync(process.execPath,['-e',`
+    const [storage,snapshot]=process.argv.slice(1);
+    try {require(storage+'/manifest').verify(snapshot,false);}
+    catch(error){require(storage+'/entry').reportFailure(error,['launch','restore']);}
+  `,storage,snapshot],{encoding:'utf8'});
+  const observed=observe();
+  assert.equal(observed.status,1);
+  assert.equal(observed.signal,null);
+  assert.equal(observed.stderr,'Seed operation failed: seed-payload-invalid.\n');
+
+  fs.unlinkSync(path.join(snapshot,'manifest.json'));
+  const incomplete=observe();
+  assert.equal(incomplete.status,1);
+  assert.equal(incomplete.stderr,'Seed operation failed: incomplete-seed-generation.\n');
+
+  const wrapper='Seed operation failed: seed-helper-operation-failed.';
+  const secret='private-fixture-token /private/operator-path';
+  const cases=[
+    {output:observed.stderr,reason:'seed-payload-invalid',status:observed.status},
+    {output:wrapper+'\n'+observed.stderr,reason:'seed-payload-invalid',status:observed.status},
+    {output:incomplete.stderr,reason:'incomplete-seed-generation',status:incomplete.status},
+    ...['seed-target-unavailable','restore-target-not-empty'].map(reason=>
+      ({output:'Seed operation failed: '+reason+'.',reason,status:1})),
+    ...Object.entries(recovery.SEED_RESTORE_FAILURE_CODES).map(([output,reason])=>({output,reason,status:7})),
+    {output:'Seed operation failed: private-fixture-token.',reason:'docker-exec-failed',status:1},
+    {output:'seed-payload-invalid',reason:'docker-exec-failed',status:1},
+    {output:'prefix '+observed.stderr,reason:'docker-exec-failed',status:1},
+    {output:observed.stderr.trimEnd()+' extra',reason:'docker-exec-failed',status:1},
+    {output:observed.stderr,reason:'docker-exec-failed',signal:'SIGTERM'},
+  ];
+  const calls=[],events=[],progress=[],expected=[];
+  const candidate=new Candidate({...driver.spec,restore:input,fullAcceptance:true},
+    {now:()=>0,progress:event=>progress.push(event),docker(args,options){
+      if(args.includes('/system/dist/modules/storage/entry.js')&&args.includes('restore')){
+        calls.push(options.timeout);
+        return driver.exec(args,options);
+      }
+      return args.some(arg=>arg.includes('WIZARD_IMAGE:-systembootstrapper/wizard'))?'systembootstrapper/wizard':'';
+    }});
+  candidate.daemon='a'.repeat(64);
+  candidate.deadline=234567;
   try{
     process.env.PATH=bin+path.delimiter+previousPath;
-    for(const [line,reason]of [...Object.entries(recovery.SEED_RESTORE_FAILURE_CODES),
-      ['Seed operation failed: private-fixture-token.','docker-exec-failed'],
-      ['prefix Seed operation failed: invalid-configuration-backup.','docker-exec-failed']]){
-      const lines=[line,'private-fixture-token /private/operator-path'];
-      if(reason!=='docker-exec-failed')lines.push('Seed operation failed: seed-helper-operation-failed.');
-      fs.writeFileSync(path.join(bin,'docker'),'#!/bin/sh\nprintf "%s\\n" '+lines.map(value=>"'"+value+"'").join(' ')+' >&2\nexit 7\n',{mode:0o755});
-      const stages=[],events=[];
-      const candidate={spec:{restore:input},daemon:'owned-private-daemon',results:stages,now:()=>0,checkpoint:()=>{},stage:Candidate.prototype.stage,
-        call:async()=>'',inner:async(args,options)=>{
-          if(args.includes('/system/dist/modules/storage/entry.js')&&args.includes('restore'))return driver.exec(['exec'],options);
-          return args.includes('source /state/.docker.env; printf "%s" "${WIZARD_IMAGE:-systembootstrapper/wizard}"')?'systembootstrapper/wizard':'';
-        }};
-      await assert.rejects(()=>recovery.bootstrapRestore(candidate,{storage:{...storageFixture,detach:async()=>events.push('detached')}}),error=>{
-        assert.equal(error.message,reason);assert.equal(error.exitCode,7);return true;
+    for(const {output,reason,status,signal}of cases){
+      fs.writeFileSync(path.join(bin,'docker'),'#!/usr/bin/env node\n'+
+        'process.stderr.write('+JSON.stringify(output+'\n'+secret+'\n')+');\n'+
+        (signal?'process.kill(process.pid,'+JSON.stringify(signal)+');':'process.exitCode='+status+';'),
+        {mode:0o755});
+      await assert.rejects(()=>recovery.bootstrapRestore(candidate,
+        {storage:{...storageFixture,detach:async()=>events.push('detached')}}),error=>{
+        assert.equal(error.message,reason);
+        assert.equal(error.exitCode,status??null);
+        assert(!String(error.stack).includes(secret));
+        return true;
       });
-      assert.deepEqual(stages,[{name:'recovery-seed-native-restore',status:'failed',milliseconds:0,reason,exitCode:7}]);
-      assert.deepEqual(events,[],'a failed native restore does not detach its backup');
-      assert(!JSON.stringify(stages).includes('private-fixture-token'));
-      assert(!JSON.stringify(stages).includes('/private/operator-path'));
+      const stage={name:'recovery-seed-native-restore',status:'failed',milliseconds:0,reason,
+        ...(status===undefined?{}:{exitCode:status})};
+      expected.push(stage);
+      assert.deepEqual(progress.slice(-2),[{name:stage.name,status:'started'},stage]);
     }
+    assert.deepEqual(calls,cases.map(()=>candidate.deadline),'the outer candidate owns the command deadline');
+    assert.deepEqual(candidate.results,expected);
+    candidate.report(input.directory);
+    const receipt=fs.readFileSync(path.join(input.directory,'results.json'),'utf8');
+    assert.deepEqual(recover(JSON.parse(receipt)).results,expected);
+    assert(!receipt.includes('private-fixture-token'));
+    assert(!receipt.includes('/private/operator-path'));
+    assert.deepEqual(events,[],'a failed native restore does not detach its backup');
   }finally{process.env.PATH=previousPath;}
 });
 
@@ -207,18 +434,30 @@ test('exporter requires exact artifact hash and refuses symlink inputs',t=>{
 });
 
 
-test('actual TLS probe validates its CA, SNI and host using Node 24 DNS lookup semantics',async t=>{
+test('actual TLS probe validates its CA, SNI and host and can close before reading the backup response',async t=>{
   const https=require('node:https');
   const {execFileSync,spawn}=require('node:child_process');
   const input=fixture(t),cert=path.join(input.directory,'cert.pem'),key=path.join(input.directory,'key.pem');
   const foreignCert=path.join(input.directory,'foreign.pem'),foreignKey=path.join(input.directory,'foreign.key');
+  const journal=path.join(input.directory,'coordinated-backups'),id='a'.repeat(32);
+  const status={id,format:'system-coordinated-backup-v1',state:'working'};
+  let submitted=0;
+  const clientClosed=Promise.withResolvers();
   for(const [certificate,privateKey]of [[cert,key],[foreignCert,foreignKey]]){
     execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=wizard.candidate.test',
       '-addext','subjectAltName=DNS:wizard.candidate.test,DNS:'+recovery.WIZARD_ALIAS,'-keyout',privateKey,'-out',certificate],{stdio:'ignore'});
   }
   const server=https.createServer({cert:fs.readFileSync(cert),key:fs.readFileSync(key)},(req,res)=>{
     const host=req.headers.host.split(':')[0];assert.equal(req.socket.servername,host);
-    if(host===recovery.WIZARD_ALIAS){assert.equal(req.url,recovery.ALIAS_ROUTE);res.writeHead(308,{Location:'https://wizard.candidate.test'+recovery.ALIAS_ROUTE});res.end();}
+    if(req.url==='/command/backup'){
+      assert.equal(req.method,'POST');
+      submitted++;
+      fs.mkdirSync(path.join(journal,id),{recursive:true});
+      fs.writeFileSync(path.join(journal,id,'status.json'),JSON.stringify(status));
+      res.on('close',()=>clientClosed.resolve(res.writableEnded));
+      res.writeHead(202);res.flushHeaders();
+    }
+    else if(host===recovery.WIZARD_ALIAS){assert.equal(req.url,recovery.ALIAS_ROUTE);res.writeHead(308,{Location:'https://wizard.candidate.test'+recovery.ALIAS_ROUTE});res.end();}
     else {assert.equal(host,'wizard.candidate.test');res.end('verified synthetic TLS');}
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -226,7 +465,9 @@ test('actual TLS probe validates its CA, SNI and host using Node 24 DNS lookup s
   const candidate={inner:async(args,options)=>{
     if(args[0]==='inspect')return JSON.stringify({bridge:{Gateway:'127.0.0.1'}});
     return new Promise((resolve,reject)=>{
-      const child=spawn(process.execPath,['-e',args.at(-1)],{stdio:['pipe','pipe','pipe']});let output='';
+      // The test process sees the fixture journal inside its own temporary directory.
+      const script=args.at(-1).replace("'/state/.coordinated-backups'",JSON.stringify(journal));
+      const child=spawn(process.execPath,['-e',script],{stdio:['pipe','pipe','pipe']});let output='';
       child.stdout.on('data',chunk=>output+=chunk);child.stderr.resume();child.on('error',reject);
       child.on('close',code=>code===0?resolve(output):reject(Error('verified-tls-rejected')));
       child.stdin.end(options.input);
@@ -240,6 +481,11 @@ test('actual TLS probe validates its CA, SNI and host using Node 24 DNS lookup s
   assert.equal(alias.status,308);assert.equal(alias.headers.location,'https://wizard.candidate.test'+recovery.ALIAS_ROUTE);assert.equal(alias.serial,response.serial);
   await assert.rejects(()=>recovery.tlsProbe(candidate,'wrong.candidate.test','/',{},connection),/tls-rejected/);
   await assert.rejects(()=>recovery.tlsProbe(candidate,'wizard.candidate.test','/',{},{...connection,certificate:foreignCert}),/tls-rejected/);
+  const disconnected=await recovery.tlsProbe(candidate,'wizard.candidate.test','/command/backup',
+    {method:'POST'},{...connection,disconnectBackup:true});
+  assert.deepEqual(disconnected,{status:202,disconnected:true,working:status});
+  assert.equal(await clientClosed.promise,false,'the peer saw the close before it wrote the response body');
+  assert.equal(submitted,1);
 });
 
 test('HTTP routing probe preserves the raw path/query and response Location without following redirects',async t=>{
@@ -359,7 +605,7 @@ test('the private image oracle requires an exact owned-registry artifact absent 
 });
 test('declared private pin remains exact and both its new image ID and reference must be absent before startup',async t=>{
   const input=fixture(t),f=privateFixture(),calls=[];input.expected.privateWizard=f.expected;
-  const candidate={spec:{restore:input,privateWizardRecovery:true,images:f.images},daemon:'owned-private-daemon',stage:async(_name,action)=>action(),call:async(args,options)=>{calls.push({args,options});return '';},inner:async(args,options)=>{
+  const candidate={spec:{restore:input,privateWizardRecovery:true,images:f.images},daemon:'owned-private-daemon',now:()=>0,deadline:200000,stage:async(_name,action)=>action(),call:async(args,options)=>{calls.push({args,options});return '';},inner:async(args,options)=>{
     calls.push({args,options});if(args[0]==='image')throw Error('absent image');
     return args.includes('source /state/.docker.env; printf "%s" "${WIZARD_IMAGE:-systembootstrapper/wizard}"')?f.expected.imageRef:'';
   }};
@@ -396,7 +642,7 @@ test('native private image descriptors retain exact project, build, source, regi
 test('native private recovery starts with neither immutable reference nor image ID cached',async t=>{
   for(const cached of [false,true]) {
     const input=fixture(t),f=privateNativeFixture(),calls=[];input.expected.privateWizard=f.expected;
-    const candidate={spec:{restore:input,privateWizardRecovery:true,images:f.images},daemon:'owned-private-daemon',stage:async(_name,action)=>action(),
+    const candidate={spec:{restore:input,privateWizardRecovery:true,images:f.images},daemon:'owned-private-daemon',now:()=>0,deadline:200000,stage:async(_name,action)=>action(),
       call:async(args,options)=>{calls.push({args,options});return '';},inner:async(args,options)=>{
         calls.push({args,options});if(args[0]==='image'){if(cached)return 'cached image';throw Error('absent image');}
         return args.includes('source /state/.docker.env; printf "%s" "${WIZARD_IMAGE:-systembootstrapper/wizard}"')?f.expected.imageRef:'';
@@ -463,7 +709,7 @@ test('failed restored-host cleanup retains authority dependencies and private ar
   assert(!first.events.includes('authority-cleanup'));assert(fs.existsSync(input.configArchive));
 });
 test('Fetch after ACME activation uses authenticated CA-verified HTTPS for all configuration requests',async()=>{
-  const requests=[],logo=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),'utf8').slice(0,1184);
+  const requests=[],logo=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8').slice(0,1184);
   const candidate={secrets:{user:'synthetic-user',password:'synthetic-password'},request:async()=>{throw Error('unsafe HTTP request');},inner:async(args,options)=>{
     if(args[0]==='inspect')return JSON.stringify({bridge:{Gateway:'127.0.0.1'}});
     const input=JSON.parse(options.input);requests.push(input);assert.equal(input.host,'sync.candidate.test');assert.equal(input.certificate,'/ssl/fixture-ca.pem');
@@ -665,7 +911,7 @@ function restoredConfigurationFixture(changes={}) {
   const {Candidate}=require('./disposable-candidate');
   let time=0;
   const stages=[],requests=[];
-  const config=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),'utf8').slice(0,1184)+
+  const config=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8').slice(0,1184)+
     "export SEED_DIR='"+recovery.SEED+"'\nexport RECOVERY_RUNTIME_PROOF=\"literal=one=two \\$HOME\"\n";
   const input={expected:{certificateHash:'a'.repeat(64),accountIdentity:'test-account'}};
   const candidate={spec:{readinessMilliseconds:5000},secrets:{user:'restored-user',password:'restored-password'},
@@ -777,32 +1023,181 @@ test('restored configuration Fetch rejects missing or invalid application data a
 
 function coldSeedFixture(t,failure){
   const input=fixture(t),events=[],stages=[];
-  const candidate={daemon:'owned-daemon',results:stages,now:()=>0,checkpoint:()=>{},stage:require('./disposable-candidate').Candidate.prototype.stage,
+  const id='a'.repeat(32),generation='completed-fixture',route='/backup/'+id;
+  const manifest='snapshots/'+generation+'/manifest.json',manifestSha256='b'.repeat(64);
+  const status={id,format:'system-coordinated-backup-v1',state:'ready',phase:'awaiting-download',
+    startedAt:'2026-09-30T23:58:00Z',
+    completedAt:'2026-10-01T00:00:00Z',helperCompletedAt:'2026-10-01T00:01:00Z',
+    configuration:{status:'ready',sha256:input.configHash},
+    seed:{status:'completed',generation,manifest,manifestSha256,location:recovery.SEED+'/snapshots/'+generation,
+      completedAt:'2026-09-30T23:59:00Z',gitlabImage:'candidate-gitlab:under-test',gitlabImageId:'sha256:'+'e'.repeat(64)}};
+  const working={id,format:status.format,state:'working'};
+  const record=step=>{
+    events.push(step);
+    if(step===failure?.step)throw Object.assign(Error(failure.message||'private-upstream-error'),failure.metadata);
+  };
+  const candidate={daemon:'owned-daemon',deadline:200000,results:stages,evidence:{},now:()=>0,checkpoint:()=>{},
+    secrets:{user:'oracle-user',password:'private-oracle-password'},stage:require('./disposable-candidate').Candidate.prototype.stage,
+    wait:async(check,budget)=>{
+      assert.equal(budget,200000);
+      assert.equal(await check(),false);
+      assert.equal(await check(),true);
+    },
     inner:async(args,options)=>{
-      const kind=args.includes('runner-stop')?'runner-stop':args.includes('harvest')?'harvest':'manifest-current';events.push(kind);
-      if(kind==='harvest')assert.deepEqual(options.failureCodes,recovery.HARVEST_FAILURE_CODES);
-      if(kind===failure?.step)throw Object.assign(Error(failure.message||'private-upstream-error'),failure.metadata);
-      return kind==='manifest-current'?'/seed/snapshots/completed-fixture':'';
-    },call:async(args,options)=>{events.push('archive');assert.equal(options.outputFile,input.seedArchive);if(failure?.step==='archive')throw Object.assign(Error('private-upstream-error'),failure.metadata);return '';}};
-  return {input,candidate,events,stages};
+      if(args.includes('runner-stop')){record('runner-stop');return '';}
+      if(args.includes('--format=pax')){record('archive');assert(args.includes('--xattrs'));assert.equal(options.outputFile,input.seedArchive);return '';}
+      if(args[0]==='run'){record('manifest-current');return '/seed/snapshots/'+generation;}
+      assert.deepEqual(args,['exec','system_bootstrapper_1','cat','/tmp/recovery-coordinated.zip']);
+      assert.equal(options.outputFile,input.configArchive);
+      record('zip-transfer');
+    },
+    call:async(args,options)=>{
+      assert.deepEqual(args.slice(0,2),['exec','owned-daemon']);
+      if(args[2]==='ls'){record('snapshot-count');return generation;}
+      if(args[2]==='sha256sum'){record('manifest-checksum');return manifestSha256+'  '+recovery.SEED+'/'+manifest;}
+      record('archive');assert.equal(options.outputFile,input.seedArchive);
+    }};
+  let reads=0;
+  const dependencies={tlsProbe:async(_candidate,host,request,options,connection)=>{
+    assert.equal(host,'sync.candidate.test');
+    if(request==='/login'){
+      record('login');
+      return {status:200,body:JSON.stringify({accessToken:'private-fixture-token'})};
+    }
+    assert.equal(options.headers.Authorization,'Bearer private-fixture-token');
+    if(request==='/command/backup'){
+      assert.equal(options.method,'POST');assert.equal(connection.disconnectBackup,true);
+      record('observer-disconnect');
+      return {status:202,disconnected:true,working};
+    }
+    assert.equal(options.method,undefined);
+    if(request===route){
+      record('harvest');
+      return {status:200,body:JSON.stringify(reads++===0?working:status)};
+    }
+    assert.equal(request,route+'/download');assert.equal(connection.backupOutput,'/tmp/recovery-coordinated.zip');
+    record('download');
+    return {status:200,sha256:input.configHash};
+  },node:async(_candidate,_action,details)=>{
+    record('durable-status-and-pair');
+    assert.deepEqual(details,{status,filename:'/tmp/recovery-coordinated.zip'});
+    const {parseBackupPair,seedIdentity}=require('../../apps/bootstrapper/dist/modules/storage/backupPair');
+    return JSON.stringify(parseBackupPair({format:'system-backup-pair-export-v1',operation:id,
+      startedAt:status.startedAt,completedAt:status.completedAt,seed:seedIdentity(status.seed),
+      configuration:{filename:'bootstrapper.zip',sha256:status.configuration.sha256}}));
+  }};
+  return {input,candidate,events,stages,dependencies,status,working};
 }
-test('cold Seed capture journals runner stop, actual Harvest, completed manifest and binary archive independently',async t=>{
-  const f=coldSeedFixture(t);await recovery.captureSeed(f.candidate,f.input);
-  assert.deepEqual(f.events,['runner-stop','harvest','manifest-current','archive']);
-  assert.deepEqual(f.stages.map(stage=>stage.name),f.events.map(name=>'recovery-seed-'+name));
+test('cold Seed capture submits one authenticated backup, reconnects by journal ID and verifies the pair before archiving',async t=>{
+  const f=coldSeedFixture(t);await recovery.captureSeed(f.candidate,f.input,{},f.dependencies);
+  assert.deepEqual(f.events,['runner-stop','login','observer-disconnect','harvest','harvest','manifest-current',
+    'snapshot-count','manifest-checksum','download','durable-status-and-pair','zip-transfer','archive']);
+  assert.deepEqual(f.stages.map(stage=>stage.name),['runner-stop','observer-disconnect','harvest','manifest-current','pair','archive'].map(name=>'recovery-seed-'+name));
   assert(f.stages.every(stage=>stage.status==='passed'));
   assert.equal(f.input.configHash,recovery.hashFile(f.input.configArchive));assert.equal(f.input.seedHash,recovery.hashFile(f.input.seedArchive));
+  assert.deepEqual(f.candidate.evidence,{backupObserverDisconnectVerified:true});
+  assert(!JSON.stringify([f.stages,f.candidate.evidence]).includes('private-'));
 });
+
+test('the serialized Seed pair proof compares the durable record through the real HTTP projection',async t=>{
+  const {Candidate,recover}=require('./disposable-candidate');
+  const dist=path.resolve(__dirname,'../../apps/bootstrapper/dist');
+  const records=require(path.join(dist,'modules/storage/backupRecord'));
+  const {seedIdentity}=require(path.join(dist,'modules/storage/backupPair'));
+  const {backupWorkflowStatus}=require(path.join(dist,'api/operations/coordinatedBackupWorkflow'));
+  const {readyFixture,pairedZip}=require('./coordinated-backup-fixture');
+  const bin=fs.mkdtempSync(path.join(os.tmpdir(),'seed-pair-exec-'));
+  const previous={...process.env};
+  const secret='private-seed-pair-diagnostic';
+  t.after(()=>{process.env=previous;fs.rmSync(bin,{recursive:true,force:true});});
+  fs.writeFileSync(path.join(bin,'docker'),'#!'+process.execPath+'\n'+`
+const {spawnSync}=require('node:child_process'), fs=require('node:fs');
+if(process.env.SEED_PAIR_FAULT==='other-exit'){
+  process.stderr.write('Seed pair fixture failure zip-validation\\n'+${JSON.stringify(secret)});
+  process.exit(7);
+}
+const child=spawnSync(process.execPath,['-e',process.argv.at(-1)],{input:fs.readFileSync(0),encoding:'utf8'});
+process.stdout.write(child.stdout||'');process.stderr.write(child.stderr||'');
+process.exitCode=child.status;
+`,{mode:0o700});
+  process.env.PATH=bin+path.delimiter+previous.PATH;
+  const digest='sha256:'+'e'.repeat(64);
+  const execute=new Candidate({daemonImage:'docker:dind@'+digest,
+    example:fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8'),
+    images:Object.fromEntries(['candidate','wizard','gitlab','runner','nginx'].map(role=>[role,{id:digest,archive:path.join(bin,role)}]))}).exec;
+  for(const [fault,reason,exitCode]of [
+    ['success',undefined],
+    ['status','status-projection-failed',1],
+    ['zip','zip-validation-failed',1],
+    ['association','zip-association-failed',1],
+    ['descriptor','descriptor-read-failed',1],
+    ['other-exit','descriptor-unrecognized-exit',7]
+  ]){
+    const f=coldSeedFixture(t);
+    const state=path.join(f.input.directory,'state');
+    fs.mkdirSync(state,{mode:0o700});
+    const ready=readyFixture(f.status.id,{generation:f.status.seed.generation,manifestSha256:f.status.seed.manifestSha256});
+    const persisted={...ready.status,helperCompletedAt:'2026-01-01T00:01:00.000Z',
+      seed:{...ready.status.seed,location:f.status.seed.location}};
+    const journal=records.operationDirectory(state,f.status.id,true);
+    records.writeStatus(journal,persisted);
+    fs.writeFileSync(path.join(journal,'bootstrapper.zip'),ready.bytes,{mode:0o600});
+    fs.writeFileSync(f.input.configArchive,ready.bytes);
+    f.input.configHash=recovery.hashFile(f.input.configArchive);
+    const old=process.env.SYSTEM_CONFIG_DIR;
+    process.env.SYSTEM_CONFIG_DIR=state;
+    try{
+      Object.assign(f.status,JSON.parse(JSON.stringify(backupWorkflowStatus(f.status.id))));
+    }finally{
+      if(old===undefined)delete process.env.SYSTEM_CONFIG_DIR;else process.env.SYSTEM_CONFIG_DIR=old;
+    }
+    assert(!Object.hasOwn(persisted,'elapsedMs'));
+    assert.equal(f.status.elapsedMs,60000);
+    assert.equal(f.status.state,'ready');
+    if(fault==='status')records.writeStatus(journal,{...persisted,seed:{...persisted.seed,gitlabImageId:'sha256:'+'f'.repeat(64)}});
+    if(fault==='zip')fs.writeFileSync(f.input.configArchive,secret);
+    if(fault==='association')fs.writeFileSync(f.input.configArchive,pairedZip({...ready.association,operation:'f'.repeat(32)},ready.environment));
+    if(fault==='descriptor')fs.writeFileSync(path.join(journal,'bootstrapper.zip'),secret);
+    process.env.SEED_PAIR_FAULT=fault;
+    delete f.dependencies.node;
+    const original=f.candidate.inner;
+    f.candidate.inner=async(args,options)=>{
+      if(!args.includes('-e'))return original(args,options);
+      const program=args.at(-1).replaceAll("'/state'",JSON.stringify(state)).replaceAll('/system/dist',dist);
+      const input={...JSON.parse(options.input),filename:f.input.configArchive};
+      return execute([...args.slice(0,-1),program],{...options,input:JSON.stringify(input),timeout:5000});
+    };
+    const capture=()=>recovery.captureSeed(f.candidate,f.input,{},f.dependencies);
+    if(reason){
+      const message='recovery-seed-pair-'+reason;
+      await assert.rejects(capture(),error=>{
+        assert.deepEqual([error.message,error.exitCode],[message,exitCode]);
+        assert(!String(error.stack).includes(secret));
+        return true;
+      });
+      assert(!f.events.includes('zip-transfer')&&!f.events.includes('archive'));
+      const receipt=recover({runId:'a'.repeat(24),resources:[],results:f.stages});
+      assert.deepEqual(receipt.results.at(-1),{name:'recovery-seed-pair',status:'failed',milliseconds:0,reason:message,exitCode});
+      assert(!JSON.stringify(receipt.results).includes(secret));
+    }else{
+      await capture();
+      assert.equal(f.input.pairDescriptor.operation,f.status.id);
+      assert.equal(f.input.pairDescriptor.configuration.sha256,f.input.configHash);
+      assert.deepEqual(f.input.pairDescriptor.seed,seedIdentity(persisted.seed));
+    }
+  }
+});
+
 test('the fresh readonly manifest helper preserves the harvested image check without inheriting controller environment',async t=>{
-  const f=coldSeedFixture(t),seed=path.join(f.input.directory,'seed'),snapshot=path.join(seed,'snapshots/completed');
+  const f=coldSeedFixture(t),seed=path.join(f.input.directory,'seed'),snapshot=path.join(seed,'snapshots',f.status.seed.generation);
   for(const directory of ['srv','ssl','letsencrypt'])fs.mkdirSync(path.join(snapshot,directory),{recursive:true});
-  const manifest=require('../../dist/modules/storage/manifest').create(snapshot);
+  const manifest=require('../../apps/bootstrapper/dist/modules/storage/manifest').create(snapshot);
   manifest.gitlabImage='candidate-gitlab:under-test';
   fs.writeFileSync(path.join(snapshot,'manifest.json'),JSON.stringify(manifest));
-  fs.symlinkSync('snapshots/completed',path.join(seed,'current'));
+  fs.symlinkSync('snapshots/'+f.status.seed.generation,path.join(seed,'current'));
   const env={...process.env};delete env.GITLAB_IMAGE;
   const execute=environment=>require('child_process').spawnSync(process.execPath,
-    [path.join(__dirname,'../../dist/modules/storage/manifestEntry.js'),'current',seed],{env:environment,encoding:'utf8'});
+    [path.join(__dirname,'../../apps/bootstrapper/dist/modules/storage/manifestEntry.js'),'current',seed],{env:environment,encoding:'utf8'});
   assert.notEqual(execute(env).status,0,'a fresh helper really refuses an undeclared harvested image');
   const inner=f.candidate.inner;
   f.candidate.inner=async(args,options)=>{
@@ -815,31 +1210,72 @@ test('the fresh readonly manifest helper preserves the harvested image check wit
     assert.equal(env.GITLAB_IMAGE,manifest.gitlabImage);
     return actual.stdout.trim().replace(seed,'/seed');
   };
-  await recovery.captureSeed(f.candidate,f.input);
+  await recovery.captureSeed(f.candidate,f.input,{},f.dependencies);
 });
 test('cold Seed failures identify each command and do not attempt later operations',async t=>{
-  const order=['runner-stop','harvest','manifest-current','archive'];
-  for(const step of order){
+  const order=['runner-stop','login','observer-disconnect','harvest','harvest','manifest-current',
+    'snapshot-count','manifest-checksum','download','durable-status-and-pair','zip-transfer','archive'];
+  const pairOperations={'snapshot-count':'snapshot-inventory','manifest-checksum':'manifest-identity',
+    download:'download','durable-status-and-pair':'descriptor','zip-transfer':'archive-transfer'};
+  for(const [step,stage]of [['runner-stop','runner-stop'],['observer-disconnect','observer-disconnect'],['harvest','harvest'],
+    ['manifest-current','manifest-current'],...Object.keys(pairOperations).map(step=>[step,'pair']),['archive','archive']]){
     const f=coldSeedFixture(t,{step,metadata:{exitCode:23,systemCode:'ETIMEDOUT'}});
-    await assert.rejects(()=>recovery.captureSeed(f.candidate,f.input),error=>{
-      assert.equal(error.message,'recovery-seed-'+step+'-failed');assert.equal(error.exitCode,23);assert.equal(error.systemCode,'ETIMEDOUT');return true;
+    const reason=stage==='pair'?'recovery-seed-pair-'+pairOperations[step]+'-transport-failed':'recovery-seed-'+stage+'-failed';
+    const exitCode=stage==='pair'?undefined:23;
+    await assert.rejects(()=>recovery.captureSeed(f.candidate,f.input,{},f.dependencies),error=>{
+      assert.equal(error.message,reason);assert.equal(error.exitCode,exitCode);assert.equal(error.systemCode,'ETIMEDOUT');return true;
     });
     assert.deepEqual(f.events,order.slice(0,order.indexOf(step)+1));
-    assert.equal(f.stages.at(-1).exitCode,23);assert.equal(f.stages.at(-1).systemCode,'ETIMEDOUT');
+    assert.equal(f.stages.at(-1).exitCode,exitCode);assert.equal(f.stages.at(-1).systemCode,'ETIMEDOUT');
     assert(!JSON.stringify(f.stages).includes('private-upstream-error'));
+    assert.deepEqual(f.candidate.evidence,{});
+  }
+});
+test('cold Seed evidence requires an in-progress disconnect, the same completed operation, one snapshot and a matching ZIP',async t=>{
+  const changeDescriptor=(f,change)=>{
+    const node=f.dependencies.node;
+    f.dependencies.node=async(...args)=>{
+      const pair=JSON.parse(await node(...args));
+      change(pair);
+      return JSON.stringify(pair);
+    };
+  };
+  for(const [stage,inject]of [
+    ['observer-disconnect',f=>{f.working.state='ready';}],
+    ['harvest',f=>{f.status.id='f'.repeat(32);}],
+    ['harvest',f=>{delete f.status.helperCompletedAt;}],
+    ['pair-snapshot-inventory-proof-invalid',f=>{const call=f.candidate.call;f.candidate.call=(args,options)=>args[2]==='ls'?'completed-fixture\nother-generation':call(args,options);}],
+    ['pair-manifest-identity-proof-invalid',f=>{f.status.seed.manifestSha256='c'.repeat(64);}],
+    ['pair-download-proof-invalid',f=>{f.status.configuration.sha256='d'.repeat(64);}],
+    ['pair-descriptor-proof-invalid',f=>changeDescriptor(f,pair=>{pair.configuration.sha256='d'.repeat(64);})],
+    ['pair-descriptor-proof-invalid',f=>changeDescriptor(f,pair=>{pair.seed.gitlabImageId='sha256:'+'f'.repeat(64);})],
+    ['pair-archive-digest-proof-invalid',f=>{const inner=f.candidate.inner;f.candidate.inner=async(args,options)=>{
+      const output=await inner(args,options);
+      if(options?.outputFile===f.input.configArchive)fs.appendFileSync(f.input.configArchive,'fixture-drift');
+      return output;
+    };}],
+  ]){
+    const f=coldSeedFixture(t);inject(f);
+    const reason='recovery-seed-'+stage+(stage.startsWith('pair-')?'':'-failed');
+    await assert.rejects(()=>recovery.captureSeed(f.candidate,f.input,{},f.dependencies),{message:reason});
+    assert.equal(f.events.filter(event=>event==='observer-disconnect').length,1);
+    assert(!f.events.includes('archive'));
+    assert.deepEqual(f.candidate.evidence,{});
   }
 });
 test('fixed Harvest failure codes identify internal phases without exposing arbitrary output',async t=>{
   const {failureReason}=require('./stage-diagnostics');
-  const script=fs.readFileSync(path.join(__dirname,'../../src/modules/storage/copy.ts'),'utf8');
+  const script=['copy.ts','retention.ts'].map(file=>fs.readFileSync(path.join(__dirname,'../../apps/bootstrapper/src/modules/storage',file),'utf8')).join('\n');
   for(const [line,code]of Object.entries(recovery.HARVEST_FAILURE_CODES)){
     assert.equal(failureReason(code),code);
     if(line.startsWith('Harvest phase failed: '))assert(script.includes("phase = '"+line.slice('Harvest phase failed: '.length,-1)+"'"));
     // Historical shell messages remain accepted for older saved diagnostics.
     else if(!line.includes(' ')&&line!=='storage-operation-busy')assert(script.includes(line));
-    const f=coldSeedFixture(t,{step:'harvest',message:code,metadata:{exitCode:1}});
-    await assert.rejects(()=>recovery.captureSeed(f.candidate,f.input),{message:code});
-    assert.equal(f.stages.at(-1).reason,code);assert.deepEqual(f.events,['runner-stop','harvest']);
+    const f=coldSeedFixture(t);
+    f.status.state='failed';f.status.error=line;
+    await assert.rejects(()=>recovery.captureSeed(f.candidate,f.input,{},f.dependencies),{message:code});
+    assert.equal(f.stages.at(-1).reason,code);
+    assert.deepEqual(f.events,['runner-stop','login','observer-disconnect','harvest','harvest']);
   }
 });
 
@@ -919,13 +1355,15 @@ test('restored runner probe rejects changed registration, credential, image and 
 });
 test('existing recovery phase jobs prove the current manager and commit changed CI after cold rollback',async t=>{
   const cases=[
-    [{},undefined],
+    [{},undefined,'renewed'],
+    [{},undefined,'unrenewed'],
+    [{},undefined,'synthetic'],
     [{runner_manager:{system_id:'s_oldmanager'}},'recovery-runner-job-manager-mismatch'],
     [{runner_manager:{system_id:'private invalid manager'}},'recovery-runner-job-manager-mismatch'],
     [{runner_manager:null},'recovery-runner-job-manager-mismatch'],
     [{runner:{id:57}},'restored-registry-job-not-successful'],
   ];
-  for(const [index,[change,code]]of cases.entries())await t.test(String(index),async t=>{
+  for(const [index,[change,code,tls]]of cases.entries())await t.test(tls||String(index),async t=>{
     const f=runnerFixture(t),current=await recovery.runnerIdentity(f.candidate),requests=[];
     f.candidate.restoredRunnerIdentity=current;f.candidate.evidence={projectId:12,pipelineId:34};
     const expected={...f.candidate.spec.restore.expected,runnerIdentity:{...current,manager:'c'.repeat(64)},branch:'main',imageCommit:'e'.repeat(40)};
@@ -946,10 +1384,24 @@ test('existing recovery phase jobs prove the current manager and commit changed 
     const run=()=>recovery.verifyRegistryBlob(f.candidate,{expected});
     if(code){await assert.rejects(run,{message:code});assert.equal(f.candidate.evidence.recovery,undefined);assert.equal(require('./stage-diagnostics').failureReason(code),code);}
     else {
-      await run();assert.equal(f.candidate.evidence.recovery.jobId,45);assert.equal(f.candidate.evidence.recovery.pipelineId,35);
+      const synthetic=tls==='synthetic',renewed=tls==='renewed';
+      await recovery.verifyRegistryBlob(f.candidate,{expected:synthetic?expected:{...expected,acme:{verified:true}}});
+      assert.equal(f.candidate.evidence.recovery.jobId,45);assert.equal(f.candidate.evidence.recovery.pipelineId,35);
+      assert.equal(f.candidate.evidence.recovery.syntheticTlsVerified,synthetic);
+      assert.equal(f.candidate.evidence.recovery.acmeRenewalVerified,false);
+      // Renewal records these facts before the migration and rollback jobs.
+      if(renewed){
+        f.candidate.acmeRenewalVerified=true;
+        f.candidate.evidence.recovery.acmeRenewalVerified=true;
+      }
       await recovery.verifyRegistryBlob(f.candidate,{expected,phase:'upgraded'});
+      assert.equal(f.candidate.evidence.recovery.jobId,46);assert.equal(f.candidate.evidence.recovery.pipelineId,36);
+      assert.equal(f.candidate.evidence.recovery.syntheticTlsVerified,synthetic);
+      assert.equal(f.candidate.evidence.recovery.acmeRenewalVerified,renewed);
       content=writes[0]; // The database checkpoint restores the earlier CI file.
       await recovery.verifyRegistryBlob(f.candidate,{expected,phase:'rollback'});
+      assert.equal(f.candidate.evidence.recovery.syntheticTlsVerified,synthetic);
+      assert.equal(f.candidate.evidence.recovery.acmeRenewalVerified,renewed);
       assert.deepEqual(writes.map(value=>value.split('\n')[0]),['# Recovery Registry proof: restored','# Recovery Registry proof: upgraded','# Recovery Registry proof: rollback']);
       for(const value of writes)assert(value.includes('$CI_REGISTRY_IMAGE/probe:'+expected.imageCommit));
       assert.equal(f.candidate.evidence.recovery.jobId,47);assert.equal(f.candidate.evidence.recovery.pipelineId,37);
@@ -1052,5 +1504,39 @@ test('restored registry proof permits only declared phase image transitions and 
     f.candidate.api=async()=>{called=true;throw Error('must not mutate GitLab');};
     await assert.rejects(()=>recovery.verifyRegistryBlob(f.candidate,{phase}),{message:'restored-registry-job-not-successful'});
     assert.equal(called,false);
+  }
+});
+
+test('after-script cleanup keeps typed recovery evidence identically to the frozen receipt',t=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'candidate-recovery-receipt-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const {recover}=require('./disposable-candidate');
+  const {cleanupAll}=require('../e2e/candidate');
+  const frozenRecovery={
+    originalProjectId:12,originalRegistryPreserved:true,pipelineId:35,jobId:45,
+    syntheticTlsVerified:false,acmeRenewalVerified:true,privateWizardPinVerified:false,
+    mergeRequestRecoveryVerified:true,guidedBindingRestored:true,
+  };
+  const summaryRecovery={
+    runId:'a'.repeat(24),backupOnly:true,originalHostRemoved:true,localLiveVerified:true,
+    externalSeedRestored:true,backupDetached:false,applicationAliasesVerified:true,
+  };
+  for(const [runId,recovery] of [['a'.repeat(24),frozenRecovery],['b'.repeat(24),summaryRecovery]]){
+    const report=path.join(directory,runId);
+    fs.mkdirSync(report);
+    fs.writeFileSync(path.join(report,'results.json'),JSON.stringify({runId,resources:[],results:[],
+      evidence:{recovery:{...recovery,private:'private-fixture-value'}}}));
+  }
+  assert(cleanupAll(directory,{recover:receipt=>recover(receipt,()=>assert.fail('unexpected owned transport'))}));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory,'a'.repeat(24),'results.json'))).evidence.recovery,frozenRecovery);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory,'b'.repeat(24),'results.json'))).evidence.recovery,summaryRecovery);
+
+  const read=recovery=>recover({runId:'a'.repeat(24),resources:[],evidence:{recovery}}).evidence?.recovery;
+  assert.deepEqual(read({acmeRenewalVerified:false}),{acmeRenewalVerified:false});
+  assert.equal(read(undefined),undefined);
+  for(const value of [0,-1,1.4,Number.MAX_SAFE_INTEGER+1,'1','private',{},null]){
+    assert.deepEqual(read({originalProjectId:value,pipelineId:value,jobId:value,originalRegistryPreserved:'true',
+      externalSeedRestored:1,localLiveVerified:'private',backupDetached:{},applicationAliasesVerified:null,
+      acmeRenewalVerified:true}),{acmeRenewalVerified:true});
   }
 });

@@ -10,7 +10,7 @@ available offline before maintenance.
 
 The recovery inputs remain separate: a Wizard configuration backup, a completed
 Harvest Seed, and the recorded System source with its Wizard tree. New monorepo
-releases use the ordinary `wizard/` directory; historical gitlink releases also
+releases use the ordinary `apps/wizard/` directory; historical gitlink releases also
 require their exact separate Wizard commit. Configuration is not copied into Harvest, and no service-data download
 is provided by the Wizard.
 
@@ -27,7 +27,7 @@ The original Cube header and its strict format validation remain unchanged.
 Normal JSON backup includes `recovery`; ZIP includes the same object in
 `bootstrapper.json` and `recovery.json`, plus a short `RECOVERY.md` guide. The
 versioned format is `system-configuration-recovery-v1`. The repository-owned
-`wizard/scripts/export-configuration.ts` executes the same Wizard model used by
+`apps/wizard/scripts/export-configuration.ts` executes the same Wizard model used by
 Fetch/Backup, including an authenticated Fetch response's `recoveryObservation`
 when available. Existing JSON/ZIP backups without these entries remain usable.
 
@@ -49,9 +49,10 @@ retains one `importedBackup` record marked `imported-unverified`, with the origi
 backup timestamp and descriptive version evidence; this is historical data, not a
 fresh observation. It cannot select a runtime or retain an asserted Seed match.
 
-`recoveryTools.minimumSystemProductVersion` is `1.0.0`: use an accepted recovery-tool
-controller with explicit support for this extended ZIP format and the selected
-Seed. Older controllers can reject `recovery.json` / `RECOVERY.md` during native
+Read `recoveryTools.minimumSystemProductVersion` when selecting the recovery
+controller. Ordinary configuration ZIPs require `1.0.0` or later. A coordinated
+ZIP carrying a System Beta binding requires `2.1.0` or later to restore that
+authorization. Select an accepted controller with support for the selected Seed. Older controllers can reject `recovery.json` / `RECOVERY.md` during native
 restore. This requirement is separate from the backup's saved runtime pins:
 importing old configuration and exporting a new bundle does not upgrade its runtime.
 Obtain the compatible tool checkout/controller independently; do not blindly use an
@@ -127,25 +128,77 @@ unavailable for the duration of this cold backup.
 
 Harvest copies `/srv`, `/ssl` and the mounted Certbot account/renewal state into a
 new private staging directory. Disposable Unix sockets, FIFOs and device nodes
-are excluded; services recreate their process endpoints. A manifest records all file checksums, ownership,
-permissions, symlink targets and the GitLab version/edition reference and image content ID. The staged
-payload is verified before publishing `seed/current`, an atomic link to a completed
-`seed/snapshots/<generation>`. Previous snapshots and historical `seed/srv` /
-`seed/ssl` trees are retained. They are not automatically pruned; provide room for
-the new snapshot. Copy failure leaves the previous completed snapshot selected.
-GitLab is resumed on normal completion, failure or handled termination. If a
-service stop fails while the container is still running, Harvest requests every
+are excluded. Services recreate their process endpoints. The manifest records file
+SHA-256 checksums, ownership, permissions, symlink targets and the exact GitLab
+image reference and content ID. Newly generated manifests also record file
+modification times and generation ownership. The staged payload is verified
+before publishing `seed/current`, an atomic link to a completed
+`seed/snapshots/<generation>`. Copy failure leaves the previous completed
+snapshot selected.
+After a settled Harvest, GitLab is resumed if it was running beforehand. If a
+settled service stop fails while the container is still running, Harvest requests every
 enabled service to run again; starting an already running container would not
-resume those services. An uncertain remote stop is allowed to reach its bounded
-deadline before resumption, so an old stop cannot race the restart. On failure,
-Harvest prints only the container's running state, exit code and OOM flag.
+resume those services. Resumption requires evidence that the copy and any remote
+stop command have settled. An uncertain stop or transfer preserves the operation
+leases and staging data for inspection.
+
+The local rsync transfers and the Docker attachment have no elapsed-time
+deadline. Rsync's protocol I/O timeout cannot establish the outcome of a local
+filesystem scan, write or fsync. A quiet transfer can still be working.
+Successful copy commands are followed by checksum and durable publication
+checks. The launcher verifies the helper's full ID, name, image, ownership
+label and exit state, then confirms its removal. Coordinated backup readiness
+also requires the live and environment leases to have cleared.
 
 SIGKILL, a lost host or power failure cannot execute cleanup. A remaining
 `configuration/.storage-operation-lock`, backup `.operation-lock` or
 `.system-bootstrapper-certificate-lock` is deliberate evidence
-of an interrupted operation. Verify no Harvest/restore/renewal process remains,
-start GitLab if necessary, and remove only the stale lease before retrying. Do not
-promote a `.harvest-*` staging directory to `current`.
+of an interrupted operation. If the Docker create or attach response is lost,
+the launcher reports the generated helper name and the exact ID when witnessed.
+List candidates with
+`docker container ls --all --no-trunc --filter label=org.system-bootstrapper.storage-operation`
+and use `docker container inspect FULL_ID` to compare the identity, image, label
+and state. A helper still in the created state after an interrupted start can
+begin later. Verify that the launcher, daemon-owned helper, any GitLab stop or
+transfer, and any renewal have ended before resuming GitLab or clearing an owned
+stale lease. Do not promote a `.harvest-*` staging directory to `current`.
+
+If renewal cannot confirm that the Certbot process group has stopped, it
+retains the certificate lease. A second renewal, backup or restore then finds
+the lease occupied. Confirm that Certbot and its deploy hook have stopped and
+identify the holder before clearing a stale lease. If cleanup fails after a
+Certbot error, inspect both failures. A changed lease directory stays in place
+for its current holder.
+
+### Seed integrity and retention
+
+Harvest verifies the previous managed generation before using it to share unchanged
+file data through hard links. The native copy compares content and attributes,
+preserving modification times, Unix ownership, permissions, ACLs and extended
+attributes. Restore copies bytes into fresh live storage with separate inodes and
+verifies the restored payload against the manifest. For a managed generation,
+it also restores the exact directory modification times after removing the
+certificate lock and the GitLab restore marker. It syncs and checks both
+directories before reporting success. If finalization fails, preserve the
+incomplete target and its leases for inspection. Treat completed generation
+directories as read-only recovery inputs.
+
+Allow space for a full first backup and for files that change in subsequent backups.
+A failed transfer leaves prior data intact. Historical version-bound manifests
+stay readable and are never enrolled in automatic retention.
+
+Set `SEED_RETENTION=all` to retain every generation or use a positive number to
+keep that many verified generations eligible for managed retention. `1` selects
+the latest verified replacement. Harvest preserves incomplete, corrupt, foreign
+and historical data. The separate retirement step for a coordinated backup also
+requires a verified configuration ZIP and confirmed completion of its backup
+helper. A previously completed managed pair can then expire if it falls outside
+the retention count. Its configuration ZIP remains available separately.
+
+Before starting Harvest, you can protect additional generations by writing their
+names, one per line, to a private `keep-generations` file in `SEED_DIR`. Use names
+from `SEED_DIR/snapshots` and set the file mode to `0600`. Upgrade and other
+explicitly protected pairs are kept independently of the retention count.
 
 ### Run from the Wizard or the host
 
@@ -169,6 +222,38 @@ sudo env PERSISTENCE_ENV_FILE=/etc/system-bootstrapper/persistence.env \
 A completed operation removes its owned helper. Only then detach the backup
 medium. Save the corresponding **Wizard configuration backup** independently;
 Harvest does not add that configuration to the Seed.
+
+## Review and retire an obsolete upgrade checkpoint
+
+Cold GitLab upgrade checkpoints and paired controller update checkpoints may be
+needed for rollback after the services have recovered. Inspect the selected
+installation before retiring one.
+
+```sh
+sudo system-bootstrapper storage checkpoints plan --checkout "$PWD" \
+  --persistence-env /etc/system-bootstrapper/persistence.env
+```
+
+The plan protects every checkpoint referenced by a retained public upgrade plan
+or GitLab prerequisite record. It also protects the newest verified recovery
+checkpoint of each kind and retains incomplete, ambiguous and active state.
+Keep additional dependencies by writing their IDs such as `gitlab:monthly-copy`
+or `paired:previous-release` into `PERSISTENT_DIR/recovery/checkpoint-pins`, one
+per line in a root-owned file with mode `0600`.
+
+Select a single obsolete checkpoint and review the resulting `confirmSha256`.
+
+```sh
+sudo system-bootstrapper storage checkpoints plan --checkout "$PWD" \
+  --checkpoint gitlab:old-operation
+sudo system-bootstrapper storage checkpoints apply --checkout "$PWD" \
+  --checkpoint gitlab:old-operation --confirm REVIEWED_PLAN_SHA256
+```
+
+Apply reacquires the live-state lease and revalidates ownership, integrity and
+dependencies before retiring that exact directory. If retirement is interrupted,
+inspect the retained live-state lease and the private `.retired-*` directory
+before another storage operation.
 
 ## Restore an external Seed into a fresh local installation
 

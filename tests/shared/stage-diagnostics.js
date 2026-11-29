@@ -2,8 +2,143 @@
 // Only committed, source-owned diagnostic codes may reach receipts. A regex
 // alone would also admit a credential shaped like a hyphenated error string.
 const publicUpgrade = require('../e2e/public-upgrade-diagnostics.json');
+const freshQuickstart = require('../e2e/fresh-quickstart');
+const operationalCliTransportReasons = Object.freeze({
+  daemonInspect: 'operational-cli-daemon-inspect-failed',
+  syncBefore: 'operational-cli-sync-before-failed',
+  servicesBefore: 'operational-cli-services-before-failed',
+  engineInner: 'operational-cli-engine-inner-failed',
+  engineController: 'operational-cli-engine-controller-failed',
+  cliVersion: 'operational-cli-cli-version-failed',
+  statusJson: 'operational-cli-status-json-failed',
+  statusText: 'operational-cli-status-text-failed',
+  logsJson: 'operational-cli-logs-json-failed',
+  logsText: 'operational-cli-logs-text-failed',
+  syncAfter: 'operational-cli-sync-after-failed',
+  servicesAfter: 'operational-cli-services-after-failed',
+});
+const peerWebChecks = ['namespace', 'dns-request', 'dns-answer', 'gitlab-tls-request', 'gitlab-https-proof'];
+const rulesOwnerChecks = ['runtime', 'namespace', 'table-inventory', 'managed-table', 'table-ownership'];
+const kernelTransaction = ['kernel-check', 'kernel-commit'];
+const installTransactionReasons = kernelTransaction.flatMap(phase =>
+  ['policy-logging', 'fixture-translation'].map(category => phase + '-' + category));
+const firewallWebPhases = {
+  'outer-networks': [], 'outer-containers': [], 'outer-engine': [], 'inner-engine': [], 'outer-namespace': [],
+  'inner-bridge': [], 'inner-containers': [], 'verifier-image': [], 'gitlab-trust': [],
+  'rules-check': ['runtime', 'namespace', 'table-inventory', 'tables-absent'],
+  'rules-install': ['runtime', 'namespace', 'table-inventory', 'tables-absent', 'interface-inventory',
+    'interface-ownership', 'network-discovery', 'policy-render', 'kernel-apply', ...kernelTransaction,
+    ...installTransactionReasons, 'managed-table', 'translation-counter'],
+  'controller-probe': peerWebChecks,
+  'rules-hairpin': [...rulesOwnerChecks, 'translation-counter', 'hairpin-remove', ...kernelTransaction, 'hairpin-absence'],
+  'host-probe': [...peerWebChecks, 'gitlab-http-request', 'gitlab-http-proof', 'authority-tls-request', 'authority-proof'],
+  'bridge-probe': peerWebChecks,
+  'runner-probe': peerWebChecks,
+  'rules-active': rulesOwnerChecks,
+  'rules-clean': [...rulesOwnerChecks, 'kernel-delete', ...kernelTransaction, 'tables-absent'],
+};
+const firewallWebReason = (operation, failure) => 'firewall-web-' + operation + '-' + failure;
+const firewallWebMarkers = Object.fromEntries(Object.entries(firewallWebPhases).map(([operation, phases]) => [
+  operation, Object.fromEntries(phases.map(phase => [
+    'Firewall web fixture failure ' + operation + ' ' + phase, firewallWebReason(operation, phase + '-failed'),
+  ])),
+]));
+const guidedOperations = ['guided-credential-ready', 'guided-plan', 'guided-apply', 'guided-status',
+  'guided-backup', 'guided-recover-paired', 'guided-recover-credential'];
+const cleanupStages = new Set([
+  'fresh-quickstart-prebuilt-first-access',
+  'gitlab-upgrade-representative-data',
+  'gitlab-upgrade-representative-interrupted-checkpoint',
+  'gitlab-upgrade-migrated-data',
+  'gitlab-upgrade-restored-checkpoint',
+  'selected-pair-isolated-restore',
+]);
+const seedPairReason = (operation, failure) => 'recovery-seed-pair-' + operation + '-' + failure;
+const seedPairFailureCodes = Object.fromEntries([
+  'journal-inventory', 'status-projection', 'zip-validation', 'zip-metadata', 'zip-association', 'descriptor-read',
+].map(phase => ['Seed pair fixture failure ' + phase, seedPairReason(phase, 'failed')]));
+const seedPairFailureReasons = [
+  ...Object.values(seedPairFailureCodes),
+  ...['snapshot-inventory', 'manifest-identity', 'download', 'descriptor', 'archive-transfer']
+    .flatMap(operation => ['transport-failed', 'unrecognized-exit'].map(failure => seedPairReason(operation, failure))),
+  ...['snapshot-inventory', 'manifest-identity', 'download', 'descriptor', 'archive-digest']
+    .map(operation => seedPairReason(operation, 'proof-invalid')),
+];
+const selectedRestoreReason = (operation, failure) => 'selected-restore-rehearsal-' + operation + '-' + failure;
+const selectedRestoreFailureCodes = Object.fromEntries([
+  ...['verify-pair', 'restore-files', 'start-isolated-gitlab', 'wait-gitlab-readiness', 'verify-restored-gitlab-data']
+    .map(phase => 'restore-rehearsal-failed-at-' + phase),
+  'restore-rehearsal-cleanup-unconfirmed',
+].map(reason => ['System Bootstrapper: ' + reason, reason]));
+// Exact public lines from the native storage entry point. The generic helper
+// wrapper is last so it cannot obscure an accompanying specific failure.
+const seedRestoreFailureCodes = Object.freeze(Object.fromEntries([
+  'unsafe-configuration-backup-entry', 'invalid-configuration-backup', 'configuration-restore-failed',
+  'seed-copy-failed', 'seed-image-identity-mismatch', 'seed-payload-invalid', 'incomplete-seed-generation',
+  'configuration-backup-changed', 'configuration-backup-system-beta-binding-mismatch', 'configuration-changed-during-backup',
+  'invalid-system-beta-backup-binding', 'restore-system-beta-binding-conflict', 'unsafe-system-beta-binding',
+  'seed-target-unavailable', 'restore-target-not-empty', 'seed-helper-operation-failed',
+].map(code => ['Seed operation failed: ' + code + '.', code])));
+const restoreGuardReason = (phase, failure) => 'storage-restore-' + phase + '-' + failure;
+const restoreGuardReasons = [
+  ...['helper-inventory', 'original-seed-readback', 'nonempty-prepare', 'nonempty', 'nonempty-readback',
+    'isolated-prepare', 'isolated-check', 'isolated-corrupt', 'corrupt', 'live-readback', 'isolated-cleanup']
+    .flatMap(phase => ['transport-failed', 'unrecognized-exit'].map(outcome => restoreGuardReason(phase, outcome))),
+  ...['nonempty', 'corrupt'].map(phase => restoreGuardReason(phase, 'not-refused')),
+  'storage-restore-helper-inventory-unverified',
+  'storage-restore-helper-settlement-unverified',
+  'storage-restore-lease-identity-unverified',
+  'storage-restore-nonempty-identity-unverified',
+  'storage-restore-isolated-identity-unverified',
+];
+const guidedBindingReason = (_operation, failure) => 'guided-binding-' + failure;
+const guidedBindingFailureCodes = Object.freeze(Object.fromEntries([
+  'runtime-unavailable', 'receipt-missing', 'receipt-unreadable', 'receipt-invalid', 'receipt-not-ready',
+  'sidecar-missing', 'sidecar-unreadable', 'sidecar-invalid', 'source-mismatch', 'tombstone-invalid',
+  'receipt-drift', 'sidecar-drift',
+].map(phase => ['Guided binding proof failure ' + phase, guidedBindingReason(undefined, phase)])));
 const REASONS = new Set([
-  ...['initialize', 'restore-original', 'plan', 'apply', 'status', 'recover',
+  'candidate-build-metadata-required',
+  'routed-controller-version-mismatch',
+  'routed-wizard-build-metadata-unavailable',
+  'wizard-build-output-mismatch',
+  'historical-wizard-index-required',
+  'historical-wizard-route-mismatch',
+  'routed-runtime-metadata-evidence-invalid',
+  ...guidedOperations.map(operation => 'public-upgrade-native-' + operation + '-failed'),
+  'prebuilt-layout-handoff-failed',
+  'operational-cli-private-daemon-unverified',
+  'operational-cli-service-identity-unverified',
+  'operational-cli-status-invalid',
+  'operational-cli-logs-invalid',
+  ...Object.values(operationalCliTransportReasons),
+  ...Object.values(freshQuickstart.failureCodes),
+  ...freshQuickstart.outerFailureCodes,
+  'fresh-quickstart-native-failed',
+  'fresh-quickstart-cleanup-unverified',
+  'public-upgrade-fixture-credential-unverified',
+  'public-upgrade-guided-credential-bootstrap-unverified',
+  'public-upgrade-guided-credential-revocation-unverified',
+  'public-upgrade-guided-backup-offer-missing',
+  'public-upgrade-guided-backup-refusal-changed-upgrade',
+  'public-upgrade-guided-backup-unverified',
+  'public-upgrade-configuration-changed',
+  'public-upgrade-configuration-unreadable',
+  'public-upgrade-guided-backup-status-not-durable',
+  'public-upgrade-interrupted-recovery-not-refused',
+  'public-upgrade-interrupted-recovery-not-journaled',
+  'public-upgrade-interrupted-recovery-native-status-incomplete',
+  'previous-public-image-not-absent-before-recovery',
+  'previous-public-image-inventory-invalid',
+  'public-upgrade-native-recovery-incomplete',
+  ...Object.values(require('../e2e/cleanup-native').failureCodes),
+  'cleanup-native-private-owner-required',
+  'cleanup-native-private-network-required',
+  'cleanup-native-exact-image-unavailable',
+  'cleanup-native-private-image-tag-conflict',
+  'cleanup-native-daemon-identity-unavailable',
+  'cleanup-native-evidence-invalid',
+  ...[...guidedOperations, 'initialize', 'restore-original', 'plan', 'apply', 'status', 'recover',
     'gitlab-prepare', 'gitlab-plan', 'gitlab-promote', 'gitlab-status', 'gitlab-abort', 'gitlab-rollback'].flatMap(operation =>
     [...Object.values(publicUpgrade.errors), ...Object.values(publicUpgrade.dockerOperations),
       ...Object.values(publicUpgrade.exceptionTypes), ...Object.values(publicUpgrade.planSteps),
@@ -16,6 +151,39 @@ const REASONS = new Set([
   'public-upgrade-service-exited',
   'candidate-overall-timeout',
   'candidate-cleanup-timeout',
+  'firewall-native-owner-validation-failed',
+  'firewall-native-verifier-archive-load-failed',
+  'firewall-native-verifier-image-check-failed',
+  'firewall-native-module-smoke-failed',
+  'firewall-native-namespace-proof-failed',
+  'firewall-native-namespace-isolation-required',
+  'firewall-native-namespace-creation-refused',
+  'firewall-native-host-reboot-failed',
+  ...Object.values(require('../firewall/systemd-guest').bootFailureCodes),
+  'firewall-native-private-owner-required',
+  'firewall-native-verification-image-required',
+  'firewall-native-verification-image-mismatch',
+  'firewall-native-evidence-invalid',
+  'firewall-host-reboot-evidence-invalid',
+  'firewall-candidate-rules-cleanup-failed',
+  'firewall-candidate-owner-invalid',
+  ...Object.values(firewallWebMarkers).flatMap(Object.values),
+  ...Object.keys(firewallWebPhases).flatMap(operation => ['transport-failed', 'unrecognized-exit', 'proof-invalid']
+    .map(failure => firewallWebReason(operation, failure))),
+  'representative-migration-owned-restored-platform-required',
+  'representative-migration-capacity-unverified',
+  'representative-migration-capacity-below-floor',
+  'representative-migration-package-request-invalid',
+  'representative-migration-package-identity-invalid',
+  'representative-migration-private-service-required',
+  'representative-migration-package-transfer-failed',
+  ...['upload','download'].flatMap(direction=>['failed','launch-failed','outcome-unconfirmed']
+    .map(outcome=>'representative-migration-package-'+direction+'-'+outcome)),
+  'representative-migration-credential-revocation-unverified',
+  'representative-migration-package-bytes-changed',
+  'representative-migration-native-interruption-not-proven',
+  'representative-migration-abort-not-proven',
+  'representative-migration-checkpoint-evidence-invalid',
   'public-upgrade-native-operation-invalid',
   'public-upgrade-native-initialize-failed',
   'public-upgrade-native-restore-original-failed',
@@ -29,16 +197,8 @@ const REASONS = new Set([
   'public-upgrade-native-gitlab-status-failed',
   'public-upgrade-native-gitlab-abort-failed',
   'public-upgrade-native-gitlab-rollback-failed',
-  'seed-target-unavailable',
   'storage-operation-busy',
-  'restore-target-not-empty',
-  'seed-payload-invalid',
-  'unsafe-configuration-backup-entry',
-  'invalid-configuration-backup',
-  'configuration-restore-failed',
-  'seed-copy-failed',
-  'seed-image-identity-mismatch',
-  'seed-helper-operation-failed',
+  ...Object.values(seedRestoreFailureCodes),
   'storage-backup-owner-required',
   'storage-backup-still-attached',
   'storage-owned-root-required',
@@ -46,6 +206,7 @@ const REASONS = new Set([
   'storage-live-marker-invalid',
   'storage-permanent-backup-binding',
   'storage-refusal-not-enforced',
+  ...restoreGuardReasons,
   'storage-guard-changed-live-service',
   'storage-completed-seed-required',
   'storage-push-without-backup-failed',
@@ -103,6 +264,7 @@ const REASONS = new Set([
   'upgrade-tested-controller-required',
   'upgrade-usage-invalid',
 
+  ...Object.values(require('../e2e/acme-host-runtime').failureCodes),
   'acme-authority-not-started',
   'acme-client-archive-identity-mismatch',
   'acme-client-archive-required',
@@ -149,6 +311,12 @@ const REASONS = new Set([
   'candidate-artifact-mismatch',
   'candidate-jobs-not-successful',
   'candidate-pipeline-failed',
+  ...Object.values(guidedBindingFailureCodes),
+  'guided-binding-result-invalid',
+  'restored-guided-source-binding-changed',
+  'guided-binding-unrecognized-exit',
+  'guided-binding-transport-failed',
+  'guided-preview-source-identities-required',
   'guided-preview-native-check-failed',
   'guided-preview-real-runner-jobs-required',
   'guided-preview-setup-job-failed',
@@ -312,9 +480,18 @@ const REASONS = new Set([
   'recovery-restored-certificate-state-failed',
   'recovery-restored-renewal-path-failed',
   'recovery-seed-runner-stop-failed',
+  'recovery-seed-observer-disconnect-failed',
   'recovery-seed-harvest-failed',
   'recovery-seed-manifest-current-failed',
+  'recovery-seed-pair-failed',
+  ...seedPairFailureReasons,
   'recovery-seed-archive-failed',
+  'selected-restore-rehearsal-input-invalid',
+  'selected-recovery-data-unverified',
+  'selected-recovery-image-mismatch',
+  ...Object.values(selectedRestoreFailureCodes),
+  ...['input-staging', 'verify', 'input-cleanup'].flatMap(operation =>
+    ['transport-failed', 'unrecognized-exit'].map(failure => selectedRestoreReason(operation, failure))),
   'harvest-missing-source',
   'harvest-incomplete-restore',
   'harvest-operation-locked',
@@ -335,7 +512,25 @@ const REASONS = new Set([
   'harvest-phase-manifest-create',
   'harvest-phase-snapshot-publish',
 ]);
+function stageCommandFailure(error, operation, reasonFor, failureCodes = {}) {
+  const exit = error?.exitCode;
+  const exited = !error?.systemCode && !error?.signal && error?.uncertain !== true &&
+    Number.isInteger(exit) && exit > 0 && exit <= 255;
+  const recognized = exited && exit === 1 && Object.values(failureCodes).includes(error?.message);
+  const failure = Error(recognized ? error.message : reasonFor(operation, exited ? 'unrecognized-exit' : 'transport-failed'));
+  if (exited) failure.exitCode = exit;
+  if (['ETIMEDOUT', 'ENOBUFS', 'ENOENT', 'EACCES'].includes(error?.systemCode)) failure.systemCode = error.systemCode;
+  if (error?.noRetry === true) failure.noRetry = true;
+  if (error?.uncertain === true) failure.uncertain = true;
+  return failure;
+}
 function failureReason(value) {
   return REASONS.has(value)||typeof value==='string'&&/^system-beta-registration-ci-installation-failed-http-[1-5][0-9]{2}$/.test(value)&&!value.endsWith('-201') ? value : 'stage-error';
 }
-module.exports={failureReason};
+function fixtureCleanupDetails(value,stage) {
+  return value==='unverified'&&cleanupStages.has(stage)?{fixtureCleanup:'unverified'}:{};
+}
+module.exports={failureReason,stageCommandFailure,fixtureCleanupDetails,operationalCliTransportReasons,
+  firewallWebPhases,firewallWebReason,firewallWebMarkers,seedPairReason,seedPairFailureCodes,seedPairFailureReasons,
+  selectedRestoreReason,selectedRestoreFailureCodes,seedRestoreFailureCodes,restoreGuardReason,
+  guidedBindingReason,guidedBindingFailureCodes};

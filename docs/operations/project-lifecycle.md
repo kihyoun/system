@@ -1,7 +1,7 @@
 # Project lifecycle runtime
 
 These standalone Nest modules own project orchestration without changing the
-Sync HTTP API. Build the root backend package before invoking its compiled
+Sync HTTP API. Build the Bootstrapper package before invoking its compiled
 `dist/cli/main.js` command dispatcher or importing its compiled module exports.
 Project recipes and committed-source preparation are typed providers;
 `templates/project-bootstrap` retains configuration and reserved recipe data.
@@ -55,7 +55,7 @@ without spawning a separate source script.
 
 ## Verification
 
-Run `npm run build` at the repository root for strict compilation and packaged assets.
+Run `npm --prefix apps/bootstrapper run build` at the repository root for strict compilation and packaged assets.
 The existing Node suites exercise the shared compiled modules against controlled
 ports and temporary state, including refusal and recovery paths:
 

@@ -1,8 +1,8 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {RuntimeInspectionService,inspectServiceRows,failedStoppedController}=require('../../dist/modules/host/runtimeInspection');
-const {HostInstallService}=require('../../dist/modules/host/install');
+const {RuntimeInspectionService,inspectServiceRows,failedStoppedController}=require('../../apps/bootstrapper/dist/modules/host/runtimeInspection');
+const {HostInstallService}=require('../../apps/bootstrapper/dist/modules/host/install');
 const config={GITLAB_RUNNER_SCALE:'0',WIZARD_ENABLE:'false'};
 test('stopped controller requires exact quiescent identity and no active execs',()=>{
  const row={Name:'/system_bootstrapper_1',Id:'owned',State:{Status:'exited',ExitCode:1,Pid:0,Running:false,Paused:false,Restarting:false,Dead:false,OOMKilled:false},ExecIDs:null,HostConfig:{RestartPolicy:{Name:'no'}}};
@@ -41,12 +41,12 @@ test('mount verification rejects duplicate targets, outside data and tmpfs repla
 });
 
 // Runtime verification moved from the Python fixture to the shared native service.
-const {RuntimeVerificationService}=require('../../dist/modules/host-bootstrap/runtimeVerification.service');
-const {HostInitializeService}=require('../../dist/modules/host-bootstrap/initialize.service');
-const {writePrivate}=require('../../dist/modules/host/install');
+const {RuntimeVerificationService}=require('../../apps/bootstrapper/dist/modules/host-bootstrap/runtimeVerification.service');
+const {HostInitializeService}=require('../../apps/bootstrapper/dist/modules/host-bootstrap/initialize.service');
+const {writePrivate}=require('../../apps/bootstrapper/dist/modules/host/install');
 function verificationFixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'runtime-proof-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
- const main=path.join(root,'configuration/.docker.env');fs.mkdirSync(path.dirname(main),{recursive:true});fs.copyFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),main);
+ const main=path.join(root,'configuration/.docker.env');fs.mkdirSync(path.dirname(main),{recursive:true});fs.copyFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),main);
  const selected={_root:root,_main:main,GITLAB_RUNNER_SCALE:'1',GITLAB_HOST:'gitlab.example.invalid',GITLAB_DOMAIN_MODE:'2',GITLAB_REGISTRY_HOST:'registry.example.invalid',GITLAB_REGISTRY_DOMAIN_MODE:'2',WIZARD_ENABLE:'true',WIZARD_HOST:'wizard.example.invalid',WIZARD_DOMAIN_MODE:'2',SYNC_ENABLE:'true',SYNC_HOST:'sync.example.invalid',SYNC_DOMAIN_MODE:'2',SYNC_USER:'fixture',SYNC_PASS:'synthetic-private'};
  const identity=path.join(root,'runners/runner/1/config/.runner_system_id');fs.mkdirSync(path.dirname(identity),{recursive:true});fs.writeFileSync(identity,'synthetic-manager\n');
  const token=path.join(root,'api-token');fs.writeFileSync(token,'synthetic-private-token',{mode:0o600});
@@ -109,7 +109,7 @@ test('private receipts reject symlinks and initialization fails before packages 
  const directory=path.join(f.root,'new-receipts');await assert.rejects(initialize.initialize({checkout:f.root,receiptDir:path.join(os.tmpdir(),path.basename(f.root)+'-receipts')},{PERSISTENCE_ENV_FILE:'/fixture'}),/persistent-volume-missing/);assert.equal(mutated,false);assert.equal(released,true);assert(!fs.existsSync(directory));
 });
 test('native host bootstrap help needs no live configuration and argument errors stay bounded',()=>{
- const {spawnSync}=require('node:child_process');const entry=path.join(__dirname,'../../dist/cli/main.js');
+ const {spawnSync}=require('node:child_process');const entry=path.join(__dirname,'../../apps/bootstrapper/dist/cli/main.js');
  assert.equal(spawnSync(process.execPath,[entry,'host-bootstrap','--help']).status,0);
  const invalid=spawnSync(process.execPath,[entry,'host-bootstrap','recover-volume','--checkout',path.resolve(__dirname,'../..'),'--unknown']);assert.equal(invalid.status,1);assert.match(invalid.stderr.toString(),/host-bootstrap-unexpected-arguments/);
 });

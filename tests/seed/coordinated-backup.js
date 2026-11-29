@@ -4,10 +4,12 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const backup=require('../../dist/modules/storage/coordinatedBackup');
-const seedOperation=require('../../dist/modules/storage/lease');
-const {normalizePreview}=require('../../dist/common/runtime/previewSettings');
-const logo=fs.readFileSync(path.join(__dirname,'../../src/common/configurationSignature.ts'),'utf8').match(/return `([\s\S]*?)`;/)[1];
+const {exportFixture}=require('../shared/coordinated-backup-fixture');
+const {inventory,payloadRoots}=require('../../apps/bootstrapper/dist/modules/storage/manifest');
+const backup=require('../../apps/bootstrapper/dist/modules/storage/coordinatedBackup');
+const seedOperation=require('../../apps/bootstrapper/dist/modules/storage/lease');
+const {normalizePreview}=require('../../apps/bootstrapper/dist/common/runtime/previewSettings');
+const logo=fs.readFileSync(path.join(__dirname,'../../apps/bootstrapper/src/common/configurationSignature.ts'),'utf8').match(/return `([\s\S]*?)`;/)[1];
 function fixture(run) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'coordinated-backup-'));
   try {
@@ -16,8 +18,9 @@ function fixture(run) {
     fs.writeFileSync(path.join(state,'.docker.env'),logo+"\nGITLAB_IMAGE='gitlab/test:1'\n");
     fs.writeFileSync(path.join(state,'.projects.env/.wizard.env'),logo+"\nPROJECT_NAME='wizard'\n");
     const publish=generation=>{
-      const snapshot=path.join(seed,'snapshots',generation);fs.mkdirSync(snapshot,{recursive:true});
-      fs.writeFileSync(path.join(snapshot,'manifest.json'),JSON.stringify({format:'system-bootstrapper-seed-v2',consistency:'gitlab-stopped',completedAt:'2026-01-01T00:00:00.000Z',gitlabImage:'gitlab/test:1',gitlabImageId:'sha256:'+'b'.repeat(64)}));
+      const snapshot=path.join(seed,'snapshots',generation);
+      for(const directory of payloadRoots) fs.mkdirSync(path.join(snapshot,directory),{recursive:true});
+      fs.writeFileSync(path.join(snapshot,'manifest.json'),JSON.stringify({format:'system-bootstrapper-seed-v2',consistency:'gitlab-stopped',entries:inventory(snapshot),runnerImage:'',completedAt:'2026-01-01T00:00:00.000Z',gitlabImage:'gitlab/test:1',gitlabImageId:'sha256:'+'b'.repeat(64)}));
       if(fs.existsSync(path.join(seed,'current')))fs.unlinkSync(path.join(seed,'current'));
       fs.symlinkSync('snapshots/'+generation,path.join(seed,'current'));
     };
@@ -36,7 +39,7 @@ test('native lease spans exact capture, Harvest and export; prior generations re
       assert.equal(captured.seedAssociation.generation,'new');
       assert.deepEqual(captured.seedAssociation.configurationFiles,backup.checksums(backup.capture(options.state,normalizePreview)));
       assert.ok(fs.existsSync(path.join(options.certbot,'.system-bootstrapper-certificate-lock')));
-      fs.writeFileSync(output,'fixture ZIP');
+      exportFixture(input,output);
     }});
     assert.equal(result.state,'ready');assert.equal(result.seed.status,'completed');
     assert.ok(fs.existsSync(path.join(options.seed,'snapshots/old/manifest.json')));
@@ -69,19 +72,21 @@ test('renewal lease conflicts fail before Harvest without removing another owner
   assert.throws(()=>backup.runWorkflow({...options,harvest:()=>assert.fail(),exporter:()=>assert.fail()}),/certificate-operation-busy/);
   assert.ok(fs.existsSync(path.join(options.certbot,'.system-bootstrapper-certificate-lock')));
 }));
-test('TLS cleanup failure cannot leave a ready pair claim',()=>fixture(options=>{
+test('TLS cleanup uncertainty preserves verified bytes without claiming operation settlement',()=>fixture(options=>{
   assert.throws(()=>backup.runWorkflow({...options,harvest:()=>options.publish('new'),exporter:(input,output)=>{
-    fs.writeFileSync(output,'fixture ZIP');
+    exportFixture(input,output);
     fs.writeFileSync(path.join(options.certbot,'.system-bootstrapper-certificate-lock/other-owner'),'must not remove');
   }}),/certificate-lease-cleanup-failed/);
   const result=JSON.parse(fs.readFileSync(path.join(backup.directory(options.state,options.id),'status.json')));
-  assert.equal(result.state,'partial');assert.equal(result.configuration.status,'unavailable');
+  assert.equal(result.state,'interrupted');assert.equal(result.configuration.status,'ready');
+  assert.equal(result.error,'certificate-lease-cleanup-failed');
+  assert.ok(result.pairVerifiedAt);
 }));
 test('stopped helper with unreleased global lease cannot publish ready after interruption',()=>fixture(options=>{
   const root=backup.directory(options.state,options.id);
   backup.writeStatus(root,{id:options.id,state:'ready',configuration:{status:'ready'}});
   fs.mkdirSync(path.join(options.state,'.storage-operation-lock'));
-  backup.helperCompleted(options.state,options.id);
+  backup.helperCompleted(options.state,options.id,'system-storage-harvest-'+'a'.repeat(24));
   const result=JSON.parse(fs.readFileSync(path.join(root,'status.json')));
   assert.equal(result.state,'interrupted');assert.equal(result.configuration.status,'unavailable');
   assert.equal(result.error,'storage-lease-release-unconfirmed');

@@ -1,0 +1,74 @@
+ARG IMAGE=node:24.22.0-alpine3.24@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f
+FROM node:24.22.0-alpine3.24@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f AS runtime-build
+WORKDIR /source
+COPY infrastructure/ca ./infrastructure/ca
+ENV NODE_OPTIONS=--use-openssl-ca \
+    SSL_CERT_FILE=/source/infrastructure/ca/cacert-2026-10-20.crt \
+    SSL_CERT_DIR=/source/infrastructure/ca/empty \
+    npm_config_cafile=/source/infrastructure/ca/cacert-2026-10-20.crt
+RUN echo '796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe  infrastructure/ca/cacert-2026-10-20.crt' | sha256sum -c -
+COPY apps/bootstrapper/package.json apps/bootstrapper/package-lock.json ./apps/bootstrapper/
+RUN npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund
+COPY apps/bootstrapper/src ./apps/bootstrapper/src
+COPY apps/bootstrapper/tsconfig.json apps/bootstrapper/Dockerfile.runtime apps/bootstrapper/Dockerfile.controller ./apps/bootstrapper/
+COPY LICENSE README.md ./
+COPY infrastructure ./infrastructure
+COPY templates ./templates
+COPY apps/wizard ./apps/wizard
+RUN npm --prefix apps/bootstrapper run build
+
+FROM runtime-build AS configuration-export
+RUN node apps/bootstrapper/dist/cli/main.js host-bootstrap refresh-ca --checkout /source
+WORKDIR /source/apps/wizard
+RUN npm ci
+RUN npm run build:config-export
+
+FROM ${IMAGE} AS accepted-runtime
+ENV NODE_OPTIONS=--use-openssl-ca
+ARG DEBIAN_FRONTEND=noninteractive
+WORKDIR /system
+# Discard source and runtime projections from an optional older build base.
+RUN rm -rf /system/infrastructure /system/config /system/wizard /system/apps \
+    /system/dist /system/node_modules /system/containers
+COPY . .
+# These installed entry points are also consumed by retained upgrade and project profiles.
+COPY --from=runtime-build /source/apps/bootstrapper/package.json ./package.json
+COPY --from=runtime-build /source/apps/bootstrapper/dist ./dist
+COPY --from=runtime-build /source/apps/bootstrapper/node_modules ./node_modules
+COPY --from=runtime-build /source/apps/bootstrapper/containers ./containers
+COPY --from=runtime-build /source/apps/bootstrapper/assets/public-runtime.json ./assets/public-runtime.json
+COPY --from=configuration-export /source/apps/wizard/build-tools/export-configuration.cjs /opt/system-bootstrapper/export-configuration.cjs
+COPY assets/cli-companion /opt/system-bootstrapper/cli-artifact
+ENV SYSTEM_CLI_ARTIFACT=/opt/system-bootstrapper/cli-artifact/system-bootstrapper.tgz
+RUN mv infrastructure config && ln -s config infrastructure && ln -s apps/wizard wizard \
+ && node dist/cli/main.js ci image-compatibility /system
+RUN system-bootstrapper host-bootstrap install-runtime --checkout /system
+RUN system-bootstrapper source-prepare /system --verify
+CMD ["system-bootstrapper", "lifecycle", "start", "/system"]
+
+
+# Verification-only runtimes. Reuse the Controller's compiled modules from this exact context.
+FROM node:24.22.0-bookworm@sha256:925de64a85319052d6971ae81ef2417da956e8a3a2c4a0fac732327970f017f5 AS firewall-node
+FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS firewall-verifier
+COPY --from=firewall-node /usr/local/bin/node /usr/local/bin/node
+WORKDIR /system
+COPY tests/firewall ./tests/firewall
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends \
+      ca-certificates curl e2fsprogs gpgv iproute2 kmod libarchive13t64 libstdc++6 nftables qemu-system-x86 seabios ubuntu-keyring util-linux xz-utils \
+ && node tests/firewall/prepare-guest.js \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=runtime-build /source/apps/bootstrapper/dist ./apps/bootstrapper/dist
+COPY --from=runtime-build /source/apps/bootstrapper/node_modules ./apps/bootstrapper/node_modules
+COPY apps/bootstrapper/package.json ./apps/bootstrapper/package.json
+COPY infrastructure/firewall ./infrastructure/firewall
+ENV SYSTEM_TEST_ISOLATED=1 \
+    SYSTEM_TEST_GUEST_UBUNTU_ROOT=/opt/firewall-guest/root.tar.xz \
+    SYSTEM_TEST_GUEST_APT_ARCHIVES=/opt/firewall-guest/packages \
+    SYSTEM_TEST_GUEST_KERNEL=/opt/firewall-guest/kernel/boot/vmlinuz-7.0.0-44-generic \
+    SYSTEM_TEST_GUEST_MODULES=/opt/firewall-guest/kernel/usr/lib/modules/7.0.0-44-generic \
+    SYSTEM_TEST_GUEST_QEMU=/usr/bin/qemu-system-x86_64 \
+    SYSTEM_TEST_GUEST_BIOS=/usr/share/seabios/bios-256k.bin \
+    SYSTEM_TEST_GUEST_FIRMWARE=/usr/share/qemu
+
+FROM accepted-runtime AS production

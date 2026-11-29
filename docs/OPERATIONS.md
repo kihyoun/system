@@ -2,8 +2,9 @@
 
 You build it. You own it.
 
-The CLI shares the platform's typed operation services. It does not start an HTTP
-server. Use the CLI version distributed with your accepted System release.
+Operator commands use the platform's typed services in a standalone context.
+The explicit `api` command starts the authenticated Sync HTTP application.
+Use the CLI version distributed with your accepted System release.
 
 With Node 24.22.0 and the matching npm toolchain available:
 
@@ -23,6 +24,89 @@ system-bootstrapper --version
 
 Displaying help, the version or the welcome banner requires no installation
 configuration, network connection or host tools and changes no platform state.
+
+## Service status and recent logs
+
+Run these commands on the platform host with access to the local Docker daemon.
+They also work before Sync is configured and after a managed service stops.
+
+```sh
+sudo system-bootstrapper status
+sudo system-bootstrapper status gitlab --json
+sudo system-bootstrapper logs controller --lines 60
+sudo system-bootstrapper logs web --json
+```
+
+The service names are `controller`, `wizard`, `web`, `sync`, `gitlab` and
+`runners`. With no service argument, status lists all six. It shows presence,
+Docker state, health if defined, restart count and known exit conditions.
+A managed container without a Docker health check still appears in status.
+Its JSON `health` field is `null`, and the text output shows `no health check`.
+The Sync entry is the first-start NGINX access point. The API runs inside the
+Controller. A running runner manager can still need registration in GitLab.
+
+Logs accept 1–200 recent lines per instance and default to 60. The command shows
+UTC timestamps, severity, recognized event summaries and the number of
+suppressed lines in the selected snapshot. For multiple runner managers it
+reports up to eight and counts any additional instances. An absent service
+produces an empty observation, even before first startup. The commands exit 1
+when the inspection fails or a log snapshot is unavailable or changed during
+the read. Invalid arguments exit 2. Readable and JSON output use the same
+observations.
+
+Neither command reads a remote Docker context or changes services. Log events
+omit raw messages, credentials, network addresses and request parameters.
+If more detail is needed, use the handbook's independent Docker fallback on
+the daemon host and keep raw output private.
+
+## Update the installed CLI
+
+Choose the exact stable public tag that you reviewed, then run on the installed
+host with sudo:
+
+```sh
+sudo system-bootstrapper self-update status
+sudo system-bootstrapper self-update install vMAJOR.MINOR.PATCH
+system-bootstrapper --version
+```
+
+Replace the tag placeholder with the reviewed version. The installer uses the
+official public release and verifies the metadata checksum, tag, commit, source
+tree and bundled CLI checksums. It uses the installed Node environment and
+installs offline from the verified archive with lifecycle scripts disabled.
+It checks the staged command before selecting it and verifies the installed
+launcher afterward. The installed platform's Controller, Wizard, configuration
+and data are untouched. Use the version-specific upgrade procedure to change
+the platform.
+
+The previous executable remains on disk. If a new CLI causes problems, use:
+
+```sh
+sudo system-bootstrapper self-update rollback
+system-bootstrapper --version
+```
+
+Rollback verifies and selects the retained previous CLI locally. Repeating
+rollback after a completed rollback leaves the same version selected. If
+the update is interrupted, check `self-update status` and use
+`self-update recover` to reconcile its recorded switch. Recovery checks which
+runtime the launcher actually selects, then verifies it or restores the
+verified predecessor. Keep the versioned runtimes and their private selection
+record intact.
+
+If the installed command predates self-update or cannot start, invoke an
+update-capable CLI from a trusted, separately prepared runtime or reviewed
+checkout. Supply the exact absolute path to its prepared entry point:
+
+```sh
+sudo /opt/system-bootstrapper-runtime/bin/node /absolute/reviewed/runtime/dist/cli/main.js self-update install vMAJOR.MINOR.PATCH
+```
+
+The same entry point can run `self-update recover` or `self-update rollback`.
+Use the independently verified executable with the installation's supported
+Node version. The [host-runtime preparation](../Prepare-Host.md#prepare-the-host-operations-runtime)
+guide explains how to verify and prepare those files. Retain the original
+Quickstart runtime because it contains the Node executable used by the CLI.
 
 Storage operations require the installation's explicit persistence and Seed
 selectors, native Docker tools and the accepted controller image. Prepare these

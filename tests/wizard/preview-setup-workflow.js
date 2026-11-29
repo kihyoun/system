@@ -6,8 +6,8 @@ const path = require('path');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'system-beta-setup-'));
 process.env.SYSTEM_CONFIG_DIR = root;
 process.env.SYSTEM_WIZARD_ENVIRONMENT_IMAGE = 'sha256:' + 'f'.repeat(64);
-const bootstrap = require('../../dist/modules/project-workflow/projectWorkflow');
-const logo = require('../../dist/common/configurationSignature').default.textLogo;
+const bootstrap = require('../../apps/bootstrapper/dist/modules/project-workflow/projectWorkflow');
+const logo = require('../../apps/bootstrapper/dist/common/configurationSignature').default.textLogo;
 const config = path.join(root, '.projects.env/.wizard.env'), main = path.join(root, '.docker.env');
 fs.mkdirSync(path.dirname(config));
 const receipt = {defaultProject: true, template: 'wizard', state: 'complete', operation: '1'.repeat(48), namespaceId: 1,
@@ -26,10 +26,11 @@ const preflightEnvironment = async value => {
 };
 bootstrap.rails = async input => {
   assert.equal(input.action, 'preview-setup-preflight', 'setup must not mutate projects or start a build');
-  assert.equal(input.sourceLayout, 'system-monorepo-v1');
-  return {namespaceId: 1, projects: missingSource ? [] : [{id: sourceId, path: 'team/system', namespaceId: 1, defaultBranch: 'main', sourceRevision: 'a'.repeat(40)}]};
+  assert.equal(input.systemSource, true);
+  return {namespaceId: 1, projects: missingSource ? [] : [{id: sourceId, path: 'team/system', namespaceId: 1,
+    defaultBranch: 'main', sourceRevision: 'a'.repeat(40), sourceLayout: 'system-monorepo-v2', wizardSourceTree: 'b'.repeat(40)}]};
 };
-const nativeSetup = require('../../dist/modules/project-workflow/previewSetup');
+const nativeSetup = require('../../apps/bootstrapper/dist/modules/project-workflow/previewSetup');
 const setup = {...nativeSetup, preflightPreviewSetup: input => nativeSetup.preflightPreviewSetup(input, preflightEnvironment), applyPreviewSetup: input => nativeSetup.applyPreviewSetup(input, preflightEnvironment)};
 const wait = async job => {while (job.state === 'running') await new Promise(resolve => setTimeout(resolve, 5)); return job;};
 (async () => {
@@ -63,6 +64,8 @@ const wait = async job => {while (job.state === 'running') await new Promise(res
     assert.deepEqual(current.repository, receipt.repository);
     assert.equal(current.wizardWorkflow.importCommit, receipt.wizardWorkflow.importCommit);
     assert.equal(current.wizardWorkflow.environments.systemSource.id, 7);
+    assert.equal(current.wizardWorkflow.environments.sourceLayout, 'system-monorepo-v2');
+    assert.equal(current.wizardWorkflow.environments.systemSource.wizardSourceTree, 'b'.repeat(40));
     assert.equal(current.wizardWorkflow.environments.settings.review.enabled, false);
     assert.equal(current.wizardWorkflow.environments.activationCommit, 'a'.repeat(40));
     assert.equal(setup.previewSetupStatus().previewUrl, 'https://beta.example.test');

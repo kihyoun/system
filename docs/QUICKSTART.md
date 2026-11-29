@@ -64,8 +64,11 @@ exposing configured services or sending credentials over an untrusted network.
 Continue in the existing Wizard: configure your GitLab/registry/Wizard/Sync
 addresses and service ports, review storage and image choices, then Push. The
 configuration Push starts the configured platform. Choose a GitLab SSH bind port
-that leaves your administrative SSH service available; the installer does not
-rewrite SSH or firewall configuration.
+that leaves your administrative SSH service available. The installer preserves the
+SSH daemon configuration and installs the [managed host firewall](operations/firewall.md).
+The default firewall allows SSH only from explicitly trusted sources. Use a
+host console for initial provisioning, then add your trusted source before
+opening a new SSH session or tunnel.
 
 ## Existing installations and advanced setup
 
@@ -92,6 +95,7 @@ Quickstart installs the named `system-bootstrapper` command with its verified
 Node runtime. A fresh SSH session and `sudo` do not need an nvm shell profile or
 a JavaScript file path. The private installation binding selects the reviewed
 checkout and persistence settings; it does not select a newer release.
+`start`, `stop` and `persistence` use that binding when you omit `--checkout`.
 
 ```sh
 system-bootstrapper --help

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { test } = require('node:test');
-const { bootstrapperCube, renderWelcome } = require('../../dist/cli/presentation');
+const { bootstrapperCube, renderWelcome } = require('../../apps/bootstrapper/dist/cli/presentation');
 
 test('CLI keeps the original Cube byte signature and opening', () => {
   assert.equal(Buffer.byteLength(bootstrapperCube, 'ascii'), 1184);

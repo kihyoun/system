@@ -7,7 +7,7 @@ const path = require('node:path');
 const source = path.resolve(__dirname, '../..');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wizard-alias-api-'));
 fs.mkdirSync(path.join(root, 'config/system/.projects.env'), {recursive: true});
-const paths = require(path.join(source, 'dist/common/runtime/installationPaths'));
+const paths = require(path.join(source, 'apps/bootstrapper/dist/common/runtime/installationPaths'));
 paths.checkoutRoot = () => root;
 paths.checkoutPath = (...parts) => path.join(root, ...parts);
 let server, application;
@@ -17,14 +17,14 @@ child.execSync = child.execFile = child.spawn = () => { transports++; throw Erro
 process.env.SYNC_USER = 'fixture'; process.env.SYNC_PASS = 'fixture-password';
 delete process.env.SYSTEM_CONFIG_DIR;
 const log = console.log; console.log = () => {};
-const cube = fs.readFileSync(path.join(source, 'config/system/.docker.env.example'), 'utf8').slice(0, 1184);
+const cube = fs.readFileSync(path.join(source, 'infrastructure/system/.docker.env.example'), 'utf8').slice(0, 1184);
 const main = cube + '\nWIZARD_ENABLE="true"\nWIZARD_HOST="wizard.example.test"\nWIZARD_DOMAIN_MODE="2"\n' +
   'WIZARD_SSL="/ssl/example/cert.pem"\nWIZARD_SSL_KEY="/ssl/example/key.pem"\n' +
   'WIZARD_ALIASES="example.test"\nGITLAB_HOST="gitlab.example.test"\nGITLAB_DOMAIN_MODE="2"\n';
 const project = cube + '\nPROJECT_NAME="aliasowner"\nPROJECT_TEMPLATE="empty"\n' +
   'USE_PROD_HOST="true"\nPROD_HOST="example.test"\nPROD_DOMAIN_MODE="2"\nPROD_DEPLOY_MODE="0"\n' +
   'USE_BETA_HOST="false"\nUSE_REVIEW_HOST="false"\n';
-const {bootstrap: startSync} = require(path.join(source, 'dist/api/bootstrap'));
+const {bootstrap: startSync} = require(path.join(source, 'apps/bootstrapper/dist/api/bootstrap'));
 (async () => {
   application = await startSync({port: 0, host: '127.0.0.1'});
   server = application.getHttpServer();

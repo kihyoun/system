@@ -33,7 +33,7 @@ host, image archives, image extraction and GitLab's data volume; Docker's volume
 does not enforce a disk quota. Disk/RAM checks and a lease must happen outside
 this driver before invocation. Smoke scenarios use an internal outer network.
 The guided scenario uses the exact existing System candidate commit transported
-as a private Git bundle. It verifies the commit tree and native `wizard/` tree,
+as a private Git bundle. It verifies the commit tree and native `apps/wizard/` tree,
 pushes only into its existing owned disposable project with `ci.skip`, and uses
 the existing prebuilt helper and Wizard images. It creates no additional System
 build or candidate pipeline. Ordinary application Review/Beta tests remain.
@@ -41,6 +41,44 @@ build or candidate pipeline. Ordinary application Review/Beta tests remain.
 GitLab, Sync, Wizard and System Beta use exact-host TLS through the existing
 local ACME authority. The registry retains the private HTTP endpoint on port
 5050; this scenario does not claim HTTPS registry verification.
+
+After GitLab and its runner become ready, `operational-cli-observation` compares
+the installed CLI's status and log output with Docker's view of the owned services.
+It checks the container identities before and after the commands. A service without
+a Docker health check has `null` health in the JSON output. If a Docker command
+fails, the receipt identifies the operation. For example,
+`operational-cli-services-before-failed` identifies the initial service inspection
+and `operational-cli-logs-json-failed` identifies the CLI's JSON log request.
+Command output and log contents stay out of the receipt.
+
+After guided HTTPS configuration, the original candidate runs
+`firewall-candidate-https-dns-hairpin`. The verifier first confirms the
+identity of the inner Docker daemon, its network namespace, the controller,
+runner, web proxy and private ACME network. It installs the production firewall
+rules in that daemon's namespace. The controller resolves the GitLab name
+using the fixture DNS server and requests `/users/sign_in` over TLS using the
+issuance root. A native counter must record the translation to the private
+bridge gateway. The verifier then removes the translation and repeats the
+GitLab check from the inner daemon, a bridge peer and the runner's network
+namespace. The daemon also checks the HTTP sign-in route and the ACME directory.
+The ACME request identifies its client and checks the directory response for
+the `newNonce` field. See [RFC 8555, section 6.1](https://www.rfc-editor.org/rfc/rfc8555.html#section-6.1).
+
+The production rules stay active during guided Beta setup, deployment and
+stop. `firewall-candidate-rules-active-through-ci` checks their presence
+afterward. `firewall-candidate-rules-cleanup` verifies removal of the two
+fixture-owned tables, including after a failed route check. An earlier failure
+can leave later stages absent from the receipt.
+
+For a failed check, read the stage's `reason` in `results.json`. For example,
+`firewall-web-rules-install-kernel-check-failed` identifies nft validation
+before the write. A `kernel-commit` failure occurs during the write. When nft
+reports an exact matching rule, the reason can also identify the logging or
+translation statement. `firewall-web-controller-probe-dns-request-failed`
+identifies the controller's DNS lookup. A name ending in `unrecognized-exit` records a
+confirmed exit without a matching diagnostic. A transport failure can carry
+a system error such as `ETIMEDOUT`. If cleanup also fails, its stage retains
+its own reason.
 
 Before changing GitLab's TLS configuration, the original candidate waits for
 its asynchronous default Wizard registration to finish. The HTTPS Beta baseline
@@ -143,6 +181,68 @@ written through stdin only into the disposable daemon/candidate. They are absent
 from command arguments, the public specification and reports. Configuration is
 generated from the public example, changing only named assignments after the
 signature; an invalid Cube fails closed. No private host configuration is read.
+
+## Native cleanup and controlled growth
+
+`test:platform-candidate` adds the `cleanup-native-controlled-growth` stage to
+the original daemon before any platform services start. It verifies the actual
+cleanup CLI's dry-run inventory, then exercises the same service and Docker
+backends through three build and cleanup cycles. Each cycle builds a small
+`FROM scratch` image with network access disabled and creates an isolated
+container, network, populated volume and runner cache. It verifies their removal
+and compares the daemon inventory with the baseline. Active-job resources,
+including a running BuildKit worker, foreign resources, lookalikes and protected
+production/recovery fixtures survive every sweep. A separate process holding
+the daemon lease is killed after an independent contender observes it. The
+contender must adopt a new lease, release it and verify the lock is gone.
+The three sweeps use pre-cleanup. A separate post-cleanup checks that an
+attested current job can remove its own disposable container.
+
+The receipt identifies `isolated-job-state-fixture` as the source of job state
+and runner eligibility. CI job-token verification runs through the actual CI
+cleanup entry point. The candidate measures real capacity after cleanup and
+records the signed difference in available bytes on the Docker volume filesystem
+for each cycle. Other activity on the backing filesystem can affect that net
+change. Docker object removal and bounded inventory growth are checked separately
+against the inventory taken after the shared capacity probe is established.
+
+For a standalone run, obtain the same resource lease as the full candidate. Build
+the Controller from the [committed candidate context](../README.md#full-system-and-platform-gates)
+and export its image with `docker image save`. Use a containerd-backed Docker
+image store on the preparation daemon to preserve exact OCI descriptors during
+handoff. The following command stages the pinned Node and BuildKit images into
+an existing private directory and prints the two `cleanupImages` records:
+
+```sh
+node -e 'console.log(JSON.stringify(require("./tests/e2e/cleanup-native").prepare(process.argv[1])))' /absolute/private/images
+```
+
+Use those records and the exact Controller image ID in a private JSON spec:
+
+```json
+{
+  "daemonImage": "docker:29.9.2-dind@sha256:9e79b879b177fbd72c34376a3dd3d91747da5db49e1f560f76aea59561471977",
+  "images": { "candidate": { "id": "sha256:<controller-id>", "archive": "/absolute/private/images/controller.tar" } },
+  "cleanupImages": {
+    "node": { "id": "sha256:<node-id>", "archive": "/absolute/private/images/cleanup-node.tar" },
+    "buildkit": { "id": "sha256:<buildkit-id>", "archive": "/absolute/private/images/cleanup-buildkit.tar" }
+  }
+}
+```
+
+```sh
+SYSTEM_DISPOSABLE_CANDIDATE=I_ACCEPT_PRIVILEGED_DISPOSABLE_EXECUTION \
+  node tests/e2e/candidate.js cleanup-native /absolute/private/spec.json
+```
+
+This mode creates and removes its own journaled daemon and internal network. It
+loads only the Controller and the two fixture images. Preparation exports the
+fixture archives directly by digest. The private daemon verifies the
+loaded descriptors and image IDs, binds each repository to its verified digest,
+and checks the exact pinned references before running the fixture. The fixture
+receives only the private socket. Legacy Docker archives that cannot preserve the
+pinned OCI descriptors fail the test handoff. Results appear in the same JSON and
+JUnit receipts as other candidate tests.
 
 ## Evidence and cleanup
 
@@ -268,9 +368,28 @@ branch and draft MR with a discussion and reply; the default branch is unchanged
 and its small fixture commit skips CI. Without local ACME it creates a
 synthetic TLS certificate and account/renewal layout; with that phase it uses a
 real fixture-issued certificate. It fetches saved main/project configuration
-through the authenticated API, exports it through the Wizard model, and runs the real controlled
-cold Harvest. Only that ZIP and the completed marked Seed leave the original owned
-DinD daemon. Binary transfers use file descriptors and checksums use bounded buffers.
+through the authenticated API and verifies a configuration-only export through the
+Wizard model inside the original daemon.
+
+The original candidate submits one authenticated coordinated Backup request.
+The `recovery-seed-observer-disconnect` stage closes the client's TLS socket after
+HTTP 202 headers and reads the durable operation journal once the socket has closed.
+The stage requires the journal to show the operation still working. A separate
+connection reads that operation by ID through helper completion. The
+`recovery-seed-pair` stage checks that exactly one operation and one Seed were
+created and verifies that the downloaded ZIP, durable status and current Seed
+manifest describe the same backup. The candidate reads the completed journal
+through the same status reader as the API. That reader derives `elapsedMs` from
+the recorded start and helper completion times. The candidate compares the full
+JSON response with this independently read status, then checks the Seed identity
+and the downloaded bytes. The report records
+`evidence.backupObserverDisconnectVerified` after this proof and archive capture.
+Only the paired ZIP and the completed marked Seed leave the original owned DinD
+daemon as recovery inputs. Binary transfers use file descriptors and checksums
+use bounded buffers. If the pair check fails, the recorded reason identifies the
+operation. For example, `recovery-seed-pair-status-projection-failed` points to
+the journal comparison, and `recovery-seed-pair-archive-digest-proof-invalid`
+means the candidate could not confirm the transferred ZIP's checksum against the pair.
 Private archives have mode 0600 beneath a mode-0700 temporary directory; they never
 enter public CI artifacts or reports.
 
@@ -280,14 +399,20 @@ explicit images built from the committed source and pinned public dependencies.
 It prepares fresh local live storage through the committed host-root guard,
 imports the real ZIP before provisioning and extracts only the completed Seed
 onto a separately owned backup mount. Missing backup storage must leave running
-services unchanged. The global live lease excludes operations independently of
-backup destination, and restore refuses a nonempty target and corrupted payload
-before data writes. It applies the real Seed through the transient helper,
-executes the fresh-source renewal-path rewriter and detaches both backup mounts
-before starting services. An authenticated real ZIP Push then triggers an actual
-controller restart without backup storage, followed by Fetch and service checks. No previous live configuration directory, runner
-workspace or undeclared image archive is mounted or read. Expected credentials and
-identities remain verification oracles; they are never written as recovery inputs.
+services unchanged. The global live lease excludes operations across backup
+destinations. The helper rejects a nonempty restore target. To test corruption,
+the candidate creates a small separate Seed on the same backup mount and runs
+the restore preflight against it. It then damages one file in that Seed and
+requires the helper to refuse it before writing live data. The original paired
+Seed stays available for the subsequent restore.
+
+The transient helper restores the original pair. The candidate rebinds the
+Certbot renewal paths and detaches the configured backup mount before starting
+services. An authenticated Push of the same ZIP must complete without restarting
+the controller. The test then explicitly restarts the controller and verifies
+Fetch and service access with the backup mount detached. Only the declared
+images, ZIP and Seed supply recovery inputs. Expected credentials and identities
+are used to check the recovered services.
 
 The restored instance must pass CA-verified HTTPS with the expected host/SNI,
 authenticated configuration Fetch, account/certificate/renewal-path preservation,
@@ -393,13 +518,15 @@ pass the exact HTTP/HTTPS redirect and direct challenge checks before renewal
 acceptance is recorded. Verified HTTPS uses the independently generated
 issuance root fetched over the authenticated fixture control channel.
 
-The actual fresh-source renewal lease and certificate installation/reload scripts
-run in a shell-only GitLab-image host harness with real bind mounts and mount
-utilities. Its sole client adapter transports Certbot through Docker; the real
-Certbot deploy event triggers the unchanged source installation hook. The Docker
-CLI and its musl loader come from the declared fresh controller image. No old
-host executable, package installation, Production path or Production socket is
-used. This does not emulate systemd timer scheduling or public Let's Encrypt.
+The candidate-image check loads the ACME adapter from the packaged Controller
+with its network disabled and no Docker socket. The adapter loads NestJS from
+`/system/node_modules` and the host certificate service from `/system/dist`.
+During platform acceptance the same adapter calls that service with the original
+and restored storage selections. The service holds the renewal lease while the
+pinned Certbot client solves the HTTP-01 challenge. After the deploy hook runs,
+the service installs the certificate and private key, checks the running NGINX
+configuration and reloads it. Both hosts use the disposable platform's private
+Docker socket, account directory and webroot.
 
 Offline contracts verify inputs/trust, tiny resource bounds, ownership, cleanup,
 negative-validation gating and real HTTPS trust/SNI. They do not establish a passed
@@ -438,6 +565,32 @@ It checkpoints a cleanly stopped old database, migrates the real state to the
 patched version and verifies those identities. A new runner job pulls and runs
 an image blob published before the upgrade. Finally it restores the exact cold
 checkpoint and old image and repeats the identity checks.
+
+The full platform gate uploads four distinct 576 MiB files to the restored
+project's Generic Package Registry. It requires 16 GiB of available space on
+each of the actual GitLab data and Controller state filesystems before it writes
+the fixture. Transfers stream one object at a time. The gate checks every file's
+size and SHA-256 before migration, after recovering the interrupted checkpoint
+copy, after migration and after physical rollback.
+
+Each transfer client has 96 MiB of memory and half a CPU. On failure the stage
+identifies the upload or download, distinguishes a failed launch from an
+unconfirmed transfer and preserves a confirmed exit status. If revoking the
+temporary token also fails, the same stage records the unverified cleanup.
+Confirm the cause of exit 137 from container or kernel evidence.
+
+The test interrupts the real native cold copy after three seconds at an 8
+MiB/s limit. It checks that the operation still holds its leases, that the
+partial copy has no published checkpoint, and that native abort restores the
+previous generation and its data. A completed native copy runs at a 64 MiB/s
+limit with up to fifteen minutes for the data transfer. When the public CLI runs
+its own database migration, the 64 MiB/s check uses a separately named cold
+checkpoint while the services are already stopped. The public CLI creates and
+uses its own migration checkpoint. The receipt adds
+`gitlab-upgrade-representative-data`, `gitlab-upgrade-representative-interrupted-checkpoint`
+and bounded `evidence.gitlabUpgrade.representative` fields for the file count,
+byte count, aggregate SHA-256, measured copy size and duration, timeout and
+recovery verification.
 
 The restored candidate's receipt contains the three required stages
 `gitlab-upgrade-migrated-data`, `gitlab-upgrade-registry-ci` and
@@ -481,8 +634,58 @@ remote operation completed successfully.
 and before its existing cold database rollback. Preparation selects the explicit
 previous public release from the upgrade graph, verifies public manifest/config
 digests separately from recorded daemon IDs and source/job labels, and retains a
-clean target checkout with both releases' Git objects and Wizard gitlinks. No
-second platform is allocated.
+clean target checkout with both releases' Git objects and their declared Wizard
+tree or historical gitlink. The database migration is a separate check for an
+edge that preserves the already selected GitLab and Runner images. This stage
+uses the same restored platform.
+
+On the 2.0.1 to 2.1.0 edge, the still-running previous controller's own layout
+reader must accept its installed layout and refuse the nested target. The
+candidate takes the CLI tarball and receipt from the same pipeline's
+`test:npm-package` job. It checks the source commit, root tree, package job
+and hashes, verifies the installed archive with the shared CLI artifact
+verifier, then runs the packaged `prepare-checkout-runtime` command against the
+clean target checkout. The previous controller and Wizard must retain their
+exact container identities and start times through the handoff. The following
+guided operations use the compiled code from the verified package in that checkout.
+
+The original v2 candidate first runs `fresh-quickstart-prebuilt-first-access`
+inside its existing private daemon, before the configured platform starts.
+The stage checks the accepted npm artifact and the exact Git source tree,
+then invokes the packaged Quickstart and CLI registration commands. A separate
+mounted filesystem provides empty live storage. The carrier binds the workspace
+with `bind-recursive=disabled` and binds the selected media separately. Storage
+validation therefore sees exactly one mount at the selected path. The private
+loopback registry serves actual digest-addressed manifests for the prepared
+Controller and Wizard images. The installer pulls both through Docker, starts
+the real containers and checks their image IDs and the versions served through
+the first-access NGINX routes. It authenticates with the generated local
+credentials, confirms no configuration is saved, and verifies the authenticated
+suggestions endpoint.
+Compose builds are disabled, and the image inventory and build cache are
+checked against the initial state. The fixture removes its own containers,
+storage and image references and verifies the prior daemon inventory before
+the configured platform starts. The native result is recorded in
+`evidence.freshQuickstart` in the original run.
+
+During installation, the report uses `fresh-quickstart-install-<operation>-failed`
+only for an exact allowlisted error in the primary cause chain or a matching
+failure from an allowlisted native command. For example,
+`fresh-quickstart-install-storage-selection-failed` identifies storage selection
+and `fresh-quickstart-install-start-platform-failed` identifies platform startup.
+Other install errors report `fresh-quickstart-install-failed`. An outer failure
+without a recognized reason uses the recorded fixture phase when available and
+`fresh-quickstart-native-failed` otherwise. If cleanup also fails, the report
+keeps the primary reason and sets `fixtureCleanup` to `unverified`. When cleanup
+is the only failure, the report uses `fresh-quickstart-cleanup-unverified`.
+
+This rehearsal starts at the Quickstart's packaged Node handoff. It uses a
+local Git transport and registry, with fixture providers for Ubuntu preflight,
+APT and host firewall service installation. A clean Ubuntu host remains the
+verification environment for the initial shell handoff, pinned Node acquisition,
+APT, systemd and firewall setup, exact public downloads and device UUIDs.
+The prebuilt handoff on the restored platform independently checks the
+previous release and its transition to the nested checkout.
 
 The stage runs the committed public CLI's actual `plan`, rejected unconfirmed
 `apply`, successful confirmed `apply`, and `status`. Apply retains independent
@@ -536,7 +739,7 @@ Preparation copies the
 exact candidate's Node binary, compiled application, Docker/Compose binaries, musl
 loader and declared C++/GCC libraries with native filesystem APIs. The copied fixture
 runtime retains the complete `dist/`, dependencies and packaged assets, including
-the compiled native child entries, plus the exact `config/gitlab/security-release.json`.
+the compiled native child entries, plus the exact `infrastructure/gitlab/security-release.json`.
 Read-only mounts
 supply that runtime at an explicit path in both the helper and historical
 controller; no Node installation in the old image is assumed. The existing runtime

@@ -1,7 +1,7 @@
 # Shared System Beta acceptance
 
 The disposable platform scenario uses the existing System candidate, its native
-`wizard/` tree and the exact prepared helper/Wizard images. A private Git bundle
+`apps/wizard/` tree and the exact prepared helper/Wizard images. A private Git bundle
 preserves the real commit; import verifies commit and tree identities before
 pushing with `ci.skip` into the existing owned test project. No separate Wizard
 repository, source build, Review lifecycle or duplicate full System CI is added.

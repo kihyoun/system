@@ -5,7 +5,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {test}=require('node:test');
 const {execFileSync,spawnSync}=require('node:child_process');
-const operation=Object.assign({},...['validation','lease','helper','configuration'].map(name=>require('../../dist/modules/storage/'+name)));
+const operation=Object.assign({},...['validation','lease','helper','configuration'].map(name=>require('../../apps/bootstrapper/dist/modules/storage/'+name)));
 const mounts='1 0 0:1 / / rw - overlay overlay rw\n2 1 8:2 / /external-seed rw - ext4 /dev/vdb rw\n';
 function fixture(t) {
   // Capacity is a supplied host fact; filesystem safety checks use real fixtures.
@@ -52,7 +52,7 @@ test('only an exact owned image receives the temporary Seed mount',()=>{
   assert(args.includes('type=bind,src=/external-seed/seed,dst=/seed'));
   assert(args.includes('type=bind,src=/data/platform/gitlab/logs,dst=/srv/gitlab/log'));
   assert.throws(()=>operation.helperArguments(spec,'controller:latest',name,'harvest'),/invalid-helper-identity/);
-  assert(!fs.readFileSync(path.join(__dirname,'../../config/system/docker-compose.yml'),'utf8').includes(':/seed'));
+  assert(!fs.readFileSync(path.join(__dirname,'../../infrastructure/system/docker-compose.yml'),'utf8').includes(':/seed'));
 });
 test('local preparation is source-owned and independent of any backup path',t=>{
   const f=fixture(t);
@@ -190,7 +190,7 @@ test('controller restart refuses running, uncertain, or unowned storage operatio
   operation.startupAllowed(state,true);
   fs.writeFileSync(path.join(upgrade,'upgrade-owner.json'),'{}');
   assert.throws(()=>operation.startupAllowed(state,true),/storage-operation-busy/);
-  const {LifecycleService}=require('../../dist/modules/lifecycle/lifecycle.service');
+  const {LifecycleService}=require('../../apps/bootstrapper/dist/modules/lifecycle/lifecycle.service');
   const controller=new AbortController(), writes=[];
   const children={async run(...args){writes.push(args);throw Error('unexpected writer');}};
   const service=new LifecycleService(children,{}, {}, {}, {}, {}, {}, {gitlabData:f.root+'/data/platform/gitlab/data'});
@@ -239,7 +239,7 @@ test('controller status uses saved authentication over first-setup generated def
   const f=fixture(t),state=f.root+'/data/platform/configuration',bin=f.root+'/bin';fs.mkdirSync(bin);
   fs.writeFileSync(state+'/sync-auth.env','export SYNC_USER=first_setup\nexport SYNC_PASS=first_setup_fixture\n');
   fs.writeFileSync(state+'/.docker.env','export SYNC_USER=saved_user\nexport SYNC_PASS=saved_fixture\n');
-  const {savedSyncEnvironment}=require('../../dist/modules/storage/helper');
+  const {savedSyncEnvironment}=require('../../apps/bootstrapper/dist/modules/storage/helper');
   const env=savedSyncEnvironment({...process.env,SYSTEM_CONFIG_DIR:state});
   assert.equal(env.SYNC_USER,'saved_user');assert.equal(env.SYNC_PASS,'saved_fixture');
   operation.controllerIdle({},args=>{
@@ -260,7 +260,7 @@ test('a stopped or running GitLab must actually own every selected data source',
   assert(!calls.some(args=>['stop','exec','start'].includes(args[0])));
 });
 test('effective pinned runtime image remains available when an old configuration omits it',()=>{
-  const cube=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example')).subarray(0,1184);
+  const cube=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example')).subarray(0,1184);
   const selected='gitlab/gitlab-ce:fixed@sha256:'+'a'.repeat(64);
   assert.equal(operation.imageFromConfiguration(Buffer.concat([cube,Buffer.from('\nexport SYNC_ENABLE=true\n')]),selected),selected);
   assert.equal(operation.imageFromConfiguration(Buffer.concat([cube,Buffer.from('\nexport GITLAB_IMAGE="declared:fixed"\n')]),selected),'declared:fixed');

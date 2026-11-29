@@ -9,14 +9,14 @@ verified Node installation, `dist`, `node_modules` and `assets`
 available offline before maintenance.
 
 A public **controller release** is the complete image built from
-`containers/controller/Dockerfile`: the orchestration code, Sync service, packaged Wizard source
+`apps/bootstrapper/Dockerfile.controller`: the orchestration code, Sync service, packaged Wizard source
 and runtime tools. It is accompanied by a separately built Wizard web image.
 A fresh host can pull these accepted images without building controller or
 Wizard images or resolving their Alpine build packages. The accepted controller contains prebuilt Sync and operations; startup does not
 install npm dependencies or compile TypeScript. See
 [release installation](../Prepare-Host.md#install-a-tested-public-release).
 
-The standalone **runtime base** built from `containers/bootstrapper/Dockerfile` contains the
+The standalone **runtime base** built from `apps/bootstrapper/Dockerfile.runtime` contains the
 shared tools only. It cannot replace the complete controller, even when a base
 image has been published to a registry. Both images have useful roles in CI;
 only a tested complete controller and matching Wizard form the public startup
@@ -34,9 +34,9 @@ logging contract, preserved configuration and limits of size-based retention.
 `system-bootstrapper install --checkout /absolute/reviewed/source` is the native
 host entry point for an empty installation. It resolves `HostInstallService` from
 the shared standalone Nest application context. Prepare
-Node.js 24.22.0 and the built root backend package before installation or offline
+Node.js 24.22.0 and the built Bootstrapper package before installation or offline
 maintenance; this entry point never downloads dependencies or compiles code.
-The lower-level `node dist/modules/host/entry.js` entry accepts the same image
+The lower-level `node apps/bootstrapper/dist/modules/host/entry.js` entry accepts the same image
 flags and derives its checkout from the invocation directory. The CLI takes
 `--controller IMAGE@sha256:...` and `--wizard IMAGE@sha256:...`, plus an optional
 `--persistence-env FILE`. `--install-host` installs Docker/Compose through the
@@ -536,12 +536,12 @@ then start only `web` through the committed Compose definition:
 sudo env PERSISTENT_DIR=/var/lib/system-bootstrapper/platform \
   NGINX_IMAGE=nginx@sha256:REPLACE_WITH_64_HEX_DIGEST \
   docker --host unix:///var/run/docker.sock compose --compatibility \
-  --env-file /dev/null -p system -f config/system/docker-compose.yml \
+  --env-file /dev/null -p system -f infrastructure/system/docker-compose.yml \
   run --rm --no-deps --pull never web nginx -t
 sudo env PERSISTENT_DIR=/var/lib/system-bootstrapper/platform \
   NGINX_IMAGE=nginx@sha256:REPLACE_WITH_64_HEX_DIGEST \
   docker --host unix:///var/run/docker.sock compose --compatibility \
-  --env-file /dev/null -p system -f config/system/docker-compose.yml \
+  --env-file /dev/null -p system -f infrastructure/system/docker-compose.yml \
   up --no-deps --no-build --pull never -d web
 ```
 
@@ -732,7 +732,7 @@ After successful GitLab migration, refresh retained recovery inputs before delet
 the VM or relying on a later host replacement:
 
 ```sh
-sudo node dist/modules/host/recoveryExportEntry.js --checkout "$PWD" \
+sudo node apps/bootstrapper/dist/modules/host/recoveryExportEntry.js --checkout "$PWD" \
   --persistence-env /etc/system-bootstrapper/persistence.env \
   --release /root/successor/release.json \
   --evidence /root/successor/candidate-results.json \

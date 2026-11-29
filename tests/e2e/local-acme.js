@@ -41,7 +41,7 @@ function address(text,network){
   if(!/^\d+\.\d+\.\d+\.\d+$/.test(ip||''))throw Error('acme-private-address-required');
   return ip;
 }
-const {basePaths}=require('./acme-host-runtime');
+const {basePaths,failureCodes}=require('./acme-host-runtime');
 function issuanceDomains(extra=[]){
   if(!Array.isArray(extra)||extra.length>12||extra.some(host=>typeof host!=='string'||host.length>253||
     !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(host)||!host.endsWith('.candidate.test')))
@@ -74,7 +74,7 @@ class LocalAcme {
     this.images=checked.images;this.trust=checked.trust;this.original=original;this.attachments=[];this.ready=false;
     const Owner=dependencies.Owner||Candidate;
     this.owners=['authority','dns','initializer'].map(role=>{
-      const owner=new Owner({...original.spec,fullAcceptance:false},{checkpoint:instance=>instance.report(reportDirectory(instance))});
+      const owner=new Owner({...original.spec,fullAcceptance:false},{checkpoint:instance=>instance.report(reportDirectory(instance)),cleanupKind:'platform-acme-'+role});
       owner.deadline=original.deadline;
       Object.defineProperty(owner,'canceled',{configurable:true,get:()=>original.canceled,set:()=>{}});
       owner.report(reportDirectory(owner));return owner;
@@ -157,7 +157,7 @@ class LocalAcme {
     await candidate.inner(['run','--rm','--pull','never','-i','--name','acme-host-integration','--network','none','--memory','256m','--cpus','0.5','--entrypoint','node',
       '--volume','/var/run/docker.sock:/var/run/docker.sock','--volume',p.parent+':'+p.parent,'--volume',p.state+':/etc/letsencrypt','--volume',p.tools+':/fixture-tools:ro',
       'system-candidate:under-test','/system/tests/e2e/acme-host-runtime.js'],
-      {input:JSON.stringify({base,caAddress:this.caAddress,certbotReference:CLIENT_ALIAS,args}),timeout:120000});
+      {input:JSON.stringify({base,caAddress:this.caAddress,certbotReference:CLIENT_ALIAS,args}),timeout:120000,failureCodes});
   }
 
   async identity(candidate){
@@ -202,9 +202,23 @@ class LocalAcme {
       const args=['renew','--server',DIRECTORY,'--non-interactive','--force-renewal','--no-random-sleep-on-renew','--cert-name','recovery-fixture'];
       const blocked=await request(candidate,'http://'+this.dnsAddress+':8055/set-default-ipv4',{body:{ip:'127.0.0.1'}});
       if(blocked.status!==200)throw Error('acme-negative-validation-setup-failed');
-      let failed=false;try{await this.certbot(candidate,'/recovered-data/platform',args);}catch(error){if(error.exitCode!==1)throw error;failed=true;}
-      finally{const restored=await request(candidate,'http://'+this.dnsAddress+':8055/set-default-ipv4',{body:{ip}});if(restored.status!==200)throw Error('acme-validation-target-restore-failed');}
-      if(!failed)throw Error('acme-validation-bypass-detected');
+      let refused=false,primary;
+      try {
+        await this.certbot(candidate,'/recovered-data/platform',args);
+      } catch(error) {
+        refused=error.message==='acme-native-certbot-refused' && error.exitCode===1 && !error.systemCode;
+        if(!refused)primary=error;
+      }
+      try {
+        const restored=await request(candidate,'http://'+this.dnsAddress+':8055/set-default-ipv4',{body:{ip}});
+        if(restored.status!==200)throw Error('acme-validation-target-restore-failed');
+      } catch(error) {
+        if(!primary)throw error;
+        throw Object.assign(new AggregateError([primary,error],primary.message,{cause:primary}),
+          {exitCode:primary.exitCode,systemCode:primary.systemCode,noRetry:primary.noRetry});
+      }
+      if(primary)throw primary;
+      if(!refused)throw Error('acme-validation-bypass-detected');
       await this.certbot(candidate,'/recovered-data/platform',args);
       const after=await this.identity(candidate);
       if(after.account!==expected.account||after.keyHash!==expected.keyHash||after.serial===expected.serial||after.certificateHash===expected.certificateHash)throw Error('acme-renewal-did-not-replace-certificate');

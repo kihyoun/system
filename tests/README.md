@@ -10,17 +10,21 @@ or starts a platform automatically.
 From a clean committed checkout, with Node, Git, tar and Docker available:
 
 ```sh
-system-bootstrapper source-prepare
-system-bootstrapper ci prepare-context "$PWD"
+npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund
+npm --prefix apps/bootstrapper run build
+CI_PIPELINE_ID=1 CI_JOB_ID=1 node apps/bootstrapper/dist/cli/main.js project-ci package "$PWD" "$PWD/assets/cli-companion"
+export SYSTEM_CLI_ARTIFACT="$PWD/assets/cli-companion/systembootstrapper-cli-$(cat VERSION).tgz"
+node apps/bootstrapper/dist/cli/main.js source-prepare "$PWD"
+node apps/bootstrapper/dist/cli/main.js ci prepare-context "$PWD"
 docker build -f tests/Dockerfile -t system-component-tests - < .test-context/context.tar
 docker run --rm --network none system-component-tests all
 docker run --rm --network none system-component-tests sync
 ```
 
 Do not mount the Docker socket, private configuration, host network or platform
-volumes into this child. Prepare the pinned Node runtime and root backend package before source packaging;
+volumes into this child. Prepare the pinned Node runtime and Bootstrapper package before source packaging;
 the initial Quickstart is the only pre-Node shell entry. The context contains only allowlisted blobs from the current committed
-Git tree, including the ordinary `wizard/` tree for `system-monorepo-v1`.
+Git tree, including the ordinary `apps/wizard/` tree for `system-monorepo-v2`.
 Historical gitlink sources additionally require the validated separate Wizard
 snapshot and exact recursive submodules (`git submodule update --init --recursive`).
 It excludes
@@ -30,7 +34,7 @@ intended code before packaging; no fallback sends the entire checkout.
 The image uses digest-pinned Node 24.22.0/npm 11.19.1 on Debian Bookworm/glibc,
 with Python for independent ZIP/TOML fixture oracles and shell/native utilities
 for process and historical-format checks. No Ruby test runtime is installed.
-It installs the committed root lockfile and builds the shared NestJS application.
+It installs the committed Bootstrapper lockfile and builds the shared NestJS application.
 The fast checks run ESLint and Prettier without autofix. Runtime and shared-library versions are printed
 during construction. These fixture dependencies do not implement platform operations.
 
@@ -40,10 +44,10 @@ configuration exporter before starting the full platform. It verifies the first
 Save/Fetch/Backup round trip, exact server receipt preservation and selective
 routing when Fetch fills the derived repository annotation. To run it separately,
 build the Wizard exporter with `npm run build:config-export` in the committed
-`wizard/` directory, then run:
+`apps/wizard/` directory, then run:
 
 ```sh
-node tests/wizard/configuration-routing-export.js --exporter wizard/build-tools/export-configuration.cjs
+node tests/wizard/configuration-routing-export.js --exporter apps/wizard/build-tools/export-configuration.cjs
 ```
 
 The image sets `SYSTEM_TEST_ISOLATED=1` and invokes `node tests/run.js`. Select
@@ -99,6 +103,55 @@ The operations-runtime check runs at most two isolated test-file processes in pa
 using independent temporary directories. Its test scope and manifest budget are unchanged;
 the parent harness still runs manifest entries sequentially.
 
+`storage-reconciliation.test.cjs` and `storage-checkpoints.test.cjs` run in that
+same bootstrapper check. They cover reviewed-selector changes, host and
+controller binding disagreement, active leases, checkpoint integrity and expiry
+after revalidation. The checkpoint fixtures take the production filesystem lease
+against temporary live roots. The host-migration fixtures supply controlled mount
+and Docker observations.
+
+The bootstrapper CI component also runs the external-backup SSH acceptance
+test in a 768 MiB, two-vCPU QEMU guest without a network device, VM
+acceleration, privileged mounts or host block devices. The guest verifies the
+actual source-bound CLI installation and uses a fresh 64 MiB ext4 image so
+the outer runner's storage can be an overlay. Reproduce the job by building
+the dedicated target from the same prepared test context. For a local run,
+set `CI_PIPELINE_ID=1 CI_JOB_ID=1` when first preparing the fixture CLI
+companion with `project-ci package`. Those IDs identify a test artifact.
+
+```sh
+docker build -f tests/Dockerfile --target isolated-backup-ssh -t system-backup-ssh-tests - < .test-context/context.tar
+docker run --rm --network none --memory 2g --cpus 2 system-backup-ssh-tests bootstrapper
+```
+
+For a direct run outside the guest, the test requires a disposable Linux root with
+OpenSSH client and server, rsync, util-linux, and the reviewed CLI installed at
+`/usr/local/bin/system-bootstrapper`. Give it a private network with only
+loopback, an empty root SSH home, an isolated `/etc`, and no Docker socket. Set
+`SYSTEM_TEST_BACKUP_MOUNT` to an empty, disposable mount visible to native
+`findmnt` with a filesystem UUID. A separately bound empty directory on an
+actual ext4 or XFS filesystem is enough for this check. A container overlay
+that reports no filesystem UUID cannot verify the receiver's mount check.
+Run from the checkout after building the CLI.
+
+```sh
+SYSTEM_TEST_ISOLATED=1 SYSTEM_TEST_BACKUP_MOUNT=/backup-medium \
+  node --test tests/bootstrapper/backup-receiver-ssh.js
+```
+
+The test creates temporary SSH keys, starts its own loopback server, and
+unmounts the disposable destination to verify fail-closed behavior. It
+exercises the installed forced command and real rsync peers. Never run it
+against a configured receiver or mounted backup medium holding real data.
+Each send uses the 180-second Node test's cancellation signal for preparation,
+transfer and verification. The enclosing guest and manifest limits are 240
+and 270 seconds, respectively.
+
+`guided-upgrade.test.cjs` checks the compiled host module, approved direct
+transitions, protected pre-migration backup, separate rollback boundaries,
+post-upgrade backup retry and temporary credential reconciliation. Its release,
+GitLab and backup ports are controlled fixtures.
+
 The manifest is authoritative for exact check names, prerequisites and budgets.
 Tests use temporary files, synthetic Git repositories, fake Rails/Docker/API
 transports and isolated HTTP processes. A fixture passing does not establish
@@ -122,6 +175,8 @@ print the diagnostic tail in the job trace; cleanup preserves the original
 build failure. No private configuration enters the committed build contexts.
 
 ## GitLab CI boundaries
+
+Trusted Docker jobs install the CLI before pre-cleanup, check capacity and finalize their owned resources on completion or interruption. The [cleanup and capacity guide](../docs/operations/cleanup.md) explains thresholds, runner access, reports and reconciliation after a crash.
 
 The root pipeline uses two categories on merge requests and the default branch:
 
@@ -171,7 +226,7 @@ Reproduce the selection and documentation regressions with the pinned operations
 Node and Git, without Docker or additional lint packages:
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
+npm --prefix apps/bootstrapper ci --ignore-scripts --no-audit --no-fund
 node tests/gitlab/ci-selection.js
 node tests/gitlab/check-documentation.js
 ```
@@ -201,7 +256,7 @@ is provisioned by the tests.
 
 `prepare:wizard-source` also checks the bundled Docs against the complete public
 guide sources before packaging. To update the reader, edit the original guides,
-build the pinned root backend package, run `system-bootstrapper docs export`, and commit the generated Wizard catalog
+build the pinned Bootstrapper package, run `system-bootstrapper docs export`, and commit the generated Wizard catalog
 in the same System commit. `system-bootstrapper docs check` checks source drift and
 full-text preservation; the existing `node tests/wizard/docs-source.js` check also
 exercises the shared native exporter, chapter/link coverage and offline images.
@@ -229,18 +284,20 @@ once the daemon is reachable. Never replace this with global Docker pruning.
 
 ## Full-System and platform gates
 
-`test:candidate-image` builds `containers/controller/Dockerfile` from committed runtime blobs
+`test:candidate-image` builds `apps/bootstrapper/Dockerfile.controller` from committed runtime blobs
 and the validated Wizard snapshot, using `.candidate-context/`. Both context
 packagers support GNU and BusyBox tar. The complete image installs pinned Sync
 dependencies and compiles Sync. A socket-free, network-disabled child checks
-runtime/lint/compiler/Compose and snapshot contracts; artifacts record source,
+that the manifest beside the compiled runtime matches the source package byte
+for byte. It also checks the runtime versions, lint, compiler, Compose and snapshot contracts.
+Artifacts record source,
 exact image identity and JUnit results.
 
 Reproduce packaging and construction after preparing the Wizard snapshot:
 
 ```sh
 system-bootstrapper ci prepare-candidate "$PWD"
-docker build -f containers/controller/Dockerfile -t system-candidate:local - < .candidate-context/context.tar
+docker build -f apps/bootstrapper/Dockerfile.controller -t system-candidate:local - < .candidate-context/context.tar
 ```
 
 `test:platform-candidate` then runs a separately authorized privileged disposable
@@ -300,11 +357,13 @@ subscription. Runner compute and storage remain the operator's responsibility.
 `system-bootstrapper ci prepare-codeql "$PWD"` packages committed inputs after the ordinary Wizard
 source preparation. `system-bootstrapper ci codeql-parent "$CI_PROJECT_DIR"` runs that verified context on the
 selected trusted Docker runner with its ordinary CI identity variables. The
-child is bounded to 6 GiB RAM and two CPUs; image preparation and scanning each
-have a 15-minute ceiling. This static job does not start a disposable platform.
+child is bounded to 6 GiB RAM and two CPUs. Image preparation and scanning run
+under the GitLab job deadline. The parent waits for the scanner's exit and collects
+its reports before releasing its resources.
 SARIF results, extraction coverage, source identities and cleanup evidence are
 retained under `test-results/codeql/`. Missing coverage or any finding fails the
-job. Container creation and startup failures also retain bounded, credential-redacted
+job. A finding prints the count and SARIF path in the job trace. Failed scanner
+commands and report collection identify their phase. Container creation and startup failures also retain bounded, credential-redacted
 output and phase/exit-status evidence before a scan can begin.
 Broader quality suites can be run separately for triage; their additional
 heuristics are not equivalent to this default security gate.

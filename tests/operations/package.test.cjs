@@ -5,7 +5,8 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {execFileSync}=require('node:child_process');
-const root=path.resolve(__dirname,'../..');
+const checkout=path.resolve(__dirname,'../..');
+const root=path.join(checkout,'apps/bootstrapper');
 test('public tarball carries compiled CLI and offline validation assets without private or checkout files',()=>{
   const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'bootstrapper-package-'));
   try {
@@ -13,7 +14,7 @@ test('public tarball carries compiled CLI and offline validation assets without 
     const files=record.files.map(file=>file.path);
     assert(!files.includes('assets/project-bootstrap/preview-setup/settings.js'));
     for(const required of ['dist/cli/main.js','dist/index.js','dist/modules/storage/entry.js','dist/modules/project-lifecycle/previewSettings.js','README.md','LICENSE'])assert(files.includes(required),required);
-    const {publicPackagePayload}=require('../../dist/common/publicPayload');
+    const {publicPackagePayload}=require('../../apps/bootstrapper/dist/common/publicPayload');
     assert.equal(publicPackagePayload.length,110);
     const metadataFiles=new Set(['assets/source.json','assets/public-runtime.json','README.md','LICENSE','package.json','wizard/README.md','wizard/LICENSE']);
     const npmOmissions=new Set(['angular','react','web'].map(template=>'templates/project-bootstrap/templates/'+template+'/.gitignore'));
@@ -22,16 +23,19 @@ test('public tarball carries compiled CLI and offline validation assets without 
     // Full source checkouts contain optional Wizard package metadata; verified
     // deployment snapshots deliberately omit these non-runtime documentation files.
     for(const file of ['wizard/README.md','wizard/LICENSE']){
-      const source=fs.lstatSync(path.join(root,file),{throwIfNoEntry:false});
+      const source=fs.lstatSync(path.join(checkout,'apps',file),{throwIfNoEntry:false});
       if(source)assert(source.isFile()&&!source.isSymbolicLink(),file);
       assert.equal(files.includes(file),Boolean(source),file);
     }
+    const {sourceResourcePath}=require('../../apps/bootstrapper/dist/common/runtime/checkoutLayout');
+    for(const file of ['LICENSE','README.md',...publicPackagePayload])
+      assert(fs.readFileSync(path.join(root,file)).equals(fs.readFileSync(path.join(checkout,sourceResourcePath(file)))),file);
     assert(!files.includes('config/system/.projects.env'));
     assert(!files.some(file=>/(?:^|\/)(?:\.env|\.npmrc|private)(?:\/|$)/.test(file)));
     const installed=path.join(temporary,'installed'); fs.mkdirSync(installed);
     execFileSync('npm',['install','--offline','--ignore-scripts','--no-audit','--no-fund','--prefix',installed,path.join(temporary,record.filename)],{cwd:temporary,stdio:'pipe',env:{...process.env,npm_config_cache:path.join(temporary,'empty-cache'),npm_config_userconfig:path.join(temporary,'user.npmrc'),npm_config_globalconfig:path.join(temporary,'global.npmrc')}});
     const packageRoot=path.join(installed,'node_modules/@systembootstrapper/cli');
-    for(const file of ['wizard/README.md','wizard/LICENSE'])if(files.includes(file))assert(fs.readFileSync(path.join(packageRoot,file)).equals(fs.readFileSync(path.join(root,file))),file);
+    for(const file of ['wizard/README.md','wizard/LICENSE'])if(files.includes(file))assert(fs.readFileSync(path.join(packageRoot,file)).equals(fs.readFileSync(path.join(checkout,'apps',file))),file);
     for(const file of ['guidedPreviewEvidence.js','guidedPreviewEvidenceV1.js','jobDiagnostics.js','evidenceValues.js'])
       assert(fs.readFileSync(path.join(packageRoot,'dist/modules/release',file)).equals(fs.readFileSync(path.join(root,'dist/modules/release',file))),file);
     const policy=require(path.join(packageRoot,'dist/modules/release/lifecyclePolicy')).lifecyclePolicy();
@@ -43,6 +47,24 @@ test('public tarball carries compiled CLI and offline validation assets without 
     assert.equal(version,metadata.version);
     const installedCli=path.join(installed,'node_modules/.bin/system-bootstrapper');
     assert.equal(execFileSync(process.execPath,[installedCli,'--version'],{encoding:'utf8'}).trim(),metadata.version);
+    const installedFirewall=path.join(packageRoot,'dist/modules/firewall');
+    for(const name of ['nftables.json','ufw.json']){
+      assert(files.includes('dist/modules/firewall/'+name),name);
+      assert(fs.readFileSync(path.join(installedFirewall,name)).equals(
+        fs.readFileSync(path.join(checkout,'infrastructure/firewall',name))),name);
+    }
+    const firewallProgram=`
+      const assert=require('node:assert/strict');
+      const base=process.argv[1];
+      const {defaultPolicy}=require(base+'/policy');
+      const {renderFirewall}=require(base+'/rules');
+      const {FirewallLayers}=require(base+'/layers');
+      assert.match(renderFirewall(defaultPolicy(),{interfaces:['uplink0'],self:[]}),/timeout 604800s/);
+      new FirewallLayers({run(){throw Error('unexpected-native-command');}});
+    `;
+    execFileSync(process.execPath,['-e',firewallProgram,installedFirewall],{
+      cwd:temporary,env:{PATH:'/missing',HOME:temporary},stdio:'pipe',
+    });
     const api=require(packageRoot);
     assert.equal(typeof api.StorageModule.register,'function');
     assert.equal(typeof api.StorageService,'function');

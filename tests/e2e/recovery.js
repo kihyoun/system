@@ -5,7 +5,11 @@ const fs=require('fs');
 const path=require('path');
 const os=require('os');
 const crypto=require('crypto');
+const {isDeepStrictEqual}=require('node:util');
 const {signature,configurationValues}=require('../shared/disposable-candidate');
+const {stageCommandFailure,seedPairReason,seedPairFailureCodes,seedPairFailureReasons,
+  selectedRestoreReason,selectedRestoreFailureCodes,
+  seedRestoreFailureCodes:SEED_RESTORE_FAILURE_CODES}=require('../shared/stage-diagnostics');
 const BASE='/recovered-data/platform';
 const storage=require('./local-storage');
 const SEED=storage.SEED;
@@ -14,6 +18,8 @@ const KEY='/ssl/live/recovery-fixture/privkey.pem';
 const PRIVATE_MARKER='/opt/system-bootstrapper/private-recovery-proof';
 const WIZARD_ALIAS='alias.candidate.test';
 const ALIAS_ROUTE='/canonical%20wizard/nested?one=1&two=a%2Fb&one=2';
+const COORDINATED_ZIP='/tmp/recovery-coordinated.zip';
+const deadlineFailures=['canceled-or-overall-timeout','candidate-overall-timeout','candidate-cleanup-timeout','readiness-timeout'];
 // These are source-owned public lines; raw paths, credentials and upstream
 // output are never attached to errors or copied into acceptance reports.
 const HARVEST_FAILURE_CODES={
@@ -34,10 +40,6 @@ Object.assign(HARVEST_FAILURE_CODES,{
 for(const phase of ['certificate-lock','gitlab-inspect','gitlab-quiesce','gitlab-services-down','gitlab-stop','gitlab-stopped-check','gitlab-clean-exit','stage-create','srv-copy','ssl-copy','certbot-copy','manifest-create','snapshot-publish']){
   HARVEST_FAILURE_CODES['Harvest phase failed: '+phase+'.']='harvest-phase-'+phase;
 }
-const SEED_RESTORE_FAILURE_CODES=Object.fromEntries([
-  'unsafe-configuration-backup-entry','invalid-configuration-backup','configuration-restore-failed',
-  'seed-copy-failed','seed-image-identity-mismatch','seed-helper-operation-failed'
-].map(code=>['Seed operation failed: '+code+'.',code]));
 
 function privateWizardDescriptor(value,spec) {
   if(value?.kind==='shared-candidate-registry-v2') {
@@ -99,23 +101,27 @@ async function node(candidate, action, input, options={}) {
     "let text='';process.stdin.on('data',x=>text+=x);process.stdin.on('end',async()=>{try{const input=JSON.parse(text);const updateConfiguration=("+updateConfiguration.toString()+");await ("+action.toString()+")(input);}catch{process.exitCode=1;}});"],
   {...options,input:JSON.stringify(input)});
 }
-async function syncFetch(candidate,connection,{waitForReady=false}={}) {
-  const send=(route,options)=>connection?tlsProbe(candidate,'sync.candidate.test',route,options,connection):candidate.request(candidate.url+route,options);
-  const request=(route,options)=>waitForReady?readyResponse(candidate,()=>send(route,options)):send(route,options);
+async function syncSession(candidate,connection,waitForReady=false,probe=tlsProbe) {
+  const send=(route,options,settings)=>connection?probe(candidate,'sync.candidate.test',route,options,{...connection,...settings}):candidate.request(candidate.url+route,options);
+  const request=(route,options,settings)=>waitForReady?readyResponse(candidate,()=>send(route,options,settings)):send(route,options,settings);
   const login=await request('/login',{method:'POST',headers:{Host:'sync.candidate.test','Content-Type':'application/json'},
     body:JSON.stringify({username:candidate.secrets.user,password:candidate.secrets.password})});
   if(login.status!==200) throw Error('recovery-sync-login-failed');
   const token=JSON.parse(login.body).accessToken;
   const headers={Host:'sync.candidate.test',Authorization:'Bearer '+token};
-  const main=await request('/config/main',{headers});
+  return (route,options={},settings)=>request(route,{...options,headers},settings);
+}
+async function syncFetch(candidate,connection,{waitForReady=false}={}) {
+  const request=await syncSession(candidate,connection,waitForReady);
+  const main=await request('/config/main');
   if(main.status!==200) throw Error('recovery-fetch-failed');
-  const projects=await request('/config/projects',{headers});
+  const projects=await request('/config/projects');
   if(projects.status!==200) throw Error('recovery-fetch-failed');
   const result={main:JSON.parse(main.body),projects:JSON.parse(projects.body)};
   if(candidate.spec?.guidedPreviewAcceptance===true&&!candidate.spec.restore){
-    const preview=await request('/projects/wizard/preview-setup',{headers});
+    const preview=await request('/projects/wizard/preview-setup');
     if(preview.status!==200)throw Error('recovery-preview-intent-fetch-failed');
-    result.previewSetup=require('../../dist/modules/project-lifecycle/previewSettings').settings(JSON.parse(preview.body).settings);
+    result.previewSetup=require('../../apps/bootstrapper/dist/modules/project-lifecycle/previewSettings').settings(JSON.parse(preview.body).settings);
   }
   signature(result.main.data);
   if(!Array.isArray(result.projects)||!result.projects.some(project=>project.filename==='.wizard.env')) throw Error('recovery-project-export-missing');
@@ -140,13 +146,23 @@ async function revoke(candidate,token) {
 async function checkpoint(candidate,name,action,allowedReasons=[]){
   return candidate.stage(name,async()=>{
     try{return await action();}catch(error){
-      if(['canceled-or-overall-timeout','candidate-overall-timeout','candidate-cleanup-timeout','readiness-timeout',...allowedReasons].includes(error?.message))throw error;
+      if([...deadlineFailures,...allowedReasons].includes(error?.message))throw error;
       const failure=Error(name+'-failed');
       if(Number.isInteger(error?.exitCode)&&error.exitCode>=0&&error.exitCode<=255)failure.exitCode=error.exitCode;
       if(['ETIMEDOUT','ENOBUFS','ENOENT','EACCES'].includes(error?.systemCode))failure.systemCode=error.systemCode;
       throw failure;
     }
   });
+}
+async function seedPairCommand(operation,action){
+  try{return await action();}catch(error){
+    if(deadlineFailures.includes(error?.message))throw error;
+    const codes=operation==='descriptor'?seedPairFailureCodes:undefined;
+    throw stageCommandFailure(error,operation,seedPairReason,codes);
+  }
+}
+function seedPairProof(operation,check){
+  try{return check();}catch{throw Error(seedPairReason(operation,'proof-invalid'));}
 }
 async function registryTag(candidate,projectId,repositoryId,tag,token){
   if(!Number.isInteger(projectId)||projectId<1||!Number.isInteger(repositoryId)||repositoryId<1||!/^[a-f0-9]{40}$/.test(tag))throw Error('registry-tag-identity-invalid');
@@ -260,6 +276,7 @@ async function capture(original,dependencies={}) {
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'system-recovery-'));
   fs.chmodSync(directory,0o700);
   const inputs={directory,configArchive:path.join(directory,'bootstrapper.zip'),seedArchive:path.join(directory,'seed.tgz'),base:BASE,seed:SEED};
+  const connection=dependencies.acme?{certificate:require('./local-acme').ISSUANCE_CA}:{};
   try {
     await original.stage('recovery-record-service-identity',async()=>{
       inputs.expected=await recordIdentity(original);
@@ -316,7 +333,6 @@ async function capture(original,dependencies={}) {
       inputs.expected.wizardAliases=WIZARD_ALIAS;
       if(dependencies.acme)inputs.expected.acme=guided?original.guidedAcmeIdentity:await dependencies.acme.issue(original);
       else await original.inner(['exec','-w','/system','system_bootstrapper_1','node','/system/dist/modules/projects-routing/entry.js','routing','reload','/system','/templates']);
-      const connection=dependencies.acme?{certificate:require('./local-acme').ISSUANCE_CA}:{};
       await verifyAliasLifecycle(original,connection,'original');
       await require('./application-routing').setup(original,connection);
       inputs.expected.applicationAliases=true;
@@ -325,11 +341,10 @@ async function capture(original,dependencies={}) {
       const fetched=await syncFetch(original,connection);
       await node(original,function(input){require('fs').writeFileSync('/tmp/recovery-fetch.json',JSON.stringify(input),{mode:0o600});},fetched);
       await transferToController(original,exporter(original.spec),'/tmp/export-configuration.cjs');
-      // Exercise the installed coordinated-backup exporter through the existing
-      // native Fetch/ZIP/recovery acceptance flow.
+      // Preserve the authenticated Fetch and configuration-only ZIP checks.
       await original.inner(['exec','system_bootstrapper_1','node','/opt/system-bootstrapper/export-configuration.cjs','/tmp/recovery-fetch.json','/tmp/bootstrapper.zip']);
       // Exercise the actual authenticated Fetch -> Wizard ZIP, including the
-      // metadata subsequently consumed by the unchanged native restore path.
+      // observation metadata and saved image selections.
       await node(original,function(input){
         const assert=require('node:assert/strict'),{execFileSync}=require('node:child_process');
         require('/system/dist/modules/storage/configuration').validateBackup('/tmp/bootstrapper.zip');
@@ -352,7 +367,6 @@ async function capture(original,dependencies={}) {
       },{observation:fetched.main.recoveryObservation,controller:original.spec.images.candidate.id,
         ...(guided?{expectedSavedController:original.spec.images.candidate.id}:{}),
         wizard:inputs.expected.privateWizard?.imageRef||'systembootstrapper/wizard'});
-      await fromController(original,'/tmp/bootstrapper.zip',inputs.configArchive);
     });
     await original.stage('storage-local-live-and-missing-backup',async()=>{
       await storage.verifyLocalLive(original,'/candidate-data/platform');
@@ -361,29 +375,173 @@ async function capture(original,dependencies={}) {
     await storage.attach(original);
     await original.stage('storage-global-live-lease',()=>storage.refuseLockedLive(original));
     await original.inner(['exec','system_bootstrapper_1','sh','-ec','printf storage-seed-fixture > /srv/gitlab/config/.storage-acceptance-proof']);
-    await original.stage('recovery-completed-cold-seed',()=>captureSeed(original,inputs));
+    await original.stage('recovery-completed-cold-seed',()=>captureSeed(original,inputs,connection));
     return inputs;
   } catch(error) {fs.rmSync(directory,{recursive:true,force:true});throw error;}
 }
 
-async function captureSeed(original,inputs) {
+async function captureSeed(original,inputs,connection={},dependencies={}) {
   const step=(name,action,allowedReasons)=>checkpoint(original,'recovery-seed-'+name,action,allowedReasons);
   await step('runner-stop',()=>original.inner(['exec','-w','/system','system_bootstrapper_1','node','/system/dist/modules/lifecycle/entry.js','runner-stop','/system']));
-  await step('harvest',()=>original.inner(['exec','-w','/system','system_bootstrapper_1','node','/system/dist/modules/storage/entry.js','launch','harvest'],
-    {timeout:180000,failureCodes:HARVEST_FAILURE_CODES}),Object.values(HARVEST_FAILURE_CODES));
+  const {request,operation}=await step('observer-disconnect',async()=>{
+    const request=await syncSession(original,connection,false,dependencies.tlsProbe);
+    const response=await request('/command/backup',{method:'POST'},{disconnectBackup:true});
+    if(response.status!==202||response.disconnected!==true||!backupStatusIs(response.working,response.working?.id,'working'))throw Error();
+    return {request,operation:response.working.id};
+  });
+  const route='/backup/'+operation;
+  const status=await step('harvest',async()=>{
+    let current;
+    await original.wait(async()=>{
+      const response=await request(route);
+      try {
+        if(response.status!==200)throw Error();
+        current=JSON.parse(response.body);
+        if(backupStatusIs(current,operation,'working'))return false;
+        if(!backupStatusIs(current,operation,'ready')||current.phase!=='awaiting-download'||
+          !Number.isFinite(Date.parse(current.helperCompletedAt))||!Number.isFinite(Date.parse(current.completedAt))||
+          Date.parse(current.helperCompletedAt)<Date.parse(current.completedAt)||current.configuration?.status!=='ready'||
+          !/^[a-f0-9]{64}$/.test(current.configuration.sha256||'')||current.seed?.status!=='completed')throw Error(HARVEST_FAILURE_CODES[current?.error]);
+        return true;
+      } catch(error) {
+        const known=Object.values(HARVEST_FAILURE_CODES).includes(error?.message);
+        throw Object.assign(Error(known?error.message:'recovery-seed-harvest-failed'),{noRetry:true});
+      }
+    },original.deadline-original.now());
+    return current;
+  },Object.values(HARVEST_FAILURE_CODES));
   const current=await step('manifest-current',async()=>{
     const current=await original.inner(['run','--rm','--network','none','--read-only',
       '--env','GITLAB_IMAGE=candidate-gitlab:under-test','--mount','type=bind,src='+SEED+',dst=/seed,readonly',
       '--entrypoint','node','system-candidate:under-test','/system/dist/modules/storage/manifestEntry.js','current','/seed']);
-    if(!/^\/seed\/snapshots\/[A-Za-z0-9.-]+$/.test(current))throw Error('completed-snapshot-required');
+    if(!/^\/seed\/snapshots\/[A-Za-z0-9][A-Za-z0-9.-]*$/.test(current))throw Error('completed-snapshot-required');
     return current;
   });
+  await step('pair',async()=>{
+    const generation=current.slice('/seed/snapshots/'.length);
+    const snapshots=await seedPairCommand('snapshot-inventory',()=>original.call(['exec',original.daemon,'ls','-1A',SEED+'/snapshots']));
+    if(snapshots!==generation)throw Error(seedPairReason('snapshot-inventory','proof-invalid'));
+    const manifestPath=SEED+'/snapshots/'+generation+'/manifest.json';
+    const manifestChecksum=await seedPairCommand('manifest-identity',()=>original.call(['exec',original.daemon,'sha256sum',manifestPath]));
+    if(!/^[a-f0-9]{64}$/.test(status.seed.manifestSha256||'')||
+      manifestChecksum!==status.seed.manifestSha256+'  '+manifestPath||status.seed.generation!==generation||
+      status.seed.manifest!=='snapshots/'+generation+'/manifest.json'||status.seed.location!==SEED+'/snapshots/'+generation)
+      throw Error(seedPairReason('manifest-identity','proof-invalid'));
+    const download=await seedPairCommand('download',()=>request(route+'/download',{},{backupOutput:COORDINATED_ZIP}));
+    if(download?.status!==200||download.sha256!==status.configuration.sha256)throw Error(seedPairReason('download','proof-invalid'));
+    const descriptor=await seedPairCommand('descriptor',()=>(dependencies.node||node)(original,function(input){
+      let phase='journal-inventory';
+      try{
+        const assert=require('node:assert/strict'),fs=require('node:fs'),{execFileSync}=require('node:child_process');
+        const {backupDirectory,readBackupStatus}=require('/system/dist/modules/storage/backupRecord');
+        const state='/state';
+        assert.deepEqual(fs.readdirSync(backupDirectory(state)),[input.status.id]);
+        phase='status-projection';
+        // Match the authenticated status API's canonical projection and JSON serialization.
+        assert.deepEqual(JSON.parse(JSON.stringify(readBackupStatus(state,input.status.id))),input.status);
+        phase='zip-validation';
+        require('/system/dist/modules/storage/configuration').validateBackup(input.filename);
+        phase='zip-metadata';
+        const read=name=>execFileSync('unzip',['-p',input.filename,name],{encoding:'utf8',maxBuffer:5000000});
+        const archive=JSON.parse(read('recovery.json')),backup=JSON.parse(read('bootstrapper.json'));
+        phase='zip-association';
+        assert.deepEqual(backup.recovery,archive);
+        assert.equal(archive.seed.format,'system-backup-pair-v1');
+        assert.equal(archive.seed.status,'matched-completed-seed');
+        assert.equal(archive.seed.verified,true);
+        assert.equal(archive.seed.operation,input.status.id);
+        for(const key of ['generation','manifest','manifestSha256','completedAt','gitlabImage','gitlabImageId']){
+          assert.equal(archive.seed[key],input.status.seed[key]);
+        }
+        phase='descriptor-read';
+        process.stdout.write(JSON.stringify(require('/system/dist/modules/storage/backupPair').readBackupPair(state,input.status.id).pair));
+      }catch{
+        process.stderr.write('Seed pair fixture failure '+phase+'\n');
+        process.exitCode=1;
+      }
+    },{status,filename:COORDINATED_ZIP},{failureCodes:seedPairFailureCodes}));
+    inputs.pairDescriptor=seedPairProof('descriptor',()=>{
+      if(typeof descriptor!=='string'||Buffer.byteLength(descriptor)>16384)throw Error();
+      const {parseBackupPair,seedIdentity}=require('../../apps/bootstrapper/dist/modules/storage/backupPair');
+      const pair=parseBackupPair(JSON.parse(descriptor));
+      if(pair.operation!==operation||pair.startedAt!==status.startedAt||pair.completedAt!==status.completedAt||
+        pair.configuration.sha256!==status.configuration.sha256||!isDeepStrictEqual(pair.seed,seedIdentity(status.seed)))throw Error();
+      return pair;
+    });
+    await seedPairCommand('archive-transfer',()=>fromController(original,COORDINATED_ZIP,inputs.configArchive));
+    seedPairProof('archive-digest',()=>{
+      if(hashFile(inputs.configArchive)!==inputs.pairDescriptor.configuration.sha256)throw Error();
+    });
+  },seedPairFailureReasons);
   await step('archive',async()=>{
-    await original.call(['exec',original.daemon,'tar','-czf','-','-C',SEED,'current',current.slice('/seed/'.length)],{outputFile:inputs.seedArchive,timeout:180000});
+    await original.inner(['run','--rm','--network','none','--read-only','--mount','type=bind,src='+SEED+',dst=/seed,readonly',
+      '--entrypoint','tar','candidate-gitlab:under-test','--format=pax','--acls','--xattrs','--xattrs-include=*','--numeric-owner','-czf','-','-C','/seed','current',current.slice('/seed/'.length)],
+      {outputFile:inputs.seedArchive,timeout:original.deadline-original.now()});
     fs.chmodSync(inputs.seedArchive,0o600);
     inputs.configHash=hashFile(inputs.configArchive);
     inputs.seedHash=hashFile(inputs.seedArchive);
   });
+  original.evidence.backupObserverDisconnectVerified=true;
+}
+
+function backupStatusIs(status,id,state) {
+  return typeof id==='string'&&/^[a-f0-9]{32}$/.test(id)&&status?.id===id&&
+    status.format==='system-coordinated-backup-v1'&&status.state===state;
+}
+
+async function selectedRestore(candidate,input) {
+  if (!/^[a-f0-9]{24}$/.test(candidate.id) || !input.pairDescriptor || !/^[a-f0-9]{40}$/.test(input.expected?.head || '')) throw Error('selected-restore-rehearsal-input-invalid');
+  const stage='/candidate-restore-check-'+candidate.id;
+  const call=(...args)=>candidate.call(['exec',candidate.daemon,...args]);
+  const command=async(operation,action,codes)=>{
+    try{return await action();}catch(error){
+      if(deadlineFailures.includes(error?.message))throw error;
+      throw stageCommandFailure(error,operation,selectedRestoreReason,codes);
+    }
+  };
+  await command('input-staging',async()=>{
+    await call('mkdir','-m','700',stage);
+    await call('mkdir','-m','700',stage+'/inputs',stage+'/scratch');
+  });
+  let primary;
+  try {
+    await command('input-staging',async()=>{
+      await candidate.call(['exec','-i',candidate.daemon,'tee',stage+'/inputs/pair.json'],{input:JSON.stringify(input.pairDescriptor),maxBuffer:16384});
+      await candidate.call(['exec','-i',candidate.daemon,'dd','of='+stage+'/inputs/backup.zip'],{inputFile:input.configArchive});
+      await call('chmod','600',stage+'/inputs/pair.json',stage+'/inputs/backup.zip');
+    });
+    const output=await command('verify',()=>candidate.inner(['run','--rm','--network','none','--read-only','--tmpfs','/tmp',
+      '--mount','type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock',
+      '--mount','type=bind,src='+SEED+',dst=/chosen-seed,readonly',
+      '--mount','type=bind,src='+stage+'/inputs,dst=/chosen-inputs,readonly',
+      '--mount','type=bind,src='+stage+'/scratch,dst='+stage+'/scratch',
+      '--entrypoint','node','system-candidate:under-test','/system/dist/cli/main.js','backup','verify-restore',
+      '--descriptor','/chosen-inputs/pair.json','--configuration','/chosen-inputs/backup.zip','--seed','/chosen-seed','--work-dir',stage+'/scratch',
+      '--project',input.expected.path,'--commit',input.expected.head,'--json'],
+    {timeout:candidate.deadline-candidate.now(),failureCodes:selectedRestoreFailureCodes}),selectedRestoreFailureCodes);
+    let result;
+    try{result=JSON.parse(output);}catch{throw Error('selected-recovery-data-unverified');}
+    if(result?.operation!==input.pairDescriptor.operation || result.configurationSha256!==input.configHash || result.manifestSha256!==input.pairDescriptor.seed.manifestSha256 ||
+      result.ready!==true || result.data?.revisionVerified!==true || !(result.data.mergeRequests>0) || !(result.data.runners>0))throw Error('selected-recovery-data-unverified');
+    if(result.gitlabImageId!==input.pairDescriptor.seed.gitlabImageId)throw Error('selected-recovery-image-mismatch');
+    candidate.evidence={...candidate.evidence,selectedRestore:{
+      configurationSha256:result.configurationSha256,manifestSha256:result.manifestSha256,
+      gitlabImageId:result.gitlabImageId,ready:true,revisionVerified:true}};
+  } catch(error) {
+    primary=error;
+    throw error;
+  } finally {
+    // The scoped candidate daemon owns both the copy and its workspace. Candidate teardown removes unsuccessful runs.
+    try{
+      await command('input-cleanup',()=>call('rm','-f',stage+'/inputs/backup.zip',stage+'/inputs/pair.json'));
+    }catch(cleanup){
+      if(!primary)throw cleanup;
+      throw Object.assign(new AggregateError([primary,cleanup],primary.message,{cause:primary}),{
+        exitCode:primary.exitCode,systemCode:primary.systemCode,noRetry:primary.noRetry,
+        uncertain:primary.uncertain,fixtureCleanup:'unverified'
+      });
+    }
+  }
 }
 
 async function bootstrapRestore(candidate,dependencies={}) {
@@ -421,7 +579,10 @@ async function bootstrapRestore(candidate,dependencies={}) {
     let present=false;try{await candidate.inner(['image','inspect',identity]);present=true;}catch{/* the new private layer must genuinely be absent */}
     if(present)throw Error('private-wizard-recovery-image-already-cached');
   }
-  await candidate.call(['exec','-i',candidate.daemon,'tar','-xzf','-','-C',SEED],{inputFile:input.seedArchive,timeout:180000});
+  await candidate.inner(['run','--rm','-i','--read-only','--network','none','--mount','type=bind,src='+SEED+',dst=/seed',
+    '--entrypoint','tar','candidate-gitlab:under-test','--acls','--xattrs','--xattrs-include=*','--same-owner','--same-permissions','--numeric-owner','-xzf','-','-C','/seed'],
+    {inputFile:input.seedArchive,timeout:candidate.deadline-candidate.now()});
+  if(!dependencies.storage)await candidate.stage('selected-pair-isolated-restore',()=>selectedRestore(candidate,input));
   if(!dependencies.storage)await candidate.stage('storage-global-live-lease',()=>storage.refuseLockedLive(candidate,'restore'));
   await storageAdapter.refuseInvalidRestore(candidate,BASE);
   // The initial import supplies only the refusal fixtures. Remove it so the
@@ -462,24 +623,62 @@ async function routingProbe(candidate,host,route,options={},connection={}) {
   if(!/^\d+\.\d+\.\d+\.\d+$/.test(gateway))throw Error('missing-private-gateway');
   const raw=await node(candidate,async function(input){
     const transport=require(input.tls?'https':'http'),fs=require('fs');
+    const directory='/state/.coordinated-backups';
+    const operations=()=>fs.existsSync(directory)?fs.readdirSync(directory):[];
+    if(input.disconnectBackup&&operations().length!==0)throw Error();
     const response=await new Promise((resolve,reject)=>{
+      let disconnecting=false;
       const request=transport.request({hostname:input.host,port:input.port,path:input.route,
         lookup:(_host,options,done)=>options.all?done(null,[{address:input.gateway,family:4}]):done(null,input.gateway,4),
         ...(input.tls?{servername:input.host,ca:fs.readFileSync(input.certificate),rejectUnauthorized:true}:{}),
+        ...(input.disconnectBackup?{agent:false}:{}),
         method:input.options.method||'GET',headers:input.options.headers||{},timeout:input.timeoutMilliseconds},response=>{
+        if(input.disconnectBackup&&response.statusCode===202){
+          // Leave the response body unread, then observe the durable operation
+          // after the deliberately destroyed transport has closed.
+          const socket=response.socket;
+          if(socket.destroyed){reject(Error());return;}
+          disconnecting=true;
+          response.on('error',()=>{});
+          socket.once('close',()=>{
+            try {
+              const ids=operations();
+              if(ids.length!==1||!/^[a-f0-9]{32}$/.test(ids[0]))throw Error();
+              const working=JSON.parse(fs.readFileSync(directory+'/'+ids[0]+'/status.json','utf8'));
+              if(working.id!==ids[0])throw Error();
+              resolve({status:202,disconnected:true,working});
+            } catch(error){reject(error);}
+          });
+          request.destroy();
+          return;
+        }
         const serial=input.tls?response.socket.getPeerCertificate().serialNumber:undefined;
         const trace=(input.options.method||'GET')==='GET'&&/^\/api\/v4\/projects\/[1-9][0-9]*\/jobs\/[1-9][0-9]*\/trace$/.test(input.route);
+        const saveBackup=input.backupOutput&&response.statusCode===200;
+        const limit=saveBackup?50*1024*1024:524288;
         const chunks=[];let size=0;response.on('data',chunk=>{
           if(trace){chunks.splice(0,chunks.length,Buffer.from(Buffer.concat([...chunks,chunk]).subarray(-65536)));return;}
-          size+=chunk.length;if(size>524288){request.destroy();reject(Error());}else chunks.push(chunk);
+          size+=chunk.length;if(size>limit){request.destroy();reject(Error());}else chunks.push(chunk);
         });
-        response.on('end',()=>resolve({status:response.statusCode,headers:response.headers,body:Buffer.concat(chunks).toString('utf8'),serial}));
+        response.on('error',reject);
+        response.on('end',()=>{
+          const bytes=Buffer.concat(chunks);
+          if(saveBackup){
+            try {
+              fs.writeFileSync(input.backupOutput,bytes,{mode:0o600,flag:'wx'});
+              resolve({status:200,sha256:require('node:crypto').createHash('sha256').update(bytes).digest('hex')});
+            } catch(error){reject(error);}
+          } else resolve({status:response.statusCode,headers:response.headers,body:bytes.toString('utf8'),serial});
+        });
       });
-      request.on('error',reject);request.on('timeout',()=>request.destroy(Error()));
+      request.on('error',error=>{if(!disconnecting)reject(error);});
+      request.on('timeout',()=>request.destroy(Error()));
       request.end(input.options.body);
     });
     process.stdout.write(JSON.stringify(response));
-  },{host,gateway,route,options,tls:connection.tls!==false,certificate:connection.certificate||LEAF,port:connection.port||(connection.tls===false?80:443),timeoutMilliseconds},{timeout:timeoutMilliseconds+10000});
+  },{host,gateway,route,options,tls:connection.tls!==false,certificate:connection.certificate||LEAF,port:connection.port||(connection.tls===false?80:443),timeoutMilliseconds,
+    ...(connection.disconnectBackup?{disconnectBackup:true}:{}),...(connection.backupOutput?{backupOutput:connection.backupOutput}:{})},
+  {timeout:timeoutMilliseconds+10000,...(connection.disconnectBackup||connection.backupOutput?{boundedTransport:true}:{})});
   return JSON.parse(raw);
 }
 async function tlsProbe(candidate,host,route,options={},connection={}) {
@@ -678,12 +877,20 @@ async function verifyRegistryBlob(candidate,input) {
       const manager=jobs[0].runner_manager?.system_id;
       if(typeof manager!=='string'||!/^[rs]_[A-Za-z0-9]{1,128}$/.test(manager)||
         crypto.createHash('sha256').update(manager).digest('hex')!==current.manager)throw Error('recovery-runner-job-manager-mismatch');
-      candidate.evidence.recovery={originalProjectId:expected.projectId,originalRegistryPreserved:true,pipelineId:pipeline.id,jobId:jobs[0].id,syntheticTlsVerified:!input.expected.acme,acmeRenewalVerified:false,privateWizardPinVerified:candidate.privateWizardPinVerified===true,mergeRequestRecoveryVerified:candidate.mergeRequestRecoveryVerified===true,guidedBindingRestored:candidate.guidedBindingRestored===true};
+      // The later registry jobs do not re-observe the restored TLS mode or renewal.
+      const restoredTls=phase==='restored'
+        ? {syntheticTlsVerified:!expected.acme,acmeRenewalVerified:false}
+        : {syntheticTlsVerified:candidate.evidence.recovery?.syntheticTlsVerified,
+          acmeRenewalVerified:candidate.evidence.recovery?.acmeRenewalVerified};
+      candidate.evidence.recovery={originalProjectId:expected.projectId,originalRegistryPreserved:true,pipelineId:pipeline.id,jobId:jobs[0].id,
+        ...restoredTls,privateWizardPinVerified:candidate.privateWizardPinVerified===true,
+        mergeRequestRecoveryVerified:candidate.mergeRequestRecoveryVerified===true,guidedBindingRestored:candidate.guidedBindingRestored===true};
     } finally {await revoke(candidate,auth.token);}
   });
 }
 async function run(original,reportDirectory,dependencies={}) {
   let input,second,acme=dependencies.acme,originalRemoved=false;
+  let primary,failed=false;
   try {
     if(original.spec.acmeRenewalAcceptance===true&&!acme){
       const LocalAcme=dependencies.LocalAcme||require('./local-acme').LocalAcme;
@@ -718,7 +925,7 @@ async function run(original,reportDirectory,dependencies={}) {
       // Private future-publication fixture input retains where lifecycle ran.
       // This is not the final restored acceptance receipt.
       second.guidedFixtureOrigin={runId:original.id,results:original.results.map(({name,status})=>({name,status})),
-        guidedPreview:require('../../dist/modules/release/guidedPreviewEvidence').validateAuthority(original.evidence.guidedPreview,original.results,{
+        guidedPreview:require('../../apps/bootstrapper/dist/modules/release/guidedPreviewEvidence').validateAuthority(original.evidence.guidedPreview,original.results,{
           ...original.spec,candidateImageId:original.spec.images.candidate.id,wizardImageId:original.spec.images.wizard.id})};
     }
     if(original.spec.gitlabUpgradeAcceptance===true){
@@ -729,15 +936,46 @@ async function run(original,reportDirectory,dependencies={}) {
       backupDetached:second.backupDetached===true,missingBackupGuardVerified:second.missingBackupGuardVerified===true,
       globalLeaseVerified:second.globalLeaseVerified===true,invalidRestoreGuardVerified:second.invalidRestoreGuardVerified===true};
     original.evidence.recovery={runId:second.id,backupOnly:true,originalHostRemoved:true,syntheticTlsVerified:!acme,acmeRenewalVerified:second.acmeRenewalVerified===true,privateWizardPinVerified:second.privateWizardPinVerified===true,mergeRequestRecoveryVerified:second.mergeRequestRecoveryVerified===true,localLiveVerified:second.localLiveVerified===true,externalSeedRestored:second.externalSeedRestored===true,backupDetached:second.backupDetached===true,guidedBindingRestored:second.guidedBindingRestored===true,applicationAliasesVerified:second.applicationAliasesVerified===true};
+  } catch(error) {
+    failed=true;
+    primary=error;
+    throw error;
   } finally {
-    let clean=true;
-    if(second){clean=second.cleanup();second.report(reportDirectory(second));}
-    if(acme){
-      if(!originalRemoved&&!original.cleanup())clean=false;
-      if(clean&&!acme.cleanup())clean=false;
+    const failures=[];
+    const finish=(operation,reason,action)=>{
+      try{action();return true;}catch(error){
+        const failure=stageCommandFailure({
+          exitCode:error?.exitCode,systemCode:error?.systemCode??error?.code,signal:error?.signal,
+          noRetry:error?.noRetry,uncertain:error?.uncertain
+        },operation,()=>reason);
+        failures.push(Object.assign(failure,{operation}));
+        return false;
+      }
+    };
+    const remove=(operation,owner)=>finish(operation,'restored-host-cleanup-failed',()=>{
+      if(!owner.cleanup())throw Error('restored-host-cleanup-failed');
+    });
+    let restoredRemoved=true;
+    if(second){
+      restoredRemoved=remove('restored-host-cleanup',second);
+      finish('restored-host-report','restored-host-report-failed',()=>second.report(reportDirectory(second)));
     }
-    if(input&&clean)fs.rmSync(input.directory,{recursive:true,force:true});
-    if(!clean)throw Error('restored-host-cleanup-failed');
+    if(acme){
+      if(!originalRemoved)originalRemoved=remove('original-host-cleanup',original);
+      if(originalRemoved&&restoredRemoved)remove('acme-authority-cleanup',acme);
+    }
+    if(input&&originalRemoved&&failures.length===0){
+      finish('recovery-input-cleanup','recovery-input-cleanup-failed',()=>fs.rmSync(input.directory,{recursive:true,force:true}));
+    }
+    if(failures.length){
+      if(!failed&&failures.length===1)throw failures[0];
+      const cause=failed?primary:failures[0];
+      const {exitCode,systemCode,noRetry,uncertain}=stageCommandFailure(cause,'recovery-cleanup',()=> 'restored-host-cleanup-failed');
+      throw Object.assign(new AggregateError(failed?[primary,...failures]:failures,cause?.message,{cause}),{
+        exitCode,systemCode,noRetry,uncertain
+      });
+    }
   }
 }
 module.exports={runnerIdentity,assertRunnerIdentity,capture,bootstrapRestore,verifyRestore,verifyServiceIdentity,verifyPrivateWizard,verifyRegistryBlob,run,exporter,tlsProbe,httpProbe,verifyAliasRouting,verifyAliasLifecycle,syncFetch,hashFile,updateConfiguration,privateWizardDescriptor,recordIdentity,registryTag,verifyConfiguration,readyResponse,captureSeed,HARVEST_FAILURE_CODES,SEED_RESTORE_FAILURE_CODES,BASE,SEED,WIZARD_ALIAS,ALIAS_ROUTE};
+Object.assign(module.exports,{node,rootToken,revoke,selectedRestore});

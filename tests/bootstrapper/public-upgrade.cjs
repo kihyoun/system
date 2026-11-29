@@ -3,17 +3,17 @@ const { test } = require('node:test'),
   fs = require('node:fs'),
   path = require('node:path');
 const { fixture, image, reference } = require('./paired-native-fixture.cjs');
-const { PublicUpgradeService } = require('../../dist/modules/host/publicUpgrade.service'),
-  { PublicUpgradePlanService } = require('../../dist/modules/host/publicUpgradePlan.service'),
+const { PublicUpgradeService } = require('../../apps/bootstrapper/dist/modules/host/publicUpgrade.service'),
+  { PublicUpgradePlanService } = require('../../apps/bootstrapper/dist/modules/host/publicUpgradePlan.service'),
   {
     PublicUpgradeApplyService,
-  } = require('../../dist/modules/host/publicUpgradeApply.service'),
-  { UpgradeLifecycleService } = require('../../dist/modules/host/upgradeLifecycle.service'),
-  { bytesSha } = require('../../dist/modules/host/releaseSelection.service');
+  } = require('../../apps/bootstrapper/dist/modules/host/publicUpgradeApply.service'),
+  { UpgradeLifecycleService } = require('../../apps/bootstrapper/dist/modules/host/upgradeLifecycle.service'),
+  { bytesSha } = require('../../apps/bootstrapper/dist/modules/host/releaseSelection.service');
 function publicFixture(t) {
   t.mock.method(fs, 'statfsSync', () => ({ bavail: 20 * 1024 ** 3, bsize: 1 }));
   const f = fixture(t, { selected: true }),
-    graph = require('../../config/releases/upgrade-paths.json'),
+    graph = require('../../infrastructure/releases/upgrade-paths.json'),
     previous = {
       version: '1.2.0',
       source: { revision: 'd'.repeat(40), tree: 'e'.repeat(40), wizardRevision: 'f'.repeat(40) },
@@ -130,7 +130,7 @@ function publicFixture(t) {
     accepted,
     sample,
     plan: () => service.execute(input),
-    apply: (confirmation) => service.execute({ ...input, operation: 'apply', confirmation }),
+    apply: (confirmation, progress) => service.execute({ ...input, operation: 'apply', confirmation, progress }),
     publicJournal: () => JSON.parse(fs.readFileSync(path.join(input.directory, 'operation.json'))),
   });
   return f;
@@ -142,7 +142,10 @@ test('public native plan and apply retain independent archives before backup and
   assert.equal(plan.gitlabPrerequisite.verified, true);
   assert.equal(plan.transitions[0].serviceImagesPreserved, false);
   assert(!fs.existsSync(path.join(f.directory, 'recovery/controller-updates/target')));
-  const result = await f.apply(plan.confirmPlanSha256);
+  const phases = [];
+  const result = await f.apply(plan.confirmPlanSha256, (phase) => phases.push(phase));
+  assert.deepEqual(phases, ['reading-installation', 'checking-reviewed-plan', 'retaining-previous-images',
+    'backup-starting', 'backup-services-resuming', 'paired-update-starting', 'completed']);
   assert.equal(result.phase, 'completed');
   assert(f.calls[0].startsWith('archive:'));
   assert(f.calls[1].startsWith('archive:'));
@@ -152,8 +155,8 @@ test('public native plan and apply retain independent archives before backup and
   assert.equal(f.rows.system_bootstrapper_1.Image, image('1'));
 });
 test('public native plan preserves private early and late errors with finite failed-step context', async (t) => {
-  const { fixtureDiagnostic } = require('../../dist/modules/testing/publicUpgradeHostEntry'),
-    { publicUpgradePlanFailureStep } = require('../../dist/modules/host/publicUpgradeFailureContext'),
+  const { fixtureDiagnostic } = require('../../apps/bootstrapper/dist/modules/testing/publicUpgradeHostEntry'),
+    { publicUpgradePlanFailureStep } = require('../../apps/bootstrapper/dist/modules/host/publicUpgradeFailureContext'),
     diagnostics = require('../e2e/public-upgrade-diagnostics.json');
   for (const step of ['backup-target', 'capture', 'data-sample']) {
     const f = publicFixture(t),
@@ -244,13 +247,13 @@ test('public native coordinator lock excludes concurrent attempts without interr
 test('public authority freezes publisher identity without contacting installation CI and rejects missing gates, failed jobs or cross-attempt images', async () => {
   const {
       PublicUpgradePublicationService,
-    } = require('../../dist/modules/testing/publicUpgradePublication.service'),
+    } = require('../../apps/bootstrapper/dist/modules/testing/publicUpgradePublication.service'),
     {
       HostReleaseAuthorityService,
-    } = require('../../dist/modules/host/releaseAuthority.service'),
-    { PairedControllerService } = require('../../dist/modules/host/pairedController.service');
+    } = require('../../apps/bootstrapper/dist/modules/host/releaseAuthority.service'),
+    { PairedControllerService } = require('../../apps/bootstrapper/dist/modules/host/pairedController.service');
   const input = require('../shared/public-upgrade-fixture').publicationFixture(),
-    security = require('../../config/gitlab/security-release.json'),
+    security = require('../../infrastructure/gitlab/security-release.json'),
     root = path.resolve(__dirname, '../..'),
     produced = new PublicUpgradePublicationService({
       verify() {
@@ -332,10 +335,11 @@ function configurationZip(entries) {
 test('native matching backup verifies real ZIP bytes, completed Seed and exact live configuration before accepting the pair', async (t) => {
   const {
     PublicUpgradeBackupService,
-  } = require('../../dist/modules/host/publicUpgradeBackup.service');
+  } = require('../../apps/bootstrapper/dist/modules/host/publicUpgradeBackup.service');
   for (const mode of [
     'valid',
     'not-completed',
+    'not-protected',
     'manifest',
     'configuration',
     'association',
@@ -387,11 +391,16 @@ test('native matching backup verifies real ZIP bytes, completed Seed and exact l
       id: operation,
       state: mode === 'not-completed' ? 'failed' : 'ready',
       helperCompletedAt: 'completed',
+      ...(mode==='not-protected'?{retention:'managed'}:{}),
       configuration: { status: 'ready', sha256: mode === 'hash' ? 'wrong' : bytesSha(zip) },
       seed: seedIdentity,
     };
     const service = new PublicUpgradeBackupService({}, {});
-    service.request = async () => status;
+    service.request = async (_config, route, request) => {
+      assert.equal(route,'/command/backup');
+      assert.deepEqual(request,{protectSeed:true});
+      return status;
+    };
     if (mode === 'manifest')
       fs.writeFileSync(path.join(seed, 'snapshots', generation, 'manifest.json'), 'changed');
     if (mode === 'configuration') fs.appendFileSync(f.config._main, 'CHANGED=1\n');
@@ -431,7 +440,7 @@ test('native matching backup verifies real ZIP bytes, completed Seed and exact l
   assert(!fs.existsSync(path.dirname(target)));
 });
 test('native retained-image recovery verifies bytes before loading and creates exact owned aliases without registry access', async (t) => {
-  const { RecoveryImageService } = require('../../dist/modules/host/recoveryImages'),
+  const { RecoveryImageService } = require('../../apps/bootstrapper/dist/modules/host/recoveryImages'),
     f = fixture(t),
     directory = path.join(f.directory, 'retained');
   fs.mkdirSync(path.join(directory, 'images'), { recursive: true });
@@ -477,6 +486,138 @@ test('native retained-image recovery verifies bytes before loading and creates e
     /transport-failed/,
   );
 });
+async function completedRollbackFixture(t) {
+  const f = publicFixture(t);
+  const { retainedRecoveryAlias } = require('../../apps/bootstrapper/dist/modules/host/recoveryImages');
+  const { imageAssignment } = require('../../apps/bootstrapper/dist/modules/host/releaseSelection.service');
+  const version = f.publicInput.target;
+  const provenance = Buffer.from(JSON.stringify({ version, release: f.release }));
+  const sha = bytesSha(provenance);
+  f.accepted.proofBytes = provenance;
+  f.accepted.metadata.publicUpgrade = { sha256: sha };
+  f.accepted.raw = Buffer.from(JSON.stringify(f.accepted.metadata));
+  f.authority.pipeline = async () => ({ authority: 'public-github-release', provenanceSha256: sha });
+  f.authority.pair = async () => ({ authority: 'public-github-release', provenanceSha256: sha });
+  const plan = await f.plan();
+  await f.apply(plan.confirmPlanSha256);
+
+  const inner = path.join(plan.checkpoint, 'operation.json');
+  const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
+  const state = read(inner);
+  const descriptors = read(path.join(f.publicInput.directory, 'previous-images.json'));
+  const recovered = Object.fromEntries(
+    [['controller', 'Controller'], ['wizard', 'Wizard']].map(([role, property]) => {
+      const prior = state['previous' + property], descriptor = descriptors[role];
+      const originalReference = prior.reference;
+      const reference = retainedRecoveryAlias(originalReference, prior.imageId, descriptor.sha256);
+      Object.assign(prior, { reference, originalReference });
+      f.rows['system_' + (role === 'controller' ? 'bootstrapper' : 'wizard') + '_1'].Image = prior.imageId;
+      return [role, { reference, originalReference, imageId: prior.imageId,
+        archiveSha256: descriptor.sha256, file: descriptor.file }];
+    }),
+  );
+  const restored = imageAssignment(imageAssignment(f.raw, recovered.controller.reference),
+    recovered.wizard.reference, 'WIZARD_IMAGE');
+  fs.writeFileSync(f.config._main, restored);
+  const recoveredConfigurationSha256 = bytesSha(restored);
+  f.service.selections.write(f.config._main, plan.checkpoint, state.releaseSelection, 'before');
+  write(path.join(path.dirname(f.config._main), '.release-images.recovered.json'), {
+    format: 'system-public-recovered-images-v1', checkpoint: plan.checkpoint,
+    configurationSha256: recoveredConfigurationSha256, images: recovered,
+  });
+  const readiness = { passed: true, configurationUnchanged: true,
+    authenticatedFetchMatchesSavedBytes: true, runnerManagers: { checked: true },
+    sourceCommit: f.release.sourceRevision, sourceTree: f.release.sourceTree };
+  write(path.join(plan.checkpoint, 'rollback-verification.json'), readiness);
+  const operation = '7'.repeat(32);
+  Object.assign(state, { leaseOperation: operation, recoveredImages: recovered, recoveredConfigurationSha256,
+    phase: 'rolled-back', databaseRewound: false, rolledBackAt: new Date().toISOString() });
+  write(inner, state);
+
+  // Model the durable boundary immediately after the paired journal reached
+  // rolled-back, before the public coordinator could publish its own result.
+  const rollback = { ...f.publicInput, operation: 'recover', confirmation: plan.confirmPlanSha256 };
+  const verify = f.runtime.verify;
+  f.runtime.verify = async (...args) => { await verify(...args); return readiness; };
+  t.mock.method(f.service, 'rollback', () => assert.fail('a completed rollback must never replay mutations'));
+  return { f, state, inner, operation, write, recover: () => f.publicService.execute(rollback) };
+}
+
+test('public recovery adopts the completed paired rollback after lost coordinator power', async t => {
+  const f = await completedRollbackFixture(t);
+  assert.equal(f.f.publicJournal().phase, 'completed');
+  const commands = f.f.commands.length;
+  const result = await f.recover();
+  assert.equal(result.controller, 'rolled-back');
+  assert.equal(result.operation.phase, 'rolled-back');
+  assert.equal(result.operation.databaseRewound, false);
+  assert.equal(result.operation.recoveryImageSelectors, true);
+  assert.equal(f.f.commands.length, commands, 'settlement must not load, tag, stop or recreate services');
+  assert(f.f.events.includes('finish:false'));
+});
+
+test('a completed rollback adopts the exact abandoned native lease from the previous boot', async t => {
+  const {f, operation, recover, write} = await completedRollbackFixture(t);
+  const { ControllerLeaseService } = require('../../apps/bootstrapper/dist/modules/host/controllerLease.service');
+  const dirs = ['configuration/.gitlab-upgrade-lock', 'configuration/.storage-operation-lock',
+    'host/letsencrypt/.system-bootstrapper-certificate-lock',
+    'configuration/.projects.env/.wizard.env.environments.lock'].map(relative => path.join(f.config._root, relative));
+  f.native.lease = new ControllerLeaseService();
+  for (const directory of dirs) {
+    fs.mkdirSync(directory, {recursive: true, mode: 0o700});
+    write(path.join(directory, 'controller-owner.json'), {format: 'system-controller-operation-v1',
+      storageLease: 'live-v1', operation, pid: 1, processStart: '1', bootId: 'fixture-previous-boot'});
+  }
+  const commands = f.commands.length;
+  assert.equal((await recover()).operation.phase, 'rolled-back');
+  assert(dirs.every(directory => !fs.existsSync(directory)));
+  assert.equal(f.commands.length, commands);
+});
+
+test('public recovery refuses mismatched plans, database boundaries, leases and changed journals', async t => {
+  for (const conflict of ['plan', 'database', 'lease', 'selected-image', 'selection', 'inner-journal', 'outer-journal']) {
+    await t.test(conflict, async t => {
+      const {f, state, inner, operation, write, recover} = await completedRollbackFixture(t);
+      const outer = path.join(f.publicInput.directory, 'operation.json');
+      let expected = /completed-public-rollback-journal-changed/;
+      if (conflict === 'plan') {
+        fs.appendFileSync(path.join(f.publicInput.directory, 'target.json'), ' ');
+        expected = /completed-public-rollback-plan-mismatch/;
+      } else if (conflict === 'database') {
+        write(inner, {...state, databaseRewound: true});
+        expected = /completed-public-rollback-identity-mismatch/;
+      } else if (conflict === 'lease') {
+        fs.mkdirSync(path.join(f.config._root, 'configuration/.gitlab-upgrade-lock'));
+        t.mock.method(f.native.lease, 'adopt', (_value, id) => {
+          assert.equal(id, operation);
+          throw Error('controller-recovery-lease-ownership-mismatch');
+        });
+        expected = /lease-ownership-mismatch/;
+      } else if (conflict === 'selection') {
+        fs.appendFileSync(path.join(path.dirname(f.config._main), '.release-images.json'), ' ');
+        expected = /public-release-selection-changed/;
+      } else if (conflict === 'selected-image') {
+        f.rows.system_wizard_1.Image = image('2');
+        f.host.deadline = Date.now() - 1;
+        expected = /selected-image-changed/;
+      } else {
+        const readiness = f.runtime.verify;
+        f.runtime.verify = async (...args) => {
+          const result = await readiness(...args);
+          const changed = conflict === 'inner-journal' ? inner : outer;
+          const journal = JSON.parse(fs.readFileSync(changed));
+          write(changed, {...journal, changed: true});
+          return result;
+        };
+        if (conflict === 'outer-journal') expected = /public-upgrade-recovery-plan-changed/;
+      }
+      await assert.rejects(recover(), expected);
+      assert.equal(f.publicJournal().phase, 'completed', 'conflicting evidence must never publish recovery success');
+    });
+  }
+});
+
 test('public native apply coordinator excludes a second caller before repeating archives or cold backup', async (t) => {
   const f = publicFixture(t),
     plan = await f.plan();
@@ -498,4 +639,25 @@ test('public native apply coordinator excludes a second caller before repeating 
   assert.equal(f.publicJournal().phase, 'backup-starting');
   release();
   assert.equal((await first).phase, 'completed');
+});
+
+test('public native upgrade journals the archive timeout before any live mutation despite cleanup errors', async t => {
+  const { ManagedChildFailure } = require('../../apps/bootstrapper/dist/common/runtime/managedChild');
+  const f = publicFixture(t);
+  const plan = await f.plan();
+  const nativeFailure = new ManagedChildFailure('docker', null, null, true, undefined, 'timeout',
+    ['group-drain-unconfirmed'], 'docker image save', true);
+  const cleanup = Error('private-archive-cleanup-path');
+  const failure = new AggregateError([nativeFailure, cleanup], 'controller-image-archive-and-cleanup-failed',
+    { cause: nativeFailure });
+  f.publicService.archives.save = async () => { throw failure; };
+  await assert.rejects(f.apply(plan.confirmPlanSha256), error => error === failure);
+  const journal = f.publicJournal();
+  assert.equal(journal.phase, 'needs-inspection');
+  assert.equal(journal.lastActivePhase, 'retaining-previous-images');
+  assert.equal(journal.failure.reason, 'timeout');
+  assert.equal(journal.failure.uncertain, true);
+  assert(!JSON.stringify(journal).includes(cleanup.message));
+  assert(!f.calls.includes('backup'));
+  assert(!fs.existsSync(path.join(f.publicInput.directory, 'previous-images.json')));
 });

@@ -65,7 +65,7 @@ function companionPair() {
       };
     fs.writeFileSync(filename + '.json', JSON.stringify(receipt));
     return {
-      artifact: require('../../dist/modules/project-ci/cliArtifact').readCliArtifact(filename),
+      artifact: require('../../apps/bootstrapper/dist/modules/project-ci/cliArtifact').readCliArtifact(filename),
       filename,
     };
   });

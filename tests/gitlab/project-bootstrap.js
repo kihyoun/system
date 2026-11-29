@@ -8,19 +8,22 @@ const http = require('http');
 const vm = require('vm');
 const {spawn} = require('child_process');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'project-bootstrap-'));
-const builtRuntime = path.resolve(__dirname, '../../dist');
+const builtRuntime = path.resolve(__dirname, '../../apps/bootstrapper/dist');
 const api = path.join(root, 'dist/api');
 fs.cpSync(builtRuntime,path.join(root,'dist'),{recursive:true});
 fs.mkdirSync(path.join(root,'bin'));
 fs.mkdirSync(path.join(root,'state'));
-fs.symlinkSync(path.resolve(__dirname,'../../node_modules'),path.join(root,'node_modules'),'dir');
+fs.symlinkSync(path.resolve(__dirname,'../../apps/bootstrapper/node_modules'),path.join(root,'node_modules'),'dir');
 const sourceRoot=path.resolve(__dirname,'../..');
-const {publicPackagePayload,verifyPublicPayload}=require('../../dist/common/publicPayload');
-for(const name of [...publicPackagePayload,'assets/public-runtime.json','assets/wizard-source/snapshot.json']){
- const target=path.join(root,name);fs.mkdirSync(path.dirname(target),{recursive:true});fs.copyFileSync(path.join(sourceRoot,name),target);
+const {publicPackagePayload,verifyPublicPayload}=require('../../apps/bootstrapper/dist/common/publicPayload');
+for(const [directory,names] of [[path.dirname(builtRuntime),[...publicPackagePayload,'assets/public-runtime.json']],
+  [sourceRoot,['assets/wizard-source/snapshot.json']]]){
+ for(const name of names){
+  const target=path.join(root,name);fs.mkdirSync(path.dirname(target),{recursive:true});fs.copyFileSync(path.join(directory,name),target);
+ }
 }
 assert.equal(verifyPublicPayload(root).length,publicPackagePayload.length,'Relocated application runs with the complete regular-file public payload.');
-fs.symlinkSync(path.join(sourceRoot,'tools'),path.join(root,'tools'),'dir');
+fs.symlinkSync(path.join(sourceRoot,'infrastructure'),path.join(root,'tools'),'dir');
 fs.renameSync(path.join(root,'dist/cli/main.js'),path.join(root,'dist/cli/native-main.js'));
 const routingStatus=path.join(root,'routing-status');fs.writeFileSync(routingStatus,'0');
 process.env.SYSTEM_CONFIG_DIR=path.join(root,'state');
@@ -40,6 +43,15 @@ process.stdin.on('end', () => {
  input.action === 'availability' ? {availability: input.projectKey === 'occupied' ? 'occupied' : 'available'} :
  input.projectKey === 'race' ? {state: 'failed', conflict: true, message: 'Repository already exists'} :
  {repository: {id: 42, namespaceId: Number(input.namespaceId), path: 'root/' + input.projectKey, defaultBranch: 'main', webUrl: 'http://gitlab.localhost/root/' + input.projectKey}};
+ if (input.projectKey === 'detach') {
+   const release = setInterval(() => {
+     if (require('fs').existsSync('release-detached-project')) {
+       clearInterval(release);
+       console.log(JSON.stringify(result));
+     }
+   }, 15);
+   return;
+ }
  setTimeout(() => console.log(JSON.stringify(result)), 100);
 });
 }
@@ -51,13 +63,13 @@ const bootstrap = require(path.join(api, '../modules/project-workflow/projectWor
 const logo = require(path.join(root,'dist/common/configurationSignature')).default.textLogo;
 // Use the exact pinned Wizard Fetch parser and ProjectConfig serializer. Only
 // browser/storage dependencies and MobX observation are inert in this fixture.
-const snapshot = require('../../dist/modules/source-preparation/wizardSource.service').validate(JSON.parse(fs.readFileSync(
+const snapshot = require('../../apps/bootstrapper/dist/modules/source-preparation/wizardSource.service').validate(JSON.parse(fs.readFileSync(
   path.resolve(__dirname, '../../assets/wizard-source/snapshot.json'), 'utf8')));
-const ts = require('../../node_modules/typescript');
+const ts = require('../../apps/bootstrapper/node_modules/typescript');
 const wizardModules = new Map();
 const wizardStubs = {
   'file-saver': {}, jszip: {}, mobx: {makeAutoObservable: () => {}, observable: value => value, runInAction: operation => operation()},
-  uuid: {v4: () => 'fixture-wizard'}, md5: {__esModule: true, default: require('../../node_modules/md5')},
+  uuid: {v4: () => 'fixture-wizard'}, md5: {__esModule: true, default: require('../../apps/bootstrapper/node_modules/md5')},
   './MainConfig': {__esModule: true, default: class {}}, './SyncServer': {__esModule: true, default: class {}}, './Recovery': {}, './PreviewSetupIntent': {}
 };
 function wizardModule(name) {
@@ -104,7 +116,7 @@ function request(route, token, body) {
   });
 }
 async function nativeProvisionContracts() {
-  const {ProjectProvisionService}=require('../../dist/modules/gitlab-provision/projectProvision.service');
+  const {ProjectProvisionService}=require('../../apps/bootstrapper/dist/modules/gitlab-provision/projectProvision.service');
   const payload={action:'create',projectKey:'application',namespaceId:'7',operation:'owned-operation',template:'angular',templateVersion:1,ci:'original generated CI',files:[{action:'create',file_path:'starter.ts',content:'initial starter'}]};
   const binding={id:42,namespaceId:7,path:'team/application',webUrl:'https://gitlab.example.test/team/application',defaultBranch:'main',pipelineUrl:'https://gitlab.example.test/team/application/-/pipelines',ciPath:'.system-bootstrapper/ci.yml',template:'angular',templateVersion:1,generatedCi:payload.ci,deploymentState:'awaiting-pipeline'};
   function fixture(){
@@ -298,8 +310,8 @@ async function nativeProvisionContracts() {
   for(const exists of [false,true]){f=fixture();f.state.exists=exists;assert.equal((await f.invoke({...payload,action:'availability'})).availability,exists?'occupied':'available');assert(f.state.requests.every(row=>row.method==='GET'));}
   for(const status of [400,409,403]){f=fixture();f.state.exists=false;f.state.createStatus=status;const result=await f.invoke();assert.equal(result.state,'failed');assert.equal(result.conflict,status!==403);assert.equal(f.state.requests.filter(row=>row.method!=='GET').length,1);}
   f=fixture();assert.equal((await f.invoke({...payload,projectKey:'application\n'})).state,'failed');assert.equal(f.state.requests.length,0);
-  const {NestFactory}=require('../../node_modules/@nestjs/core');
-  const {GitlabProvisionModule}=require('../../dist/modules/gitlab-provision/gitlabProvision.module');
+  const {NestFactory}=require('../../apps/bootstrapper/node_modules/@nestjs/core');
+  const {GitlabProvisionModule}=require('../../apps/bootstrapper/dist/modules/gitlab-provision/gitlabProvision.module');
   const app=await NestFactory.createApplicationContext(GitlabProvisionModule,{logger:false,abortOnError:false});
   try{assert(app.get(ProjectProvisionService) instanceof ProjectProvisionService);}finally{await app.close();}
   console.log('Native project provisioning: paginated read-only discovery, exact resume identity, unchanged edited source, bounded effective protected-branch authorization, creation races, interrupted writes and pipeline retry reconciliation passed.');
@@ -465,6 +477,38 @@ let child;
   let job;
   do { await new Promise(resolve => setTimeout(resolve, 50)); job = await request('/projects/jobs/' + accepted.data.id, token); } while (job.data.state === 'running');
   assert.equal(job.data.state, 'complete');
+  // Drop the initiating client's connection as soon as headers arrive. A new
+  // authenticated connection observes the same pending operation and its receipt.
+  await new Promise((resolve, reject) => {
+    const initiating = http.request({
+      hostname: '127.0.0.1', port: 8071, path: '/projects', method: 'POST', agent: false,
+      headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
+    }, response => {
+      assert.equal(response.statusCode, 202);
+      response.destroy();
+      resolve();
+    });
+    initiating.on('error', reject);
+    initiating.end(JSON.stringify(input('detach')));
+  });
+  const detachedFile = path.join(root, 'state/.projects.env/.detach.env');
+  const detached = bootstrap.readReceipt(fs.readFileSync(detachedFile, 'utf8'));
+  const jobRoute = '/projects/jobs/' + detached.operation;
+  assert.equal((await request(jobRoute, token)).data.state, 'running');
+  assert.equal((await request('/projects', token, input('detach'))).status, 409);
+  fs.writeFileSync(path.join(root, 'release-detached-project'), '');
+  const until = Date.now() + 10000;
+  let observed;
+  do {
+    observed = (await request(jobRoute, token)).data;
+    if (observed.state === 'running') await new Promise(resolve => setTimeout(resolve, 20));
+  } while (observed.state === 'running' && Date.now() < until);
+  assert.equal(observed.state, 'complete');
+  assert.equal(observed.id, detached.operation);
+  assert.equal(bootstrap.readReceipt(fs.readFileSync(detachedFile, 'utf8')).state, 'complete');
+  const detachedWrites = fs.readFileSync(path.join(root, 'native-requests.jsonl'), 'utf8').trim().split('\n')
+    .map(JSON.parse).filter(row => row.projectKey === 'detach' && row.action === 'create');
+  assert.equal(detachedWrites.length, 1);
   const fetched = await request('/config/projects', token);
   const project = fetched.data.find(file => file.filename === '.api.env');
   assert.equal(project.repository.id, 42);

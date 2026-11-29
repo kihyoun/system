@@ -2,6 +2,7 @@
 const fs=require('fs');
 const path=require('path');
 const {Candidate,recover}=require('../shared/disposable-candidate');
+const {verifyOriginal,routedBuildStage}=require('./routed-build-metadata');
 
 function cleanupAll(directory,dependencies={}) {
   const io=dependencies.fs||fs,restore=dependencies.recover||recover;
@@ -36,13 +37,16 @@ async function scenario(candidate,reportDirectory,ownership={},dependencies={}) 
   if(spec.guidedPreviewAcceptance===true&&
     (spec.fullAcceptance!==true||spec.recoveryAcceptance!==true||spec.acmeRenewalAcceptance!==true))throw Error('guided-preview-requires-complete-owned-platform');
   await candidate.start();await candidate.smoke();
+  if(spec.buildMetadata)await candidate.stage(routedBuildStage,()=>verifyOriginal(candidate));
   if(spec.fullAcceptance===true)await candidate.platform();
   if(spec.guidedPreviewAcceptance===true){
     const LocalAcme=dependencies.LocalAcme||require('./local-acme').LocalAcme;
     ownership.acme=new LocalAcme(candidate,reportDirectory);await ownership.acme.start();
     await (dependencies.prepareGuided||require('./guided-preview-platform').prepare)(candidate,ownership.acme);
     candidate.url='https://sync.candidate.test';candidate.gitlabUrl='https://gitlab.candidate.test';
-    await (dependencies.guided||require('./guided-preview').run)(candidate);
+    const guided=()=> (dependencies.guided||require('./guided-preview').run)(candidate);
+    if(spec.firewallVerifier)await (dependencies.firewall||require('./firewall-web').fixture)(candidate,ownership.acme,guided);
+    else await guided();
   }
   if(spec.recoveryAcceptance===true){
     ownership.acmeHandedToRecovery=true;
@@ -64,14 +68,21 @@ async function main() {
     instance.report(path.dirname(path.resolve(process.argv[3])));
     process.exitCode=ok?0:1; return;
   }
-  if(process.argv.length!==3) throw new Error('spec-required');
-  const spec=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+  const cleanupOnly=process.argv[2]==='cleanup-native'&&process.argv.length===4;
+  if(!cleanupOnly&&process.argv.length!==3) throw new Error('spec-required');
+  const spec=JSON.parse(fs.readFileSync(process.argv[cleanupOnly?3:2],'utf8'));
+  if(cleanupOnly||spec.fullAcceptance===true)require('./cleanup-native').validate(spec.cleanupImages);
+  if(cleanupOnly){
+    // A standalone proof never starts platform services or uses outside peers.
+    for(const key of Object.keys(spec))if(!['daemonImage','images','cleanupImages'].includes(key))delete spec[key];
+    spec.images={candidate:spec.images?.candidate};
+  }
   for(const image of Object.values({...spec.images,...spec.supportImages})) {
     const stat=fs.lstatSync(image.archive);
     if(!stat.isFile() || stat.isSymbolicLink()) throw new Error('regular-image-archives-required');
   }
   // Only the tracked public example is accepted, never a private workstation config.
-  spec.example=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),'utf8');
+  spec.example=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8');
   const reportDirectory=instance=>path.join(__dirname,'../../test-results/e2e',instance.id);
   const progress=({name,status,milliseconds,reason,systemCode})=>{
     // Only source-owned stage names and sanitized error codes, never argv or output.
@@ -79,13 +90,13 @@ async function main() {
     console.log('[candidate] '+name+': '+status+(Number.isFinite(milliseconds)?' ('+milliseconds+' ms)':'')+
       (reason?' '+reason:'')+(systemCode?' '+systemCode:''));
   };
-  const candidate=new Candidate(spec,{checkpoint:instance=>instance.report(reportDirectory(instance)),progress});
+  const candidate=new Candidate(spec,{checkpoint:instance=>instance.report(reportDirectory(instance)),progress,cleanupOnly});
   candidate.report(reportDirectory(candidate));
   console.log('Disposable candidate run: '+candidate.id);
   const cancel=()=>{candidate.canceled=true;};
   process.on('SIGINT',cancel); process.on('SIGTERM',cancel);
   let failed=false;const ownership={};
-  try {await scenario(candidate,reportDirectory,ownership);}
+  try {if(cleanupOnly)await candidate.start();else await scenario(candidate,reportDirectory,ownership);}
   catch { failed=true; console.error('Disposable candidate failed; see sanitized stage report.'); }
   finally {
     if(!candidate.cleanup()) failed=true;

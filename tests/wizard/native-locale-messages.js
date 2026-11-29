@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-const {validate} = require('../../dist/modules/source-preparation/wizardSource.service');
+const {validate} = require('../../apps/bootstrapper/dist/modules/source-preparation/wizardSource.service');
 const root = path.resolve(__dirname, '../..');
 const cataloguePath = 'src/i18n/nativeOperationMessages.ts';
 const args = process.argv.slice(2);
@@ -26,22 +26,22 @@ try {
   };
   const messages = new Set();
   for (const filename of [
-    'src/modules/project-workflow/previewSetup.ts',
-    'src/modules/project-workflow/systemBetaSetup.ts',
-    'src/modules/project-lifecycle/previewSettings.ts',
-    'src/modules/project-lifecycle/sourceTransfer.service.ts',
-    'src/modules/gitlab-provision/previewSetup.service.ts',
-    'src/modules/gitlab-provision/previewEvidence.ts',
-    'src/modules/project-lifecycle/previewProducers.ts',
-    'src/modules/project-lifecycle/adoptionSession.ts',
-    'src/modules/project-lifecycle/sourcePrimaryBinding.ts',
-    'src/modules/wizard-environments/settings.ts',
-    'src/modules/wizard-environments/contextPolicy.ts',
-    'src/modules/wizard-environments/environmentContext.service.ts',
-    'src/modules/wizard-environments/environmentStore.service.ts',
-    'src/modules/wizard-environments/environmentPreflight.service.ts',
-    'src/modules/wizard-environments/wizardEnvironmentWorkflow.service.ts',
-    'src/modules/wizard-environments/nativeEnvironment.adapter.ts'
+    'apps/bootstrapper/src/modules/project-workflow/previewSetup.ts',
+    'apps/bootstrapper/src/modules/project-workflow/systemBetaSetup.ts',
+    'apps/bootstrapper/src/modules/project-lifecycle/previewSettings.ts',
+    'apps/bootstrapper/src/modules/project-lifecycle/sourceTransfer.service.ts',
+    'apps/bootstrapper/src/modules/gitlab-provision/previewSetup.service.ts',
+    'apps/bootstrapper/src/modules/gitlab-provision/previewEvidence.ts',
+    'apps/bootstrapper/src/modules/project-lifecycle/previewProducers.ts',
+    'apps/bootstrapper/src/modules/project-lifecycle/adoptionSession.ts',
+    'apps/bootstrapper/src/modules/project-lifecycle/sourcePrimaryBinding.ts',
+    'apps/bootstrapper/src/modules/wizard-environments/settings.ts',
+    'apps/bootstrapper/src/modules/wizard-environments/contextPolicy.ts',
+    'apps/bootstrapper/src/modules/wizard-environments/environmentContext.service.ts',
+    'apps/bootstrapper/src/modules/wizard-environments/environmentStore.service.ts',
+    'apps/bootstrapper/src/modules/wizard-environments/environmentPreflight.service.ts',
+    'apps/bootstrapper/src/modules/wizard-environments/wizardEnvironmentWorkflow.service.ts',
+    'apps/bootstrapper/src/modules/wizard-environments/nativeEnvironment.adapter.ts'
   ]) {
     const extracted = messagesIn(filename);
     assert(extracted.length >= 2, 'No native public messages extracted from ' + filename);
@@ -49,9 +49,9 @@ try {
   }
   // Public API messages can move between native Nest modules without changing
   // the Wizard translation contract. Read their actual producers recursively.
-  const syncSources = fs.readdirSync(path.join(root, 'src/api'), {recursive: true})
+  const syncSources = fs.readdirSync(path.join(root, 'apps/bootstrapper/src/api'), {recursive: true})
     .filter(filename => filename.endsWith('.ts'))
-    .map(filename => 'src/api/' + filename);
+    .map(filename => 'apps/bootstrapper/src/api/' + filename);
   const api = syncSources.flatMap(messagesIn);
   for (const prefix of ['A GitLab upgrade is in progress.', 'A backup or recovery operation is in progress.',
     'Wait for the current platform operation to finish.', 'Development preview setup status is unavailable.']) {
@@ -59,7 +59,7 @@ try {
     assert(message, 'Native API fixture disappeared: ' + prefix);
     messages.add(message);
   }
-  const environments = fs.readFileSync(path.join(root, 'src/modules/wizard-environments/environmentPreflight.service.ts'), 'utf8');
+  const environments = fs.readFileSync(path.join(root, 'apps/bootstrapper/src/modules/wizard-environments/environmentPreflight.service.ts'), 'utf8');
   const dynamic = /throw new Error\(\s*'([^'\n]+)'\s*\+\s*name\s*\+\s*'([^'\n]+)'\s*,?\s*\)/.exec(environments);
   assert(dynamic, 'Native exact-host certificate diagnostic changed.');
   for (const name of ['review', 'beta']) messages.add(dynamic[1] + name + dynamic[2]);

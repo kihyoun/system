@@ -7,9 +7,10 @@ const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
 const crypto = require('node:crypto');
-const nativeBackup = require('../../dist/modules/storage/coordinatedBackup');
+const { readyFixture } = require('../shared/coordinated-backup-fixture');
+const nativeBackup = require('../../apps/bootstrapper/dist/modules/storage/coordinatedBackup');
 const {spawn} = require('node:child_process');
-const entry = process.env.SYNC_ENTRY || path.resolve(__dirname, '../../dist/api/index.js');
+const entry = process.env.SYNC_ENTRY || path.resolve(__dirname, '../../apps/bootstrapper/dist/api/index.js');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'operations-api-'));
 const state = path.join(root, 'state');
 fs.mkdirSync(state);
@@ -22,11 +23,9 @@ fs.mkdirSync(privateBackups, {mode: 0o700});
 const archiveDirectory = nativeBackup.directory(state, readyId);
 fs.mkdirSync(archiveDirectory, {mode: 0o700});
 const archive = path.join(archiveDirectory, 'bootstrapper.zip');
-// An actual empty ZIP, retained privately beneath the native hidden directory.
-const zip = Buffer.from('504b0506000000000000000000000000000000000000', 'hex');
+const { bytes: zip, status: readyBackup } = readyFixture(readyId);
 fs.writeFileSync(archive, zip, {mode: 0o600});
-const zipHash = crypto.createHash('sha256').update(zip).digest('hex');
-const readyBackup = {id: readyId, state: 'ready', configuration: {status: 'ready', sha256: zipHash}};
+const zipHash = readyBackup.configuration.sha256;
 nativeBackup.writeStatus(archiveDirectory, readyBackup);
 assert.equal(fs.statSync(privateBackups).mode & 0o777, 0o700);
 assert.equal(fs.statSync(archive).mode & 0o777, 0o600);
@@ -42,7 +41,7 @@ const code = `
   preview.preflightPreviewSetup = async () => { record('preflight'); return {state:'complete',previewHash:'fixture'}; };
   preview.applyPreviewSetup = () => { record('apply'); fs.mkdirSync(path.join(process.env.SYSTEM_CONFIG_DIR, '.storage-operation-lock')); return {id:'${id}',state:'running'}; };
   const backup = require(path.join(directory, 'operations/coordinatedBackupWorkflow'));
-  backup.startBackupWorkflow = () => { record('backup'); return {id:'${backupId}',state:'working'}; };
+  backup.startBackupWorkflow = (child, onFinished, protectedSeed) => { record(protectedSeed ? 'protected-backup' : 'backup'); return {id:'${backupId}',state:'working'}; };
   const nativeBackupStatus = backup.backupWorkflowStatus;
   backup.backupWorkflowStatus = id => id === '${backupId}' ? {id,state:'failed',phase:'harvest',error:'native-harvest-failed',configuration:{status:'unavailable'}} : nativeBackupStatus(id);
   // Download authorization, completion and checksum checks stay real.
@@ -78,9 +77,9 @@ function request(route, method = 'GET', token, body) {
     const routes = [
       ['/projects/wizard/preview-setup','GET'], ['/projects/wizard/preview-setup/preflight','POST'],
       ['/projects/wizard/preview-setup/apply','POST'], ['/command/backup','POST'],
-      ['/backup/' + backupId,'GET'], ['/backup/' + backupId + '/download','GET'],
+      ['/backup/latest','GET'], ['/backup/' + backupId,'GET'], ['/backup/' + backupId + '/download','GET'],
       ['/backup/' + readyId,'GET'], ['/backup/' + readyId + '/download','GET'],
-      ['/operations/credentials','GET'], ['/diagnostics','GET'],
+      ['/firewall/status','POST'], ['/operations/credentials','GET'], ['/diagnostics','GET'],
       ['/diagnostics/connection','POST'], ['/diagnostics/pull','POST']
     ];
     for (const [route, method] of routes) assert.equal((await request(route, method, undefined, method === 'POST' ? {} : undefined)).status, 401, route);
@@ -88,6 +87,10 @@ function request(route, method = 'GET', token, body) {
     const login = await request('/login','POST',undefined,{username:'fixture',password:'fixture-password'});
     const token = JSON.parse(login.body).accessToken;
     assert(token);
+    const protectedFirewall = await request('/firewall/status','POST',token,{});
+    assert.equal(protectedFirewall.status,409);
+    assert.equal(JSON.parse(protectedFirewall.body).code,'firewall-host-control-unavailable');
+    assert.equal((await request('/firewall/host-serve','POST',token,{})).status,404);
     const credentials = await request('/operations/credentials', 'GET', token);
     assert.equal(credentials.status,200);
     assert.equal(JSON.parse(credentials.body).readOnly,true);
@@ -105,7 +108,11 @@ function request(route, method = 'GET', token, body) {
     }
     assert.equal(fs.readFileSync(path.join(state,'calls'),'utf8'),'preflight\napply\n');
     fs.rmdirSync(path.join(state,'.storage-operation-lock'));
-    assert.equal((await request('/command/backup','POST',token,{})).status,202);
+    const latest = await request('/backup/latest','GET',token);
+    assert.equal(latest.headers['cache-control'], 'no-store');
+    assert.equal(JSON.parse(latest.body).operation.id, readyId);
+    assert.equal((await request('/command/backup','POST',token,{protectSeed:'true'})).status,400);
+    assert.equal((await request('/command/backup','POST',token,{protectSeed:true})).status,202);
     assert.equal((await request('/command/backup','POST',token,{})).status,409, 'asynchronous backup must hold the in-process guard before native lease acquisition');
     const failed = await request('/backup/' + backupId,'GET',token);
     assert.equal(failed.status,200);
@@ -144,7 +151,7 @@ function request(route, method = 'GET', token, body) {
     assert.equal((await request('/backup/' + readyId + '/download', 'GET', token)).status, 409,
       'A symlink must not turn the narrow dotfile exception into another file download');
     assert.deepEqual(fs.readFileSync(main),original,'reads and rejected operations changed saved configuration');
-    assert.equal(fs.readFileSync(path.join(state,'calls'),'utf8'),'preflight\napply\nbackup\n');
+    assert.equal(fs.readFileSync(path.join(state,'calls'),'utf8'),'preflight\napply\nprotected-backup\n');
     console.log('PASS: operational routes enforce authentication and shared leases; local job/status polling and native backup failures stay readable; completed private hidden-directory ZIPs download exactly while helper/hash/path/auth guards remain enforced.');
   } finally {
     child.kill(); await closed; fs.rmSync(root,{recursive:true,force:true});

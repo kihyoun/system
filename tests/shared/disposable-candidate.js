@@ -13,10 +13,21 @@ function ciIdentity(value) {
   const keys=['projectId','pipelineId','candidateJobId'];
   return value&&keys.every(key=>Number.isSafeInteger(value[key])&&value[key]>0)?Object.fromEntries(keys.map(key=>[key,value[key]])):undefined;
 }
-function exitDetails(error) {
+function retainedSource(value) {
+  if (value?.sourceLayout === undefined) return {};
+  try {
+    const {readSourceIdentity}=require('../../apps/bootstrapper/dist/modules/release/sourceIdentity');
+    const {sourceLayout,sourceTree,wizardSourceTree}=readSourceIdentity(value);
+    return {sourceLayout,sourceTree,wizardSourceTree};
+  } catch {
+    return {};
+  }
+}
+function exitDetails(error, stage) {
   return {
     ...(Number.isInteger(error.exitCode)&&error.exitCode>0&&error.exitCode<=255?{exitCode:error.exitCode}:{}),
-    ...(['ETIMEDOUT','ENOBUFS','ENOENT','EACCES'].includes(error.systemCode)?{systemCode:error.systemCode}:{})
+    ...(['ETIMEDOUT','ENOBUFS','ENOENT','EACCES'].includes(error.systemCode)?{systemCode:error.systemCode}:{}),
+    ...stageDiagnostics.fixtureCleanupDetails(error.fixtureCleanup,stage)
   };
 }
 function signature(text) {
@@ -115,17 +126,18 @@ class Candidate {
   constructor(spec, options={}) {
     signature(spec.example);
     if(spec.sourceRevision!==undefined&&!/^[a-f0-9]{40}$/.test(spec.sourceRevision))throw Error('invalid-candidate-source-revision');
+    if(spec.sourceLayout!==undefined&&!retainedSource(spec).sourceLayout)throw Error('invalid-candidate-source-layout');
     if(spec.readinessMilliseconds!==undefined && (!Number.isInteger(spec.readinessMilliseconds) || spec.readinessMilliseconds<1000 || spec.readinessMilliseconds>1200000)) throw new Error('invalid-readiness-budget');
     if (!/^[a-z0-9./:_-]+@sha256:[a-f0-9]{64}$/.test(spec.daemonImage || '')) throw new Error('digest-pinned-daemon-required');
-    const roles = ['candidate','wizard','gitlab','runner','nginx'];
+    const roles = options.cleanupOnly?['candidate']:['candidate','wizard','gitlab','runner','nginx'];
     if (!spec.images || Object.keys(spec.images).sort().join() !== roles.sort().join()) throw new Error('five-image-roles-required');
     for (const image of Object.values(spec.images)) {
-      if (!/^sha256:[a-f0-9]{64}$/.test(image.id || '') || !path.isAbsolute(image.archive || '')) throw new Error('invalid-image-input');
+      if (!/^sha256:[a-f0-9]{64}$/.test(image?.id || '') || !path.isAbsolute(image?.archive || '')) throw new Error('invalid-image-input');
     }
     for(const [role,image] of Object.entries(spec.supportImages || {})) {
       if(!['helper','previousGitlab','previousRunner','previousHelper','previousController','previousWizard','proxy'].includes(role) || !/^sha256:[a-f0-9]{64}$/.test(image.id || '') || !path.isAbsolute(image.archive || '')) throw new Error('invalid-support-image');
     }
-    this.spec=spec; this.exec=options.docker || docker;
+    this.spec=spec; this.exec=options.docker || docker;this.cleanupOnly=options.cleanupOnly===true;
     this.request=options.request || ((url,requestOptions)=>{
       const selected=new URL(url);
       if(spec.guidedPreviewAcceptance===true&&selected.protocol==='https:') {
@@ -140,6 +152,7 @@ class Candidate {
     });
     this.sleep=options.sleep || (ms=>new Promise(resolve=>setTimeout(resolve,ms)));
     this.now=options.now || Date.now;
+    this.cleanupKind=options.cleanupKind||'platform-daemon';
     this.id=crypto.randomBytes(12).toString('hex'); this.name='system-candidate-'+this.id;
     this.resources=[]; this.canceled=false; this.startedAt=this.now();
     const guidedBudget=spec.publicUpgrade?360*60000:4500000;
@@ -189,7 +202,7 @@ class Candidate {
     if(['system-beta-native-stop','guided-preview-native-review-stop','guided-preview-native-beta-stop','guided-preview-production-retained','guided-preview-temporary-credential-revoked'].includes(name))this.cleanupDeadline=start+180000;
     this.progress?.({name,status:'started'});
     try { const value=await action(); const result={name,status:'passed',milliseconds:this.now()-start}; this.results.push(result); this.checkpoint(this); this.progress?.(result); return value; }
-    catch(error) { const result={name,status:'failed',milliseconds:this.now()-start,reason:stageDiagnostics.failureReason(error.message),...exitDetails(error)}; this.results.push(result); this.checkpoint(this); this.progress?.(result); throw error; }
+    catch(error) { const result={name,status:'failed',milliseconds:this.now()-start,reason:stageDiagnostics.failureReason(error.message),...exitDetails(error,name)}; this.results.push(result); this.checkpoint(this); this.progress?.(result); throw error; }
     finally {this.cleanupDeadline=previousCleanup;}
   }
 
@@ -213,12 +226,28 @@ class Candidate {
     // occur after creation succeeds but before its ID reaches this process.
     const resource={kind,id:null,name:this.name};
     this.resources.push(resource); this.checkpoint(this);
+    const owner=ciIdentity(this.spec.ciIdentity);
+    const env=process.env;
+    const labelAt=args.indexOf('--label');
+    if(owner&&String(owner.projectId)===env.CI_PROJECT_ID&&String(owner.candidateJobId)===env.CI_JOB_ID&&
+      String(owner.pipelineId)===env.CI_PIPELINE_ID&&labelAt>=0){
+      const {cleanupAuthorityLabelArgs}=require('../../apps/bootstrapper/dist/modules/cleanup/dockerOwnership');
+      args=[...args.slice(0,labelAt),
+        ...cleanupAuthorityLabelArgs(env),
+        '--label','org.system-bootstrapper.test-project='+owner.projectId,
+        '--label','org.system-bootstrapper.test-job='+owner.candidateJobId,
+        '--label','org.system-bootstrapper.test-kind='+this.cleanupKind,
+        ...args.slice(labelAt)];
+    }
     const id=await this.call(args);
     if(kind==='volume' ? id!==this.name : !/^[a-f0-9]{64}$/.test(id)) throw new Error('invalid-created-resource-id');
     resource.id=id; this.checkpoint(this); return id;
   }
 
   async start() {
+    const cleanupProof=this.spec.cleanupImages&&!this.spec.restore?require('../e2e/cleanup-native'):undefined;
+    const freshQuickstart=require('../e2e/fresh-quickstart');
+    const rehearseFresh=!this.cleanupOnly&&freshQuickstart.selected(this.spec);
     await this.stage('private-daemon',async()=>{
       const network=await this.create('network',['network','create',...(this.spec.guidedPreviewAcceptance===true?[]:['--internal']),'--label',LABEL+'='+this.id,this.name]);
       const volume=await this.create('volume',['volume','create','--label',LABEL+'='+this.id,this.name]);
@@ -229,7 +258,9 @@ class Candidate {
         '--mount','type=volume,source='+volume+',target=/var/lib/docker',...backupMount,
         '--add-host','registry.candidate.test:127.0.0.1','--add-host','gitlab.candidate.test:127.0.0.1',
         '--env','DOCKER_TLS_CERTDIR=',this.spec.daemonImage,'dockerd','--host=unix:///var/run/docker.sock',
-        '--insecure-registry','registry.candidate.test','--insecure-registry','registry.candidate.test:5050']);
+        ...(rehearseFresh?['--registry-mirror='+freshQuickstart.mirror]:[]),
+        '--insecure-registry','registry.candidate.test','--insecure-registry','registry.candidate.test:5050',
+        ...(cleanupProof?['--label='+cleanupProof.marker+'='+this.id]:[])]);
       await this.call(['start',this.daemon]);
       await this.wait(async()=>{await this.inner(['info','--format','{{.ID}}']);return true;},90000);
       // All HTTP probes execute inside the owned daemon; publish no outer port.
@@ -260,6 +291,16 @@ class Candidate {
         await this.inner(['tag',this.spec.supportImages.previousHelper.id,'candidate-helper:under-test']);
       }
     });
+    if(cleanupProof)await this.stage('cleanup-native-controlled-growth',()=>cleanupProof.run(this));
+    if(this.cleanupOnly)return;
+    if(this.spec.firewallVerifier&&!this.spec.restore){
+      const firewall=require('../e2e/firewall-native');
+      await this.stage('firewall-native-private-ingress',()=>firewall.run(this));
+      await this.stage('firewall-native-host-reboot',()=>firewall.runHost(this));
+    }
+    if(rehearseFresh)await this.stage('fresh-quickstart-prebuilt-first-access',async()=>{
+      this.evidence.freshQuickstart=await freshQuickstart.run(this);
+    });
     await this.stage('bootstrap',async()=>{
       if(this.spec.restore)return require('../e2e/recovery').bootstrapRestore(this);
       let config=configuration(this.spec.example,this.secrets);
@@ -277,7 +318,18 @@ class Candidate {
         await this.inner(['volume','create','--driver','local','--opt','type=none','--opt','o=bind',
           '--opt','device='+base+'/'+directory,'system_'+name]);
       }
+      // This fixture creates the Controller directly. Match its ordinary
+      // Compose role while keeping the disposable run's separate owner label.
+      const observation=require('../e2e/operational-cli');
+      const controllerLabels=observation.selected(this.spec)?[
+        '--label',LABEL+'='+this.id,
+        '--label','com.docker.compose.project=system',
+        '--label','com.docker.compose.service=bootstrapper',
+        '--label','com.docker.compose.container-number=1',
+        '--label','com.docker.compose.oneoff=False',
+      ]:[];
       const args=['create','--name','system_bootstrapper_1','--restart','always','--env','PERSISTENCE_MODE=local',
+        ...controllerLabels,
         '--env','SEED_DIR='+require('../e2e/local-storage').SEED,'--env','SEED_MOUNT='+require('../e2e/local-storage').MOUNT,
         '--env','PERSISTENT_MOUNT=/','--env','PERSISTENT_DIR='+base,'--env','SYSTEM_CONFIG_DIR=/state','--env','COMPOSE_COMPATIBILITY=1',
         '--env','GITLAB_IMAGE=candidate-gitlab:under-test','--env','GITLAB_RUNNER_IMAGE=candidate-runner:under-test',
@@ -367,6 +419,12 @@ class Candidate {
         await this.inner(['exec','runner_docker_1','gitlab-runner','verify']);return true;
       },this.spec.readinessMilliseconds||600000);
     });
+    const observation=require('../e2e/operational-cli');
+    if(observation.selected(this.spec)){
+      await this.stage(observation.stage,async()=>{
+        this.evidence.operationalCliObservation=await observation.verify(this);
+      });
+    }
     if(this.spec.recoveryAcceptance===true&&this.spec.restore){
       await this.stage('recovery-retained-runner-identity',async()=>{
         const expected=this.spec.restore.expected;
@@ -432,7 +490,7 @@ delivery-gate:
           return ['failed','canceled','skipped','success'].includes(pipeline.status);
         },300000);
         const jobs=await this.api('/projects/'+project.id+'/pipelines/'+pipeline.id+'/jobs',token);
-        this.evidence={projectId:project.id,pipelineId:pipeline.id,pipelineStatus:pipeline.status,jobs:jobs.map(job=>({id:job.id,name:job.name,status:job.status,failureReason:job.failure_reason,runnerId:job.runner?.id,duration:job.duration,queuedSeconds:job.queued_duration,startedAt:job.started_at,finishedAt:job.finished_at}))};
+        this.evidence={...this.evidence,projectId:project.id,pipelineId:pipeline.id,pipelineStatus:pipeline.status,jobs:jobs.map(job=>({id:job.id,name:job.name,status:job.status,failureReason:job.failure_reason,runnerId:job.runner?.id,duration:job.duration,queuedSeconds:job.queued_duration,startedAt:job.started_at,finishedAt:job.finished_at}))};
         if(pipeline.status!=='success') {
           for(const job of jobs.filter(item=>item.status==='failed')) {
             let diagnostics;
@@ -446,7 +504,7 @@ delivery-gate:
         const proof=jobs.find(job=>job.name==='registry-round-trip');
         const artifact=await this.api('/projects/'+project.id+'/jobs/'+proof.id+'/artifacts/proof.txt',token);
         if(artifact!=='candidate-registry-ok')throw new Error('candidate-artifact-mismatch');
-        this.evidence={projectId:project.id,pipelineId:pipeline.id,jobs:jobs.map(job=>({id:job.id,name:job.name,status:job.status,runnerId:job.runner.id,duration:job.duration,queuedSeconds:job.queued_duration,startedAt:job.started_at,finishedAt:job.finished_at}))};
+        this.evidence={...this.evidence,projectId:project.id,pipelineId:pipeline.id,jobs:jobs.map(job=>({id:job.id,name:job.name,status:job.status,runnerId:job.runner.id,duration:job.duration,queuedSeconds:job.queued_duration,startedAt:job.started_at,finishedAt:job.finished_at}))};
       });
       await this.stage('deliberate-failure-blocks-delivery',async()=>{
         const content=`stages: [verify, deliver]
@@ -572,9 +630,13 @@ delivery-must-not-run:
     prepareReportDirectory(directory,io,platform);
     const safe={runId:this.id,startedAt:this.startedAt===undefined?undefined:new Date(this.startedAt).toISOString(),results:this.results,resources:this.resources,
       images:this.spec?.images ? Object.fromEntries(Object.entries(this.spec.images).map(([role,image])=>[role,image.id])) : undefined,
-      ...(this.spec?.sourceLayout==='system-monorepo-v1'?{sourceLayout:this.spec.sourceLayout,sourceTree:this.spec.sourceTree,wizardSourceTree:this.spec.wizardSourceTree}:{}),
+      ...retainedSource(this.spec),
       daemonImage:this.spec?.daemonImage,sourceRevision:this.spec?.sourceRevision,ciIdentity:ciIdentity(this.spec?.ciIdentity),guidedPreviewReceipt:this.guidedPreviewReceipt,evidence:this.evidence,fullAcceptance:this.spec?.fullAcceptance===true,
-      acceptance:this.spec?.fullAcceptance===true?'explicit-private-platform-scenarios; see individual stage outcomes':'lifecycle-and-http-smoke-only'};
+      acceptance:this.cleanupOnly?'private-daemon-cleanup-only':this.spec?.fullAcceptance===true?'explicit-private-platform-scenarios; see individual stage outcomes':'lifecycle-and-http-smoke-only'};
+    if(safe.evidence?.publicUpgrade) {
+      const {sanitizePublicUpgradeEvidence}=require('../../apps/bootstrapper/dist/modules/release/publicUpgradeEvidence');
+      safe.evidence={...safe.evidence,publicUpgrade:sanitizePublicUpgradeEvidence(safe.evidence.publicUpgrade)};
+    }
     atomicReplace(path.join(directory,'results.json'),JSON.stringify(safe,null,2),io,platform);
     atomicReplace(path.join(directory,'junit.xml'),'<?xml version="1.0"?><testsuite name="disposable-candidate" tests="'+this.results.length+'" failures="'+this.results.filter(x=>x.status==='failed').length+'">'+this.results.map(x=>'<testcase name="'+x.name+'">'+(x.status==='failed'?'<failure message="stage failed; inspect sanitized JSON"/>':'')+'</testcase>').join('')+'</testsuite>',io,platform);
   }
@@ -594,10 +656,34 @@ function recover(report,exec=docker) {
     .map(item=>({name:item.name,status:item.status,
       ...(Number.isFinite(item.milliseconds)&&item.milliseconds>=0?{milliseconds:item.milliseconds}:{}),
       ...(item.status==='failed'&&item.reason!==undefined?{reason:stageDiagnostics.failureReason(item.reason)}:{}),
-      ...(item.status==='failed'?exitDetails(item):{})}));
+      ...(item.status==='failed'?exitDetails(item,item.name):{})}));
   const images=Object.fromEntries(Object.entries(report.images||{}).filter(([role,id])=>
     ['candidate','wizard','gitlab','runner','nginx'].includes(role)&&/^sha256:[a-f0-9]{64}$/.test(id)).map(([role,id])=>[role,{id}]));
   const evidence={};
+  if(report.evidence?.firewallNative){
+    const proof=require('../e2e/firewall-native').sanitize(report.evidence.firewallNative);
+    if(proof)evidence.firewallNative=proof;
+  }
+  if(report.evidence?.firewallHost){
+    const proof=require('../e2e/firewall-native').sanitizeHost(report.evidence.firewallHost);
+    if(proof)evidence.firewallHost=proof;
+  }
+  if(report.evidence?.cleanupNative){const clean=require('../e2e/cleanup-native').sanitize(report.evidence.cleanupNative);if(clean)evidence.cleanupNative=clean;}
+  if(report.evidence?.freshQuickstart){
+    const proof=require('../e2e/fresh-quickstart').sanitize(report.evidence.freshQuickstart);
+    if(proof?.runId===report.runId)evidence.freshQuickstart=proof;
+  }
+  if(report.evidence?.operationalCliObservation){
+    const {readOperationalCliEvidence}=require('../../apps/bootstrapper/dist/modules/release/operationalCliEvidence');
+    const proof=readOperationalCliEvidence(report.evidence.operationalCliObservation);
+    if(proof?.runId===report.runId)evidence.operationalCliObservation=proof;
+  }
+  if(report.evidence?.routedMetadata){
+    const {readRoutedMetadataEvidence}=require('../../apps/bootstrapper/dist/modules/release/routedMetadataEvidence');
+    const proof=readRoutedMetadataEvidence(report.evidence.routedMetadata);
+    if(proof?.runId===report.runId)evidence.routedMetadata=proof;
+  }
+  if(report.evidence?.backupObserverDisconnectVerified===true)evidence.backupObserverDisconnectVerified=true;
   for(const key of ['projectId','pipelineId','failurePipelineId']) if(Number.isInteger(report.evidence?.[key])&&report.evidence[key]>0)evidence[key]=report.evidence[key];
   if(['success','failed','skipped','canceled'].includes(report.evidence?.pipelineStatus))evidence.pipelineStatus=report.evidence.pipelineStatus;
   if(Array.isArray(report.evidence?.jobs)) evidence.jobs=report.evidence.jobs.filter(job=>
@@ -608,23 +694,54 @@ function recover(report,exec=docker) {
       ...(Number.isFinite(job.queuedSeconds)?{queuedSeconds:job.queuedSeconds}:{}),
       ...(jobDiagnostics.sanitize(job.diagnostics)?{diagnostics:jobDiagnostics.sanitize(job.diagnostics)}:{})}));
   if(report.evidence?.recovery) {
-    const recovery={};if(/^[a-f0-9]{24}$/.test(report.evidence.recovery.runId||''))recovery.runId=report.evidence.recovery.runId;
-    for(const key of ['backupOnly','originalHostRemoved','syntheticTlsVerified','acmeRenewalVerified','privateWizardPinVerified','mergeRequestRecoveryVerified','guidedBindingRestored'])if(typeof report.evidence.recovery[key]==='boolean')recovery[key]=report.evidence.recovery[key];
+    const source=report.evidence.recovery,recovery={};
+    if(typeof source.runId==='string'&&/^[a-f0-9]{24}$/.test(source.runId))recovery.runId=source.runId;
+    for(const key of ['originalProjectId','pipelineId','jobId']) {
+      if(Number.isSafeInteger(source[key])&&source[key]>0)recovery[key]=source[key];
+    }
+    for(const key of ['backupOnly','originalHostRemoved','originalRegistryPreserved','syntheticTlsVerified','acmeRenewalVerified',
+      'privateWizardPinVerified','mergeRequestRecoveryVerified','guidedBindingRestored','localLiveVerified',
+      'externalSeedRestored','backupDetached','applicationAliasesVerified']) {
+      if(typeof source[key]==='boolean')recovery[key]=source[key];
+    }
     if(Object.keys(recovery).length)evidence.recovery=recovery;
+  }
+  if(report.evidence?.selectedRestore){
+    const selected=require('../../apps/bootstrapper/dist/modules/release/storageMigrationEvidence').selectedRestoreEvidence(report.evidence.selectedRestore);
+    if(selected)evidence.selectedRestore=selected;
   }
   if(report.evidence?.storage){
     const storage={};for(const key of ['localLiveVerified','externalSeedRestored','backupDetached','missingBackupGuardVerified','globalLeaseVerified','invalidRestoreGuardVerified'])
       if(typeof report.evidence.storage[key]==='boolean')storage[key]=report.evidence.storage[key];
     if(Object.keys(storage).length)evidence.storage=storage;
   }
-  if(report.evidence?.guidedPreview){const clean=require('../../dist/modules/release/guidedPreviewEvidence').sanitize(report.evidence.guidedPreview);if(clean)evidence.guidedPreview=clean;}
+  if(report.evidence?.guidedPreview){const clean=require('../../apps/bootstrapper/dist/modules/release/guidedPreviewEvidence').sanitize(report.evidence.guidedPreview);if(clean)evidence.guidedPreview=clean;}
   if(report.evidence?.gitlabUpgrade){const clean=require('../e2e/gitlab-upgrade').sanitizeEvidence(report.evidence.gitlabUpgrade);if(clean)evidence.gitlabUpgrade=clean;}
+  if(report.evidence?.publicUpgrade){
+    const clean=require('../../apps/bootstrapper/dist/modules/release/publicUpgradeEvidence').sanitizePublicUpgradeEvidence(report.evidence.publicUpgrade);
+    if(clean)evidence.publicUpgrade=clean;
+  }
+  const prebuiltLayout=report.evidence?.prebuiltLayout;
+  if(prebuiltLayout?.releasedLayoutRefused===true && prebuiltLayout.freshSelectionVerified===true &&
+    prebuiltLayout.checkoutHydrated===true && /^[a-f0-9]{64}$/.test(prebuiltLayout.packageSha256||'') &&
+    /^[a-f0-9]{40}$/.test(prebuiltLayout.sourceRevision||'') &&
+    ['pipelineId','packageJobId'].every(key=>Number.isSafeInteger(prebuiltLayout[key])&&prebuiltLayout[key]>0)) {
+    evidence.prebuiltLayout={releasedLayoutRefused:true,freshSelectionVerified:true,checkoutHydrated:true,
+      packageSha256:prebuiltLayout.packageSha256,sourceRevision:prebuiltLayout.sourceRevision,
+      pipelineId:prebuiltLayout.pipelineId,packageJobId:prebuiltLayout.packageJobId};
+  }
   if(report.evidence?.gitlabUpgradeFailure){const clean=require('../e2e/public-upgrade').sanitizeGitlabFailure(report.evidence.gitlabUpgradeFailure);if(clean)evidence.gitlabUpgradeFailure=clean;}
-  Object.assign(instance,{id:report.runId,name,resources:report.resources,results,exec,
+  let guidedPreviewReceipt;
+  if(report.guidedPreviewReceipt!==undefined){
+    const {createPublicationRuntime,readPublicationProfile}=require('../../apps/bootstrapper/dist/modules/release/publicationRuntime');
+    const profile=readPublicationProfile(path.resolve(__dirname,'../..'));
+    guidedPreviewReceipt=createPublicationRuntime(profile).evidence.sanitizeGuidedReceipt(report.guidedPreviewReceipt);
+  }
+  Object.assign(instance,{id:report.runId,name,resources:report.resources,results,exec,cleanupOnly:report.acceptance==='private-daemon-cleanup-only',
     startedAt:typeof report.startedAt==='string'&&Number.isFinite(Date.parse(report.startedAt))?Date.parse(report.startedAt):undefined,
     evidence:Object.keys(evidence).length?evidence:undefined,
-    guidedPreviewReceipt:require('../../dist/modules/release/publicationRuntime').createPublicationRuntime(require('../../config/gitlab/security-release.json')).evidence.sanitizeGuidedReceipt(report.guidedPreviewReceipt),
-    spec:{images,...(report.sourceLayout==='system-monorepo-v1'?{sourceLayout:report.sourceLayout,sourceTree:/^[a-f0-9]{40}$/.test(report.sourceTree||'')?report.sourceTree:undefined,wizardSourceTree:/^[a-f0-9]{40}$/.test(report.wizardSourceTree||'')?report.wizardSourceTree:undefined}:{}),ciIdentity:ciIdentity(report.ciIdentity),sourceRevision:/^[a-f0-9]{40}$/.test(report.sourceRevision||'')?report.sourceRevision:undefined,daemonImage:/^[a-z0-9./:_-]+@sha256:[a-f0-9]{64}$/.test(report.daemonImage||'')?report.daemonImage:undefined,fullAcceptance:report.fullAcceptance===true}});
+    guidedPreviewReceipt,
+    spec:{images,...retainedSource(report),ciIdentity:ciIdentity(report.ciIdentity),sourceRevision:/^[a-f0-9]{40}$/.test(report.sourceRevision||'')?report.sourceRevision:undefined,daemonImage:/^[a-z0-9./:_-]+@sha256:[a-f0-9]{64}$/.test(report.daemonImage||'')?report.daemonImage:undefined,fullAcceptance:report.fullAcceptance===true}});
   return instance;
 }
 module.exports={Candidate,configuration,signature,configurationValues,recover,atomicReplace,LABEL};

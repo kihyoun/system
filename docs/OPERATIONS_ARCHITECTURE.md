@@ -1,6 +1,6 @@
 # Operation boundaries and recovery
 
-The root package contains one shared TypeScript/Nest application. HTTP and CLI
+The Bootstrapper package contains one shared TypeScript/Nest application. HTTP and CLI
 adapters invoke the same capability services; they do not implement parallel workflows.
 The public npm CLI exposes installation, storage, lifecycle, accepted promotion
 and release recovery commands. Quickstart installs the named `system-bootstrapper` command. A configured host
@@ -10,6 +10,8 @@ Sync authenticates its HTTP callers on port `8071` and delegates through the sam
 services. A standalone Nest context alone grants no authority
 and performs no deployment. Prepare the pinned Node runtime, compiled code and
 dependencies [before host operations](../Prepare-Host.md#prepare-the-host-operations-runtime).
+
+The [native process lifecycle](operations/process-lifecycle.md) describes process ownership, observation, cancellation, deadline categories and recovery evidence. The [CI cleanup guide](operations/cleanup.md) covers the shared project lease, resource inventory, release retention and capacity checks.
 
 ## Entry points and execution authority
 
@@ -22,8 +24,12 @@ explicit protected job identities and scoped publisher credentials.
 | Capability and service | CLI command and callers | Authority and persistent ownership | Native work and failure/recovery boundary |
 | --- | --- | --- | --- |
 | Host startup: `HostLifecycleModule`, `HostLifecycleService`, `HostPersistenceService` | `system-bootstrapper start/stop/persistence`; host operators and installation/recovery tools | Root on the selected host; private persistence/release selectors; live-data `configuration` directory and existing storage/upgrade startup barriers | Docker/Compose, `findmnt`, filesystem probes and literal-assignment configuration loading. Refuse missing/misdirected volumes and unfinished operations. Retained release selectors disable source builds. Stop requests controller shutdown before Compose teardown. |
+| Service observation: `ServiceObservationModule` and `ServiceObservationService` | `system-bootstrapper status/logs`; operators before or after configuration and during outages | Local Docker access. Exact platform role names and Compose identities. Runner managers also require the local daemon bind | Bounded Docker inspection and log snapshots through the native process adapter. Logs use the observed immutable container ID and read back its role before publishing timestamps, severity and recognized event summaries. |
 | Accepted installation and host storage: `HostModule`, `HostInstallService`, `HostStorageService` | `system-bootstrapper install/harvest/restore`; host operators | Root, explicit reviewed checkout, accepted image pair and private persistence selector; host initialization flock, installation receipt and `.release-images.env` | Git and Docker/image inspection; storage enters the accepted controller helper with an explicit host mount. Refuse existing data for fresh install and ambiguous source/image identities; check-only performs preflight, not a backup. |
 | Controller storage: `StorageModule`, `StorageService` | `system-bootstrapper storage` and `seed-manifest`; Sync `/command/harvest`, `/command/seed`, `/command/backup` and status/download routes | Controller/helper Docker access and explicit live/Seed mounts; shared `.storage-operation-lock`, environment/certificate exclusion, helper/image identity, completed Seed manifest and configuration association | Docker, rsync and filesystem checks. Harvest requires a clean stop, checksummed durable publication and a selected completed snapshot; restore checks fresh destinations and matching image/Seed. Uncertain copy/startup retains barriers and incomplete-restore evidence. Configuration ZIP remains a separate recovery input. |
+| External backup: `BackupTransferModule`, `BackupTransferService` | `system-bootstrapper backup sync` and selector-bound SSH `backup-receiver serve` | The sender holds the selected Seed-medium lease. The receiver checks its separate mounted filesystem and catalog identity. | Restricted SSH and rsync transfer a verified pair. The receiver verifies the Seed and ZIP before publishing the generation. See [external backup](EXTERNAL_BACKUP.md). |
+| Restore rehearsal: `RestoreRehearsalModule`, `RestoreRehearsalService` | `system-bootstrapper backup verify-restore` on a dedicated recovery host | Exact ZIP, pair descriptor, physical Seed and preloaded GitLab image. The rehearsal uses a separate private workspace. | A network-isolated GitLab clone uses fresh copies of the restored data. It verifies readiness, database state and an optional repository commit. See [restore rehearsal](RESTORE_REHEARSAL.md). |
+| Host firewall: `FirewallModule`, `FirewallService` | `system-bootstrapper firewall` and the authenticated Wizard through the private host control socket | Offline policy verification accepts an explicit file. Live administration selects root-owned persistent firewall state and protects the invoking SSH route. | nftables, UFW and scoped Fail2Ban run under host systemd supervision. Preserve unrelated policy and review the supported legacy migration separately. See [host firewall](operations/firewall.md). |
 | Configuration Push: `ConfigurationModule`, `ConfigurationService` | `system-bootstrapper configuration push`; Sync `/config/zip`, with `/config/impact` review | Authenticated controller operation; routing flock, durable storage/startup and Wizard environment barriers; server-owned receipt and exact main/project bytes | Bounded unzip/rsync and direct routing service call. Validate archive, aliases and optional impact fingerprint before replacement. Failed apply restores saved inputs; uncertain completion or failed rollback keeps barriers. Parent restore reuse requires its exact existing owner. |
 | Controller/runner lifecycle: `LifecycleModule`, `LifecycleService`, `RunnerLifecycleService` | `system-bootstrapper lifecycle`; controller startup, Sync restart/runner commands and upgrade guardian | Controller Docker/state access; persistent startup lease, runner registration flock and saved runner identities. Inherited startup/upgrade tokens must match recorded ownership | Compose, shared GitLab API credential/provisioning services and prebuilt Sync. Runner failure leaves management available; image-recovery failure blocks later writers. Sync has no wall-clock deadline. Cancellation owns child groups; verified upgrade children stay in the journaled parent group. Partial shutdown is failure, not success. |
 | Routing: `ProjectsRoutingModule`, `ProjectsRoutingService` | `system-bootstrapper projects-routing`; Push, lifecycle and deployment callers | Controller Docker access; saved aliases, owned environment fragments, routing flock and generation-specific proxy state | Compose, template files and container-side NGINX validation/reload. Targeted application changes preserve proxy generations. Failed reload restores prior templates/address records; recovery routing exposes only the declared recovery services. |
@@ -61,7 +67,7 @@ never arbitrary shell or source execution. Consult the
 
 ## Bootstrap, native dependencies and supervision boundaries
 
-- **Before Node exists:** `tools/quickstart/quickstart.sh` prepares the pinned,
+- **Before Node exists:** `infrastructure/quickstart/quickstart.sh` prepares the pinned,
   checksum-verified Node runtime and verifies the tested bundled npm CLI tarball.
   It installs that artifact offline with lifecycle scripts disabled, then delegates
   host setup to Nest. Source developers prepare dependencies/builds before
@@ -75,7 +81,7 @@ never arbitrary shell or source execution. Consult the
 - **GitLab authentication transition:** the initial temporary administrator token
   requires a minimal Rails invocation inside GitLab. Native services own token
   lifecycle and subsequent provisioning orchestration. The sole owned Ruby
-  exception is `tools/gitlab/bootstrap-token.rb`; native API and embedded PostgreSQL
+  exception is `infrastructure/gitlab/bootstrap-token.rb`; native API and embedded PostgreSQL
   adapters handle later provisioning and inspection.
   Literal configuration readers never execute shell expansions. Direct upstream
   image entrypoints remain dependency interfaces, including NGINX template
@@ -89,12 +95,12 @@ never arbitrary shell or source execution. Consult the
   documentation tools act during builds/CI. Reserved `wizard-build` recipes,
   hashes and cleanup generations identify installed user projects. Replacing
   their exact bytes with runtime-dependent wrappers would break adoption and
-  compatibility. New monorepo source is ordinary `wizard/`; old gitlink receipts
+  compatibility. New monorepo source is ordinary `apps/wizard/`; old gitlink receipts
   remain separate commit identities.
 - **Offline documentation:** `DocumentationModule` exports the shared
   `DocumentationExportService`. The `system-bootstrapper docs export [--check]`
   authoring command bundles complete Markdown and local images using
-  `docs/wizard-docs-catalog.json`. Build the pinned root package first. Existing Docs component acceptance
+  `docs/wizard-docs-catalog.json`. Build the pinned Bootstrapper package first. Existing Docs component acceptance
   checks the native exporter and complete translated chapter sources.
 
 ## Verification map

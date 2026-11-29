@@ -97,7 +97,7 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^containers/controller/Dockerfile$/"
+        "/^apps/bootstrapper/Dockerfile\\.controller$/"
       ],
       "matchStrings": [
         "ARG IMAGE=(?<depName>node):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
@@ -108,7 +108,7 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^src/modules/lifecycle/runner\\.service\\.ts$/"
+        "/^apps/bootstrapper/src/modules/lifecycle/runner\\.service\\.ts$/"
       ],
       "matchStrings": [
         "'(?<depName>docker):(?<currentValue>[^@'\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})'"

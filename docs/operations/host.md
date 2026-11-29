@@ -9,7 +9,7 @@ native entry point with source builds disabled. An accepted image pair must come
 from one candidate job; both classic Docker and containerd image identities are
 checked against the accepted manifest/config evidence.
 
-New source receipts use `sourceLayout: system-monorepo-v1`, `sourceCommit` for the
+New source receipts use `sourceLayout: system-monorepo-v2`, `sourceCommit` for the
 System commit and `wizardSourceTree` for the Wizard tree. Historical receipts keep
 `wizardSourceRevision` as a separate commit. Mixed source layouts are rejected.
 The existing installation receipt schema and statuses are retained.
@@ -19,11 +19,11 @@ same compiled implementation through a standalone Nest context. Native CLI
 handlers validate flags and delegate to shared services; source/image acceptance,
 preflight, backup polling, update and recovery all remain TypeScript operations.
 
-Prepare the supported Node runtime and compiled root backend package before offline
+Prepare the supported Node runtime and compiled Bootstrapper package before offline
 maintenance. Maintenance commands never install packages or compile sources.
 Fresh Quickstart prepares pinned Node through its isolated nvm installation and
 installs the verified bundled CLI tarball from that accepted release offline. Manual release
-hosts use `tools/quickstart/quickstart.sh --runtime-only vMAJOR.MINOR.PATCH`; the retained absolute Node path
+hosts use `infrastructure/quickstart/quickstart.sh --runtime-only vMAJOR.MINOR.PATCH`; the retained absolute Node path
 and installed package support recovery without npm or network access. Developers
 can build from the repository root and run
 `node --test tests/operations/host-install.test.cjs` from the repository root.
@@ -56,15 +56,22 @@ public digests from the accepted manifest. Docker's native compressed-archive
 reader streams `load --input` directly, avoiding an intermediate uncompressed
 file or a separate gzip child. Its 900-second load bound never exceeds a supplied
 remaining operation deadline. A failed load cannot proceed to tagging. The native recovery CLI invokes these same services.
-`RecoveryArchiveService.save` streams the selected immutable controller image ID
-through gzip into an exclusive private file. It publishes the archive only after
-the export process succeeds and the file has been synced, then returns its size,
-checksum and source identity. Cancellation or export failure terminates and reaps
-the Docker client before removing its temporary file. Existing archives are never
-overwritten. The caller holds the same maintenance lease through archive export
-and manifest publication; the export itself does not stop services or publish a
-recovery manifest. Its focused failure and cancellation coverage shares
-`tests/operations/host-recovery-images.test.cjs` with image restoration.
+`RecoveryArchiveService.save` streams the selected immutable image ID through
+gzip into an exclusive private file. It verifies and syncs the compressed bytes
+before linking the completed archive and syncing its directory. The returned
+record includes its compressed length, checksum and source identity. Existing
+archives keep their prior names and bytes.
+
+The Docker client uses the shared process-group owner, which reports caller
+cancellation, the five-minute export deadline and native failures separately.
+The archive path attempts descriptor close and removal of its private temporary
+name independently. If settlement is uncertain, the attempt returns a failure and
+cannot publish a recovery manifest. Docker image export is read-only and the
+stopped byte stream has no access to the saved service configuration. Recovery
+export holds the maintenance lease through archive and manifest publication.
+Public upgrade records an archive failure in its reviewed recovery directory
+before the paired mutation stage. The focused tests cover these outcomes through
+`tests/operations/host-recovery-images.test.cjs`.
 `ControllerRollbackSequenceService` owns the lease-held paired rollback sequence,
 including selector restoration, stopped-controller recovery and final receipt.
 

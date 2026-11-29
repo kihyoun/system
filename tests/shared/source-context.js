@@ -5,15 +5,16 @@ const os = require('os');
 const path = require('path');
 const {execFileSync} = require('child_process');
 const crypto = require('crypto');
-const {publicPackagePayload} = require('../../dist/common/publicPayload');
-const {pack} = require('../../dist/modules/source-preparation/wizardSource.service');
-const {CommittedContextService} = require('../../dist/modules/ci/committedContext.service');
-const {NativeContextProcess} = require('../../dist/modules/ci/contextProcess');
-const {WizardSourceService} = require('../../dist/modules/source-preparation/wizardSource.service');
+const {sourceResourcePath}=require('../../apps/bootstrapper/dist/common/runtime/checkoutLayout');
+const {publicPackagePayload} = require('../../apps/bootstrapper/dist/common/publicPayload');
+const {pack} = require('../../apps/bootstrapper/dist/modules/source-preparation/wizardSource.service');
+const {CommittedContextService} = require('../../apps/bootstrapper/dist/modules/ci/committedContext.service');
+const {NativeContextProcess} = require('../../apps/bootstrapper/dist/modules/ci/contextProcess');
+const {WizardSourceService} = require('../../apps/bootstrapper/dist/modules/source-preparation/wizardSource.service');
 const committedContext = new CommittedContextService(new NativeContextProcess(), new WizardSourceService());
-const {ContextPreparationService} = require('../../dist/modules/ci/contextPreparation.service');
-const {CodeqlContextService} = require('../../dist/modules/ci/codeqlContext.service');
-const {WizardBrowserContextService} = require('../../dist/modules/ci/wizardBrowserContext.service');
+const {ContextPreparationService} = require('../../apps/bootstrapper/dist/modules/ci/contextPreparation.service');
+const {CodeqlContextService} = require('../../apps/bootstrapper/dist/modules/ci/codeqlContext.service');
+const {WizardBrowserContextService} = require('../../apps/bootstrapper/dist/modules/ci/wizardBrowserContext.service');
 const preparation = new ContextPreparationService(committedContext);
 const prepareContext = root => preparation.prepareContext(root);
 const prepareCandidate = root => preparation.prepareCandidate(root);
@@ -91,7 +92,7 @@ try {
   const fixtureTrust = 'tests/e2e/acme-fixture/pebble.minica.pem';
   const fixtureTrustBytes = fs.readFileSync(path.join(source, fixtureTrust));
   write(fixtureTrust, fixtureTrustBytes);
-  const committedInputs = new Map([...runtimeInputs, ...browserInputs].map(name => [name, fs.readFileSync(path.join(source, name))]));
+  const committedInputs = new Map([...runtimeInputs, ...browserInputs].map(name => [name, fs.readFileSync(path.join(source, sourceResourcePath(name)))]));
   for (const [name, content] of committedInputs) write(name, content);
   const privateInputs = ['templates/project-bootstrap/private.env', 'src/modules/mirror/credentials.json',
     'src/operator-private.pem', 'config/bootstrapper.zip',
@@ -148,7 +149,13 @@ try {
   const mode = execFileSync('tar',['-tvf',archive,'tests/fixture.sh'],{encoding:'utf8'});
   assert(mode.includes('rwxr-xr-x'),'preserve executable mode');
   assert.equal(fs.readFileSync(path.join(root,'.test-context/revision'),'utf8').trim(),git('rev-parse','HEAD'));
-  const candidate=prepareCandidate(root);
+  const originalMask=process.umask(0o077);
+  let candidate;
+  try {candidate=prepareCandidate(root);} finally {process.umask(originalMask);}
+  for(const file of ['package.json','wizard/package.json']){
+    const entry=execFileSync('tar',['-tvf',path.join(root,'.candidate-context/context.tar'),file],{encoding:'utf8'});
+    assert.match(entry,/^-rw-r--r-- /,'public image input must be readable independently of the preparing user: '+file);
+  }
   assert(candidate.files.includes('containers/controller/Dockerfile'));
   for (const name of runtimeInputs.filter(name=>name.startsWith('tools/'))) assert(candidate.files.includes(name), 'Missing candidate bootstrap adapter: '+name);
   assert(candidate.files.includes('wizard/start.sh'));

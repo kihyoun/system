@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
-const {Upgrade,release,options,imageAssignment,inventory,hash,atomic,run}=require('../../dist/modules/gitlab-upgrade/compatibility');
-const example=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),'utf8');
+const {Upgrade,release,options,imageAssignment,inventory,hash,atomic,run}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/compatibility');
+const example=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8');
 const base={sourceRevision:'a'.repeat(40),evidence:'/state/evidence.json',stateDir:'/state',persistentDir:'/operator/platform',checkpointDir:'/state/gitlab-upgrades/test',readyTimeoutSeconds:600};
 const ids={old:'sha256:'+'b'.repeat(64),next:'sha256:'+'c'.repeat(64)};
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'gitlab-upgrade-contract-'));
@@ -23,19 +23,19 @@ function nativeProof(args, proof={}) {
   assert.equal(release.runner.fromVersion,'19.5.1');assert.equal(release.runner.toVersion,'19.6.0');
   assert.equal(release.requiredUpgradeStop,'19.5');
   assert.match(release.runner.helperImage,/:x86_64-v19\.6\.0@sha256:[a-f0-9]{64}$/);
-  for(const file of ['config/system/.docker.env.example','config/system/docker-compose.yml','Prepare-Host.md']){
+  for(const file of ['infrastructure/system/.docker.env.example','infrastructure/system/docker-compose.yml','Prepare-Host.md']){
     const text=fs.readFileSync(path.join(__dirname,'../..',file),'utf8');
     assert(text.includes(release.toImage),file+' must select the reviewed GitLab target');
     assert(text.includes(release.runner.toImage),file+' must select the reviewed Runner target');
   }
-  assert(fs.readFileSync(path.join(__dirname,'../../config/gitlab-runner/docker-compose.yml'),'utf8').includes(release.runner.toImage));
+  assert(fs.readFileSync(path.join(__dirname,'../../infrastructure/gitlab-runner/docker-compose.yml'),'utf8').includes(release.runner.toImage));
   assert.equal(options(base),base);for(const patch of [{stateDir:'/tmp'},{checkpointDir:'/state/../private'},{sourceRevision:'main'},{readyTimeoutSeconds:30},{allowFailure:true}])assert.throws(()=>options({...base,...patch}));
   const updated=imageAssignment(example,release.toImage);assert.equal(updated.slice(0,1184),example.slice(0,1184));assert(updated.includes(release.toImage));assert.equal(imageAssignment(updated,release.toImage),updated);
   assert.throws(()=>imageAssignment(example+'\nGITLAB_IMAGE=one\nGITLAB_IMAGE=two\n',release.toImage),/duplicate/);assert.throws(()=>imageAssignment('badcube',release.toImage),/cube/);assert.throws(()=>imageAssignment(example,'gitlab/gitlab-ee:latest'),/approved/);
   assert.equal(run(process.execPath,['-p','process.cwd()'],{cwd:root}),root,'All lifecycle subprocesses must use the intended component working directory.');
-  const {NativeUpgradeProcessFailure}=require('../../dist/modules/gitlab-upgrade/nativeProcess');
-  const {UpgradeGuardianService}=require('../../dist/modules/gitlab-upgrade/guardian.service');
-  const {upgradeCommandStage,upgradeCommandFailureCodes,workerFailureFacts,workerFailureMarker}=require('../../dist/modules/gitlab-upgrade/commandFailurePolicy');
+  const {NativeUpgradeProcessFailure}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/nativeProcess');
+  const {UpgradeGuardianService}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/guardian.service');
+  const {upgradeCommandStage,upgradeCommandFailureCodes,workerFailureFacts,workerFailureMarker}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/commandFailurePolicy');
   assert(Object.isFrozen(upgradeCommandFailureCodes));
   for(const [binary,args,stage]of [
     ['docker',['exec','--user','991:991','a'.repeat(64),'env','-i','HOME=/private','/opt/gitlab/embedded/bin/psql','--command','private SQL'],'preflight-sql'],
@@ -46,8 +46,8 @@ function nativeProof(args, proof={}) {
     ['docker',['exec','system_gitlab_1','gitlab-rake','db:migrate:status'],'migration-status'],
     ['docker',['exec','system_gitlab_1','curl','-fsS','http://127.0.0.1/-/readiness?all=1'],'readiness-http'],
     ['docker',['exec','--env','SVWAIT=30','system_gitlab_1','timeout','-k','2','10','gitlab-ctl','stop'],'service-control'],
-    [process.execPath,[path.resolve(__dirname,'../../dist/cli/main.js'),'lifecycle','gitlab-start'],'lifecycle'],
-    [process.execPath,[path.resolve(__dirname,'../../dist/cli/main.js'),'projects-routing','routing','start'],'routing'],
+    [process.execPath,[path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js'),'lifecycle','gitlab-start'],'lifecycle'],
+    [process.execPath,[path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js'),'projects-routing','routing','start'],'routing'],
     ['rsync',['-a','/private/source/','/private/destination/'],'checkpoint'],
     ['docker',['image','inspect','private-image'],'inspect'],
     ['docker',['exec','system_gitlab_1','echo','/opt/gitlab/embedded/bin/psql'],'native'],
@@ -183,8 +183,67 @@ function nativeProof(args, proof={}) {
     assert.equal(sleeps,20);
     if(['restarting','removing'].includes(scenario))assert.equal(commands,0,'No HTTP/SQL command may run during removal or restart.');
   }
-  const {GitlabPreflightService}=require('../../dist/modules/gitlab-preflight/gitlabPreflight.service');
-  const probe=new GitlabPreflightService(new (require('../../dist/modules/gitlab-preflight/gitlabDatabase.service').GitlabDatabaseService)()), probeCommands=[], probeInputs=[];
+  for (const scenario of ['inspect','http','sql','schema','late-schema','last-gate','other-failure']) {
+    let time=0, privateDirectory=false, cleanups=0, inspections=0;
+    const timeout=Object.assign(Error('private-probe-timed-out'),{failureKind:'timeout'});
+    const primary=Object.assign(Error('native-stage-exited'),{failureKind:'nonzero-exit',exitCode:23});
+    const ready=new Upgrade({...base,readyTimeoutSeconds:60},{
+      now:()=>time,
+      sleep:async ms=>{assert(ms<=60000-time);time+=ms;},
+      run(_binary,args,options){
+        const remaining=60000-time;
+        assert(options.timeout>0&&options.timeout<=remaining);
+        assert(options.watchdogTimeout>=options.timeout&&options.watchdogTimeout<=remaining);
+        if(args[0]==='inspect'){
+          if(scenario==='inspect'||(scenario==='last-gate'&&++inspections===3)){
+            time+=options.timeout;
+            throw timeout;
+          }
+          time+=scenario==='http'?59000:500;
+          return JSON.stringify([running]);
+        }
+        if(args.includes('curl')){
+          assert(args.includes(running.Id));
+          if(scenario==='http'){time+=options.timeout;throw timeout;}
+          if(scenario==='last-gate')throw Object.assign(Error('curl-not-ready'),{exitCode:22});
+          time+=1000;
+          return '';
+        }
+        if(args.includes('db:migrate:status')){
+          assert(args.includes(running.Id));
+          time+=options.timeout;
+          if(scenario==='late-schema')return 'up 123 fixture';
+          if(scenario==='other-failure')throw primary;
+          throw timeout;
+        }
+        if(args.includes('mktemp'))privateDirectory=true;
+        if(args.includes('rm')){
+          assert(privateDirectory);
+          cleanups++;
+          privateDirectory=false;
+          if(scenario==='sql')throw Error('private-cleanup-failed');
+          return '';
+        }
+        if(args.includes('/opt/gitlab/embedded/bin/psql')&&scenario==='sql'){
+          time+=options.timeout;
+          throw timeout;
+        }
+        time+=1000;
+        return nativeProof(args);
+      }
+    });
+    ready.verifyMounts=()=>{};
+    const gates={inspect:'restarting',http:'http',sql:'background-migrations',schema:'database-migrations','late-schema':'database-migrations','last-gate':'http'};
+    await assert.rejects(ready.ready(release.toVersion,ids.next),error=>{
+      if(scenario==='other-failure')assert.equal(error,primary);
+      else assert.equal(error.message,'upgrade-readiness-timeout-'+gates[scenario]);
+      return true;
+    });
+    assert(time<=60000);
+    if(['sql','schema','late-schema','other-failure'].includes(scenario))assert.equal(cleanups,1);
+  }
+  const {GitlabPreflightService}=require('../../apps/bootstrapper/dist/modules/gitlab-preflight/gitlabPreflight.service');
+  const probe=new GitlabPreflightService(new (require('../../apps/bootstrapper/dist/modules/gitlab-preflight/gitlabDatabase.service').GitlabDatabaseService)()), probeCommands=[], probeInputs=[];
   const topology='production:\n  main: &db\n    adapter: postgresql\n    username: gitlab\n    database: main_data\n    host: /var/opt/gitlab/postgresql\n  ci:\n    <<: *db\n    database: ci_data\n    database_tasks: false\n';
   const proof=await probe.probe(running.Id,{command(args,timeout,input){
     if(input!==undefined)probeInputs.push(input);
@@ -192,6 +251,23 @@ function nativeProof(args, proof={}) {
     if(args.includes('/opt/gitlab/embedded/bin/psql')){probeCommands.push(args);assert(args.includes('--user')&&args[args.indexOf('--user')+1]==='991:991');assert(args.includes('env')&&args.includes('-i'));assert(args.includes('--no-password'));assert(args.includes('--set=ON_ERROR_STOP=1'));assert.match(args[args.indexOf('--command')+1],/^BEGIN READ ONLY; SELECT COUNT\(\*\)/);return args.some(value=>value.includes('p_ci_builds'))?'3':args.includes('service=database0')?'2':'4';}
     return nativeProof(args,{topology});
   }});
+  for (const phase of ['connection-file','query','close']) {
+    const first=Error('original-'+phase),cleanup=Error('cleanup-failed');
+    let removed=0;
+    await assert.rejects(probe.probe(running.Id,{
+      command(args){
+        if(phase==='connection-file'&&args.includes('install'))throw first;
+        if(phase==='query'&&args.includes('/opt/gitlab/embedded/bin/psql'))throw first;
+        return nativeProof(args);
+      },
+      cleanup(args){
+        assert.deepEqual(args,['exec',running.Id,'rm','-rf','--','/tmp/system-bootstrapper-gitlab-probe.abcdefghij']);
+        removed++;
+        throw cleanup;
+      },
+    }), error=>error===(phase==='close'?cleanup:first));
+    assert.equal(removed,1);
+  }
   assert.equal(proof.runningJobs,3);assert.equal(proof.unfinishedBackgroundMigrations,6);assert.equal(probeCommands.length,3);
   for(const args of probeCommands.filter(args=>!args.some(value=>value.includes('p_ci_builds'))))assert(args.some(value=>value.includes('status NOT IN (3, 6)')));
   const jobsQuery=probeCommands.find(args=>args.some(value=>value.includes('p_ci_builds')));assert(jobsQuery.includes('service=database1'));assert(probeInputs.some(value=>value.includes('dbname=main_data')&&value.includes('dbname=ci_data')&&value.includes('user=gitlab')));
@@ -201,7 +277,7 @@ function nativeProof(args, proof={}) {
   }
   for(const invalid of ['-1','1.5','NaN','9007199254740992','0\nsecret'])await assert.rejects(()=>probe.probe(running.Id,{command:args=>nativeProof(args,{runningJobs:invalid})}),/upgrade-preflight-refused/);
   const secret=' private:token\\with-space ', tlsTopology=topology.replace('username: gitlab',`username: remote_user\n    password: ${JSON.stringify(secret)}\n    sslmode: verify-full\n    sslrootcert: /private/root.crt\n    sslcert: /private/client.crt\n    sslkey: /private/client.key`).replace('/var/opt/gitlab/postgresql','db.example.test');
-  const database = new (require('../../dist/modules/gitlab-preflight/gitlabDatabase.service').GitlabDatabaseService)();
+  const database = new (require('../../apps/bootstrapper/dist/modules/gitlab-preflight/gitlabDatabase.service').GitlabDatabaseService)();
   const session = await database.open(running.Id, {command: args => nativeProof(args, {topology})});
   assert.equal(session.main, 0); assert.equal(session.ci, 1);
   const interactive = session.command(session.main, {interactive: true, applicationName: 'bootstrapper-lock:fixture'});
@@ -213,12 +289,12 @@ function nativeProof(args, proof={}) {
   assert.throws(() => session.command(99), /session-invalid/);
   await session.close(); await session.close();
   assert.throws(() => session.command(0), /session-invalid/);
-  const sampler = new (require('../../dist/modules/gitlab-preflight/gitlabDataSample.service').GitlabDataSampleService)(database);
+  const sampler = new (require('../../apps/bootstrapper/dist/modules/gitlab-preflight/gitlabDataSample.service').GitlabDataSampleService)(database);
   const sampled = {projects: [[1, 'team/full', 'a'.repeat(40)], [2, 'team/empty', null]], users: [[1, 'root']], issues: [[2, 1, 1]], mergeRequests: [[3, 1, 1]], registries: [[4, 1, '']]};
   let sampleClosed = false, sampleQueries = 0, sampleGets = [], invalidSampleApi = false;
   const sampleOrigin = 'https://gitlab.example.test', sampleCredential = 'private-sample-token', sampleToken = path.join(root, 'sample-token');
   fs.writeFileSync(sampleToken, sampleCredential, {mode: 0o600});
-  const sampleApi = new (require('../../dist/modules/host/candidateGitlab.service').CandidateGitLabService)(async (url, requestOptions) => {
+  const sampleApi = new (require('../../apps/bootstrapper/dist/modules/host/candidateGitlab.service').CandidateGitLabService)(async (url, requestOptions) => {
     sampleGets.push({url, options: requestOptions});
     const responses = {
       [sampleOrigin + '/api/v4/projects/1']: {id: 1, path_with_namespace: 'team/full', empty_repo: false},
@@ -257,18 +333,18 @@ function nativeProof(args, proof={}) {
   assert(privateInputs.some(value=>value.includes(' private\\:token\\\\with-space ')));
   assert(!JSON.stringify(privateCommands).includes('private:token'));assert(privateCommands.at(-1).includes('rm'));
   let cleanedAfterFailure=false;await assert.rejects(()=>probe.probe(running.Id,{command(args){if(args.includes('rm'))cleanedAfterFailure=true;if(args.includes('/opt/gitlab/embedded/bin/psql'))throw Error('database-unavailable');return nativeProof(args,{topology:tlsTopology});}}),/database-unavailable/);assert(cleanedAfterFailure);
-  const nativeProcess=require('../../dist/common/runtime/process').nativeProcess, oldNativeRun=nativeProcess.run, oldStdout=process.stdout.write;let cliProof='';
+  const nativeProcess=require('../../apps/bootstrapper/dist/common/runtime/process').nativeProcess, oldNativeRun=nativeProcess.run, oldStdout=process.stdout.write;let cliProof='';
   try {
     nativeProcess.run=(binary,args,options)=>{assert.equal(binary,'docker');if(args.includes('dd'))assert.equal(typeof options.input,'string','Public CLI must forward private stdin');return {stdout:nativeProof(args),stderr:'',status:0};};
     process.stdout.write=value=>{cliProof+=value;return true;};
-    await require('../../dist/modules/gitlab-preflight/entry').main([running.Id]);
+    await require('../../apps/bootstrapper/dist/modules/gitlab-preflight/entry').main([running.Id]);
   } finally {nativeProcess.run=oldNativeRun;process.stdout.write=oldStdout;}
   assert.equal(JSON.parse(cliProof).version,release.toVersion);
   await assert.rejects(()=>probe.probe('system_gitlab_1',{command(){assert.fail('Mutable name must not execute');}}),/container-identity/);
   const planEngine=new Upgrade(base);let entered=false,unlocked=false;
   planEngine.lock=()=>{};planEngine.unlock=()=>{unlocked=true;};planEngine.syncIdle=()=>{};planEngine.plan=async()=>({planSha256:'d'.repeat(64)});planEngine.migrate=async()=>{entered=true;};
   await assert.rejects(()=>planEngine.promote('e'.repeat(64)),/reviewed-plan/);assert(!entered);assert(unlocked);
-  const {gitLabReadiness,controlGitLabServices}=require('../../dist/modules/gitlab-upgrade/serviceControl');
+  const {gitLabReadiness,controlGitLabServices}=require('../../apps/bootstrapper/dist/modules/gitlab-upgrade/serviceControl');
   for(const code of [0,7,22,28,52,56,2,127]){
     const port={command(args){assert(args.includes('curl')&&args.includes('--output')&&!args.includes('/bin/sh'));return run(process.execPath,['-e','process.exit('+code+')']);}};
     if([0,7,22,28,52,56].includes(code))assert.equal(await gitLabReadiness(port,'fixture'),code===0);

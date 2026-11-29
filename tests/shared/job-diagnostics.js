@@ -1,2 +1,2 @@
 'use strict';
-module.exports=require('../../dist/modules/release/jobDiagnostics');
+module.exports=require('../../apps/bootstrapper/dist/modules/release/jobDiagnostics');

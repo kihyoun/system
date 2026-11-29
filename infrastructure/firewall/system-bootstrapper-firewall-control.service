@@ -1,0 +1,10 @@
+# Managed by System Bootstrapper firewall v1
+[Unit]
+Description=System Bootstrapper firewall administration
+Requires=system-bootstrapper-firewall.service
+After=system-bootstrapper-firewall.service
+
+[Service]
+Type=exec
+ExecStart=@NODE@ @CLI@ firewall host-serve --state @STATE@
+NoNewPrivileges=yes

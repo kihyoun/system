@@ -1,0 +1,17 @@
+# Managed by System Bootstrapper firewall v1
+[Unit]
+Description=Private System Bootstrapper firewall administration socket
+# The activated control service waits for firewall enforcement.
+RequiresMountsFor=@STATE@
+
+[Socket]
+ListenStream=@CONTROL@
+SocketMode=0600
+DirectoryMode=0700
+SocketUser=root
+SocketGroup=root
+RemoveOnStop=yes
+Backlog=16
+
+[Install]
+WantedBy=sockets.target

@@ -5,11 +5,11 @@ const os=require('node:os');
 const path=require('node:path');
 const {test}=require('node:test');
 const {execFileSync,spawnSync}=require('node:child_process');
-const {StorageService}=require('../../dist/modules/storage/storage.service');
-const {nativeProcess}=require('../../dist/common/runtime/process');
-const {normalizePreview}=require('../../dist/common/runtime/previewSettings');
+const {StorageService}=require('../../apps/bootstrapper/dist/modules/storage/storage.service');
+const {nativeProcess}=require('../../apps/bootstrapper/dist/common/runtime/process');
+const {normalizePreview}=require('../../apps/bootstrapper/dist/common/runtime/previewSettings');
 const storage=new StorageService(nativeProcess,normalizePreview);
-const operation=Object.assign({},...['validation','configuration','lease','helper'].map(name=>require('../../dist/modules/storage/'+name)),{
+const operation=Object.assign({},...['validation','configuration','lease','helper'].map(name=>require('../../apps/bootstrapper/dist/modules/storage/'+name)),{
   inside:spec=>storage.inside(spec),launch:(operation,options)=>storage.launch(operation,options),
 });
 const mounts='1 0 0:1 / / rw - overlay overlay rw\n2 1 8:2 / /external-seed rw - ext4 /dev/vdb rw\n';
@@ -57,7 +57,7 @@ test('only an exact owned image receives the temporary Seed mount',()=>{
   assert(args.includes('type=bind,src=/external-seed/seed,dst=/seed'));
   assert(args.includes('type=bind,src=/data/platform/gitlab/logs,dst=/srv/gitlab/log'));
   assert.throws(()=>operation.helperArguments(spec,'controller:latest',name,'harvest'),/invalid-helper-identity/);
-  assert(!fs.readFileSync(path.join(__dirname,'../../config/system/docker-compose.yml'),'utf8').includes(':/seed'));
+  assert(!fs.readFileSync(path.join(__dirname,'../../infrastructure/system/docker-compose.yml'),'utf8').includes(':/seed'));
 });
 test('local preparation is source-owned and independent of any backup path',t=>{
   const f=fixture(t);
@@ -163,18 +163,18 @@ test('unchanged Wizard JSZip DOS backups and mixed Unix entries retain strict me
 test('a real configuration import preserves the acquired server-owned environment mutex',t=>{
   const f=fixture(t),state=f.root+'/data/platform/configuration',system=f.root+'/source/system';
   fs.mkdirSync(system,{recursive:true});
-  fs.symlinkSync(path.resolve(__dirname,'../../dist'),f.root+'/source/dist','dir');
-  fs.symlinkSync(path.resolve(__dirname,'../../node_modules'),f.root+'/source/node_modules','dir');
+  fs.symlinkSync(path.resolve(__dirname,'../../apps/bootstrapper/dist'),f.root+'/source/dist','dir');
+  fs.symlinkSync(path.resolve(__dirname,'../../apps/bootstrapper/node_modules'),f.root+'/source/node_modules','dir');
   execFileSync('python3',['-c',
     'import zipfile,sys\nwith zipfile.ZipFile(sys.argv[1],"w") as z:\n z.writestr(".docker.env","export SYNC_ENABLE=true\\n")\n z.writestr(".projects.env/new.env","export PROJECT=new\\n")',f.root+'/source/bootstrapper.zip']);
   const held=new operation.StorageLease(state,{operation:'restore',helperName:'fixture',imageId:'sha256:'+'a'.repeat(64)});
   held.acquireEnvironment();const inode=fs.statSync(held.environment).ino;
   const base={...process.env,SYSTEM_CONFIG_DIR:state};
   for(const spec of [undefined,{...held.spec,helperName:'foreign'},{...held.spec,operation:'harvest'}]){
-    assert.throws(()=>execFileSync(process.execPath,[path.resolve(__dirname,'../../dist/modules/configuration/entry.js'),'push',f.root+'/source',state,f.root+'/source/bootstrapper.zip'],{cwd:system,env:{...base,...(spec?{SYSTEM_STORAGE_SPEC:JSON.stringify(spec)}:{})},encoding:'utf8',stdio:'pipe'}));
+    assert.throws(()=>execFileSync(process.execPath,[path.resolve(__dirname,'../../apps/bootstrapper/dist/modules/configuration/entry.js'),'push',f.root+'/source',state,f.root+'/source/bootstrapper.zip'],{cwd:system,env:{...base,...(spec?{SYSTEM_STORAGE_SPEC:JSON.stringify(spec)}:{})},encoding:'utf8',stdio:'pipe'}));
     assert.equal(fs.statSync(held.environment).ino,inode);
   }
-  execFileSync(process.execPath,[path.resolve(__dirname,'../../dist/modules/configuration/entry.js'),'push',f.root+'/source',state,f.root+'/source/bootstrapper.zip'],{cwd:system,env:{...base,SYSTEM_STORAGE_SPEC:JSON.stringify(held.spec)},encoding:'utf8'});
+  execFileSync(process.execPath,[path.resolve(__dirname,'../../apps/bootstrapper/dist/modules/configuration/entry.js'),'push',f.root+'/source',state,f.root+'/source/bootstrapper.zip'],{cwd:system,env:{...base,SYSTEM_STORAGE_SPEC:JSON.stringify(held.spec)},encoding:'utf8'});
   assert.equal(fs.statSync(held.environment).ino,inode);
   assert.equal(fs.readFileSync(state+'/.projects.env/new.env','utf8'),'export PROJECT=new\n');
   held.release(true);
@@ -243,16 +243,16 @@ test('a settled startup failure retries while killed or unknown work retains its
 });
 test('a busy controller waits without writers while settled startup failures remain retryable',t=>{
   const f=fixture(t),state=f.root+'/data/platform/configuration',system=f.root+'/source/system';fs.mkdirSync(system,{recursive:true});
-  fs.symlinkSync(path.resolve(__dirname,'../../dist'),f.root+'/source/dist','dir');
-  fs.symlinkSync(path.resolve(__dirname,'../../node_modules'),f.root+'/source/node_modules','dir');
+  fs.symlinkSync(path.resolve(__dirname,'../../apps/bootstrapper/dist'),f.root+'/source/dist','dir');
+  fs.symlinkSync(path.resolve(__dirname,'../../apps/bootstrapper/node_modules'),f.root+'/source/node_modules','dir');
   // No dedicated state mount: after the busy lease settles, native initialization
   // must reject this fixture before starting a service and release its own lease.
   const env={...process.env,SYSTEM_CONFIG_DIR:state},held=new operation.StorageLease(state,{operation:'harvest',helperName:'fixture',imageId:'sha256:'+'a'.repeat(64)});
-  const busy=spawnSync('timeout',['--kill-after=1','3',process.execPath,path.resolve(__dirname,'../../dist/modules/lifecycle/entry.js'),'start',f.root+'/source'],{cwd:system,env,encoding:'utf8'});
+  const busy=spawnSync('timeout',['--kill-after=1','3',process.execPath,path.resolve(__dirname,'../../apps/bootstrapper/dist/modules/lifecycle/entry.js'),'start',f.root+'/source'],{cwd:system,env,encoding:'utf8'});
   assert.equal(busy.status,124,busy.stderr);assert.match(busy.stderr,/Startup paused/);
   assert(fs.existsSync(held.owner));held.release(true);
   for(let attempt=0;attempt<2;attempt++){
-    const settled=spawnSync(process.execPath,[path.resolve(__dirname,'../../dist/modules/lifecycle/entry.js'),'start',f.root+'/source'],{cwd:system,env,encoding:'utf8',timeout:5000});
+    const settled=spawnSync(process.execPath,[path.resolve(__dirname,'../../apps/bootstrapper/dist/modules/lifecycle/entry.js'),'start',f.root+'/source'],{cwd:system,env,encoding:'utf8',timeout:5000});
     assert.equal(settled.status,1,settled.stderr);
     assert(!fs.existsSync(path.join(state,'.storage-operation-lock')));
   }
@@ -291,7 +291,7 @@ test('a stopped or running GitLab must actually own every selected data source',
   assert(!calls.some(args=>['stop','exec','start'].includes(args[0])));
 });
 test('effective pinned runtime image remains available when an old configuration omits it',()=>{
-  const cube=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example')).subarray(0,1184);
+  const cube=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example')).subarray(0,1184);
   const selected='gitlab/gitlab-ce:fixed@sha256:'+'a'.repeat(64);
   assert.equal(operation.imageFromConfiguration(Buffer.concat([cube,Buffer.from('\nexport SYNC_ENABLE=true\n')]),selected),selected);
   assert.equal(operation.imageFromConfiguration(Buffer.concat([cube,Buffer.from('\nexport GITLAB_IMAGE="declared:fixed"\n')]),selected),'declared:fixed');

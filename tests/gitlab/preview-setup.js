@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 'use strict';
-require('../../node_modules/reflect-metadata');
+require('../../apps/bootstrapper/node_modules/reflect-metadata');
 const assert = require('node:assert/strict');
 const {createHash} = require('node:crypto');
-const {PreviewSetupService} = require('../../dist/modules/gitlab-provision/previewSetup.service');
-const {PreviewEvidence} = require('../../dist/modules/gitlab-provision/previewEvidence');
-const binding = require('../../dist/modules/project-lifecycle/sourcePrimaryBinding');
+const {PreviewSetupService} = require('../../apps/bootstrapper/dist/modules/gitlab-provision/previewSetup.service');
+const {PreviewEvidence} = require('../../apps/bootstrapper/dist/modules/gitlab-provision/previewEvidence');
+const binding = require('../../apps/bootstrapper/dist/modules/project-lifecycle/sourcePrimaryBinding');
 const clone = value => structuredClone(value), hash = value => createHash('sha256').update(value).digest('hex');
 async function main() {
   const operation = 'a'.repeat(48), calls = [], variables = {};
@@ -65,8 +65,8 @@ async function main() {
   assert.equal((await large.execute('/checkout',{...batch,routes:['projects/7','projects/7']})).state,'failed');
   await evidenceContracts();
   await sharedContracts(credentials);
-  const {NestFactory} = require('../../node_modules/@nestjs/core');
-  const {GitlabProvisionModule} = require('../../dist/modules/gitlab-provision/gitlabProvision.module');
+  const {NestFactory} = require('../../apps/bootstrapper/node_modules/@nestjs/core');
+  const {GitlabProvisionModule} = require('../../apps/bootstrapper/dist/modules/gitlab-provision/gitlabProvision.module');
   const app = await NestFactory.createApplicationContext(GitlabProvisionModule,{logger:false});
   try {assert(app.get(PreviewSetupService) instanceof PreviewSetupService);} finally {await app.close();}
   console.log('Preview setup: scoped ownership, read-only preflight, bounded fresh evidence, pipeline parity, interruption and shared System identity passed.');
@@ -145,7 +145,7 @@ async function evidenceContracts() {
 }
 async function sharedContracts(credentials) {
   const sha='a'.repeat(40), input={action:'preview-setup-preflight',sourceLayout:'system-monorepo-v1',namespace:'team',sources:[{mode:'existing',project:'system',ciPath:'.gitlab-ci.yml'}]};
-  const rows={'namespaces?per_page=100':[{id:9,full_path:'team'}],'runners/all?per_page=100&status=online':[{id:2,paused:false,status:'online'}],'projects/7/runners?per_page=100':[{id:2,paused:false,status:'online'}],'runners/2':{id:2,paused:false,status:'online',tag_list:['docker']},'projects/team%2Fsystem':{id:7,path_with_namespace:'team/system',namespace:{id:9},default_branch:'main',ci_config_path:null,visibility:'private',only_allow_merge_if_pipeline_succeeds:true,only_allow_merge_if_all_discussions_are_resolved:true},'projects/7/repository/branches/main':{protected:true,commit:{id:sha}},[`projects/7/repository/tree?ref=${sha}&per_page=100`]:[{path:'wizard',type:'tree',mode:'040000'}]};
+  const rows={'namespaces?per_page=100':[{id:9,full_path:'team'}],'runners/all?per_page=100&status=online':[{id:2,paused:false,status:'online'}],'projects/7/runners?per_page=100':[{id:2,paused:false,status:'online'}],'runners/2':{id:2,paused:false,status:'online',tag_list:['docker']},'projects/team%2Fsystem':{id:7,path_with_namespace:'team/system',namespace:{id:9},default_branch:'main',ci_config_path:null,visibility:'private',only_allow_merge_if_pipeline_succeeds:true,only_allow_merge_if_all_discussions_are_resolved:true},'projects/7/repository/branches/main':{protected:true,commit:{id:sha}},[`projects/7/repository/tree?ref=${sha}&per_page=100`]:[{path:'wizard',type:'tree',mode:'040000',id:'b'.repeat(40)}]};
   const service = new PreviewSetupService(credentials,{request:async (_context,_token,method,route) => {assert.equal(method,'GET'); assert(Object.hasOwn(rows,route)); return {status:200,value:clone(rows[route])};}});
   assert.deepEqual((await service.execute('/checkout',input)).projects,[{id:7,path:'team/system',namespaceId:9,defaultBranch:'main',sourceRevision:sha}]);
   rows[`projects/7/repository/tree?ref=${sha}&per_page=100`][0].type='commit'; assert.equal((await service.execute('/checkout',input)).state,'failed');

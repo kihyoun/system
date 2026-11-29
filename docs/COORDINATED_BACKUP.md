@@ -26,6 +26,49 @@ ENV file. Compare these with the retained Seed manifest and ZIP entries before
 recovery. The ZIP download also has its own displayed SHA-256. No configuration
 secrets or configuration payload are added to the Seed manifest.
 
+When a managed Wizard has an explicit System Beta binding, the coordinated ZIP
+also preserves the authorization for that exact candidate and its SHA-256.
+During native recovery, select the trusted ZIP and its recorded Seed. Restore
+checks the binding against the saved Wizard project and its Beta reservation
+before installing it. A conflicting binding on the replacement host stops the
+import. Older backups that lack this record remain usable. If the recovered
+installation needs a new Beta binding, use the normal System Beta plan and
+apply workflow. Opening or pushing a configuration in the Wizard cannot grant
+this authorization.
+
+If capture reports `invalid-system-beta-backup-binding`, inspect the saved
+reservation and its candidate with the System Beta planning tools. An older
+binding with extra fields needs a fresh plan using the documented candidate
+fields. Review the candidate identity and apply the plan under the normal
+Beta lifecycle rules before repeating the coordinated backup.
+
+## Host CLI
+
+Run these commands on the host with the registered CLI installation. The CLI start
+and the Wizard submit the same authenticated operation.
+
+```bash
+sudo system-bootstrapper backup --wait
+sudo system-bootstrapper backup status OPERATION_ID --json
+sudo system-bootstrapper backup export OPERATION_ID --output /absolute/private/bootstrapper.zip
+```
+
+Omit `--wait` to submit and return the operation ID immediately. Leaving the CLI
+observer or closing the Wizard leaves the native helper running. Use
+`backup status` without an ID to show the latest operation. When a submission
+cannot be confirmed, check the latest operation before trying to start another.
+
+Export verifies the named generation on the selected mounted medium and writes
+the ZIP and its pair descriptor to a private directory you prepare. The example
+writes `bootstrapper.zip` and `bootstrapper.zip.json`. The files contain the ZIP
+and the generation and checksums, respectively. An interrupted export can be
+retried at the same location when an existing ZIP matches exactly. Choose a new
+destination if an existing file differs. Keep the physical Seed independently.
+
+Use `--json` for structured status, export results or progress records from
+`backup --wait`, `restore` or `upgrade`. Follow the reported phase and elapsed
+time. Native restore diagnostics go to standard error in JSON mode.
+
 ## Progress and failures
 
 The global storage lease and configuration helper lease prevent concurrent
@@ -36,11 +79,11 @@ exports unsaved browser edits. Native Harvest still performs its required cold
 backup verification and resumes GitLab on completion or handled failure.
 No pipeline or automatic restore rehearsal is started.
 
-Refresh status to follow preflight, capture, Harvest and ZIP export. Closing the
-dialog does not cancel the native helper. The latest operation can be reopened
-in the same browser session. After a browser download, confirm that the ZIP was
-saved safely; initiating a download alone cannot prove that the browser stored it.
-The pair is complete only when both independent recovery inputs are retained.
+The Wizard shows the latest persisted operation, its phase and elapsed time
+on reopening, including from another browser. After downloading, confirm that
+you saved the ZIP securely. The native helper can verify both artifacts, but it
+cannot confirm that your browser stored the ZIP. Keep both recovery inputs
+independently.
 
 A Harvest failure preserves the previous completed Seed. If a new Seed completed
 but export failed, the result is partial and identifies that new generation;
@@ -50,13 +93,21 @@ If helper completion or service resumption is uncertain, inspect the native
 operation and remaining leases before retrying. Never remove an active lease,
 promote staging directories or describe an unconfirmed operation as complete.
 
-Detach the backup medium only after the native helper has completed and GitLab
-has resumed. An interrupted or uncertain operation requires inspection first.
-Historical snapshots are retained; retention and deletion remain explicit.
+Detach the backup medium after helper completion and GitLab resumption are
+confirmed. Inspect the remaining leases first when settlement is uncertain.
+A verified ZIP can still be downloaded after a later cleanup failure.
+
+The default `SEED_RETENTION=all` retains completed generations. With
+`SEED_RETENTION=1`, a later complete, settled backup can expire eligible older
+Seed generations. Protected, partial and unverified generations are retained.
+An expired pair still has a separate configuration ZIP, but its matching Seed
+is no longer available on that medium. See [Seed integrity and retention](RECOVERY_CONTRACT.md#seed-integrity-and-retention).
 
 ## Compatibility and recovery
 
-Ordinary configuration Open, Backup, Push and Fetch and standalone Harvest and
+Restore verifies a paired ZIP against its named generation before importing or
+writing live data. A newer generation selected by the current link does not
+change that recorded association. Ordinary configuration Open, Backup, Push and Fetch and standalone Harvest and
 restore keep their existing behavior. Old backups without pair metadata remain
 usable with the existing manual matching procedure. Opening a paired JSON backup
 retains historical metadata as unverified evidence and drops its asserted Seed

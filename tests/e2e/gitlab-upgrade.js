@@ -1,9 +1,10 @@
 'use strict';
 // Runs only inside the owned private candidate, after cold recovery has proved
 // existing database, repository, registry, TLS and encrypted-state identity.
-const release=require('../../config/gitlab/security-release.json');
+const release=require('../../infrastructure/gitlab/security-release.json');
 const recovery=require('./recovery');
-const trust=require('../../dist/modules/host-bootstrap/caVerification.service');
+const trust=require('../../apps/bootstrapper/dist/modules/host-bootstrap/caVerification.service');
+const representative=require('./representative-migration');
 function sanitizeEvidence(value){
   if(value?.fromImage!==release.fromImage||value.toImage!==release.toImage||
     !/^sha256:[a-f0-9]{64}$/.test(value.fromImageId||'')||!/^sha256:[a-f0-9]{64}$/.test(value.toImageId||''))return undefined;
@@ -13,6 +14,8 @@ function sanitizeEvidence(value){
     result.runnerVersion=release.runner.toVersion;result.helperImage=release.runner.helperImage;result.jobCaBundleSha256=release.jobCaBundleSha256;
   }
   for(const name of ['checkpointVerified','migrationVerified','registryVerified','rollbackVerified','securityTrustVerified','runnerUpgradeVerified','runnerManagerIdentityPreserved'])result[name]=value[name]===true;
+  const dataset=representative.sanitize(value.representative);
+  if(dataset)result.representative=dataset;
   return result;
 }
 function prepared(candidate){
@@ -24,8 +27,17 @@ function prepared(candidate){
 }
 async function invoke(candidate,action,checkpointSha256){
   const input={...prepared(candidate),action,checkpointSha256};
+  if(candidate.spec.representativeMigration===true){
+    representative.owned(candidate);
+    input.limits={maxKiBps:representative.maxKiBps,interruptedKiBps:representative.interruptedKiBps,
+      interruptionMilliseconds:representative.interruptionMilliseconds,
+      boundedTransferMilliseconds:representative.boundedTransferMilliseconds};
+    input.publicCheckpoint=candidate.spec.publicUpgrade?.edge?.databaseMigration===true;
+    if(['interrupt','abort'].includes(action))input.options.checkpointDir+='-interrupted';
+  }
   const script=`const fs=require('fs');let raw='';process.stdin.on('data',chunk=>raw+=chunk);process.stdin.on('end',async()=>{try{
     const input=JSON.parse(raw),{release}=require('/system/dist/modules/gitlab-upgrade/types'),{hash}=require('/system/dist/modules/gitlab-upgrade/policy');
+    const path=require('node:path'),instrumentCheckpoint=(${representative.instrumentCheckpoint.toString()});
     const {NestFactory}=require('/system/node_modules/@nestjs/core'),{GitLabUpgradeModule}=require('/system/dist/modules/gitlab-upgrade/gitlabUpgrade.module'),{GitLabUpgradeService}=require('/system/dist/modules/gitlab-upgrade/gitlabUpgrade.service');
     const app=await NestFactory.createApplicationContext(GitLabUpgradeModule,{logger:false,abortOnError:false});
     try {
@@ -33,28 +45,95 @@ async function invoke(candidate,action,checkpointSha256){
     // were verified before the network-isolated daemon was created. Only this
     // test adapter supplies aliases; the production CLI requires RepoDigests.
     const engine=app.get(GitLabUpgradeService).create(input.options,{imageIds:input.imageIds,aliases:input.aliases,runnerAliases:input.runnerAliases,helperAliases:input.helperAliases});let result;
-    if(input.action==='migrate'){
+    if(input.action==='migrate'||input.action==='interrupt'){
+      if(input.action==='interrupt'&&!input.limits)throw Error();
       engine.lock('a'.repeat(64));engine.syncIdle();
       const before=await engine.preflight(release.fromVersion);
       if(before.Image!==engine.image(release.fromImage))throw Error();
       const plan={fromImageId:engine.image(release.fromImage),toImageId:engine.image(release.toImage),sourceRevision:input.options.sourceRevision,configurationSha256:hash(engine.configuration()),runner:engine.runnerPlan()};
-      result=await engine.migrate(plan);
+      if(input.action==='interrupt'){
+        const stats=instrumentCheckpoint(engine,input.limits,true);
+        try{await engine.migrate(plan);throw Error();}
+        catch(error){
+          if(error?.message!=='upgrade-command-checkpoint-timeout'||error.failureKind!=='timeout'||
+            !Number.isSafeInteger(stats.elapsed())||engine.owner.checkpointSha256||
+            ['checkpoint.json','operation.json'].some(name=>fs.existsSync(path.join(engine.checkpoints,name)))||
+            !fs.lstatSync(path.join(engine.checkpoints,'gitlab/data')).isDirectory()||
+            fs.readdirSync(path.join(engine.checkpoints,'gitlab/data')).length===0||
+            engine.held.length!==4||engine.held.some(lock=>{
+              const owner=JSON.parse(fs.readFileSync(path.join(lock,'upgrade-owner.json'),'utf8'));
+              return owner.operation!==engine.owner.operation||owner.pid!==process.pid||owner.checkpointSha256!==undefined;
+            }))throw Error();
+        }
+        result={status:'interrupted-checkpoint-copy',interruption:{maxKiBps:input.limits.interruptedKiBps,
+          milliseconds:input.limits.interruptionMilliseconds,elapsedMilliseconds:stats.elapsed(),nativeTimeout:true,
+          checkpointUnpublished:true,leasesRetained:true}};
+        if(input.publicCheckpoint){
+          // Preserve the public CLI's own later migration. Complete an
+          // independently named verified pressure checkpoint under the still
+          // cold, exact native lease, and leave the interrupted path untouched.
+          engine.checkpoints+='-pressure';
+          const completed=instrumentCheckpoint(engine,input.limits,false);
+          try {
+            const receipt=engine.snapshot(plan);
+            engine.checkpoint(receipt.checkpointSha256);
+            if(fs.realpathSync(engine.checkpoints)!==engine.checkpoints)throw Error();
+            fs.rmSync(engine.checkpoints,{recursive:true});
+            result.transfer=completed.transfer();
+          }catch{
+            // The original operation still owns only the incomplete checkpoint.
+            // The next invocation must recover it even if this pressure copy failed.
+          }
+        }
+      }else{
+        const stats=input.limits?instrumentCheckpoint(engine,input.limits,false):undefined;
+        result=await engine.migrate(plan);
+        if(stats)result.transfer=stats.transfer();
+      }
+    }else if(input.action==='abort'&&input.limits){
+      result=await engine.abort('a'.repeat(64));
+      if(engine.held.length!==0||fs.existsSync(path.join(engine.state,'.gitlab-upgrade-lock')))throw Error();
     }else if(input.action==='rollback')result=await engine.rollback(input.checkpointSha256);else throw Error();
     process.stdout.write(JSON.stringify(result));
     }finally{await app.close();}
   }catch{process.exitCode=1;}});`;
-  const raw=await candidate.inner(['exec','-i','system_bootstrapper_1','node','-e',script],{input:JSON.stringify(input),timeout:1200000});
+  const raw=await candidate.inner(['exec','-i','system_bootstrapper_1','node','-e',script],
+    {input:JSON.stringify(input),timeout:1200000}).catch(error=>{
+      if(!['interrupt','abort'].includes(action)||['candidate-overall-timeout','canceled-or-overall-timeout'].includes(error.message))throw error;
+      throw Error(action==='interrupt'?'representative-migration-native-interruption-not-proven':'representative-migration-abort-not-proven');
+    });
   return JSON.parse(raw.split('\n').at(-1));
 }
 async function run(candidate,dependencies={}){
   const checked=prepared(candidate),call=dependencies.invoke||invoke;
-  let expected,checkpointSha256,runnerBefore,runnerPromoted,publicSession;
+  const workload=candidate.spec.representativeMigration===true?(dependencies.representative||representative):undefined;
+  let expected,checkpointSha256,runnerBefore,runnerPromoted,publicSession,dataset,transfer,interruption;
   await candidate.stage('gitlab-upgrade-record-existing-data',async()=>{expected=await (dependencies.recordIdentity||recovery.recordIdentity)(candidate);runnerBefore=await (dependencies.runnerState||runnerState)(candidate,false);});
+  if(workload)await candidate.stage('gitlab-upgrade-representative-data',async()=>{
+    dataset=await workload.prepare(candidate,expected);
+    await workload.verify(candidate,expected,dataset);
+  });
+  if(workload)await candidate.stage('gitlab-upgrade-representative-interrupted-checkpoint',async()=>{
+    const interrupted=await call(candidate,'interrupt');
+    if(interrupted.status!=='interrupted-checkpoint-copy')throw Error('representative-migration-native-interruption-not-proven');
+    const result=await call(candidate,'abort');
+    if(result.status!=='previous-generation-resumed')throw Error('representative-migration-abort-not-proven');
+    await workload.verify(candidate,expected,dataset);
+    transfer=interrupted.transfer;
+    if(candidate.spec.publicUpgrade?.edge?.databaseMigration===true&&!transfer)throw Error('representative-migration-checkpoint-evidence-invalid');
+    interruption={...interrupted.interruption,previousGenerationResumed:true,dataVerified:true};
+  });
   await candidate.stage('gitlab-upgrade-migrated-data',async()=>{
-    if(candidate.spec.publicUpgrade) publicSession=await (dependencies.preparePublicMigration||require('./public-upgrade').prepareGitlabMigration)(candidate,expected);
+    if(candidate.spec.publicUpgrade?.edge.databaseMigration) publicSession=await (dependencies.preparePublicMigration||require('./public-upgrade').prepareGitlabMigration)(candidate,expected);
     const result=publicSession?await publicSession.migrate():await call(candidate,'migrate');checkpointSha256=result.checkpointSha256;
     if(result.status!=='promoted'||result.toImage!==release.toImage||!/^[a-f0-9]{64}$/.test(checkpointSha256||''))throw Error('upgrade-checkpoint-proof-invalid');
     await (dependencies.verifyServiceIdentity||recovery.verifyServiceIdentity)(candidate,expected);
+    if(workload){
+      await workload.verify(candidate,expected,dataset);
+      transfer=result.transfer||transfer;
+      // The upgrade rehearsal consumes a hypothetical published release before the real rollback.
+      candidate.futurePublicationWorkload={...representative.proof(dataset,transfer,interruption),rollbackVerified:false};
+    }
     runnerPromoted=await (dependencies.runnerState||runnerState)(candidate,true,runnerBefore);
     candidate.evidence.gitlabUpgrade={fromImage:release.fromImage,toImage:release.toImage,fromImageId:checked.imageIds[release.fromImage],toImageId:checked.imageIds[release.toImage],runnerImage:release.runner.toImage,runnerImageId:runnerPromoted.imageId,runnerVersion:runnerPromoted.version,fromRunnerImageId:runnerBefore.imageId,helperImageId:runnerPromoted.helperImageId,fromHelperImageId:runnerBefore.helperImageId,helperImage:release.runner.helperImage,jobCaBundleSha256:release.jobCaBundleSha256,checkpointVerified:true,migrationVerified:true,registryVerified:false,rollbackVerified:false,securityTrustVerified:false,runnerUpgradeVerified:true,runnerManagerIdentityPreserved:false};
   });
@@ -74,6 +153,12 @@ async function run(candidate,dependencies={}){
     try {
       if(publicSession)await publicSession.restoreAfterRollback();
       await (dependencies.verifyServiceIdentity||recovery.verifyServiceIdentity)(candidate,expected);
+      if(workload){
+        await workload.verify(candidate,expected,dataset);
+        const proof=representative.sanitize(representative.proof(dataset,transfer,interruption));
+        if(!proof)throw Error('representative-migration-checkpoint-evidence-invalid');
+        candidate.evidence.gitlabUpgrade.representative=proof;
+      }
       const runnerRestored=await (dependencies.runnerState||runnerState)(candidate,false,runnerBefore);
       await (dependencies.verifyRegistryBlob||recovery.verifyRegistryBlob)(candidate,{expected,runnerImageId:runnerRestored.imageId,phase:'rollback'});
       if(publicSession) {

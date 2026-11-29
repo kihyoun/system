@@ -4,13 +4,52 @@ const fs=require('fs');
 const path=require('path');
 const os=require('os');
 const {Candidate,configuration,signature,configurationValues,recover,LABEL}=require('./disposable-candidate');
+const fresh=require('../e2e/fresh-quickstart');
 // Git's committed LF bytes are the signed contract; Windows checkout conversion
 // must not lead this fixture to rewrite or relax the Cube validator.
-let example=fs.readFileSync(path.join(__dirname,'../../config/system/.docker.env.example'),'utf8');
+let example=fs.readFileSync(path.join(__dirname,'../../infrastructure/system/.docker.env.example'),'utf8');
 try {signature(example);} catch {
   example=require('child_process').execFileSync('git',['-c','core.autocrlf=false','show','HEAD:system/.docker.env.example'],{cwd:path.join(__dirname,'../..'),encoding:'utf8'});
 }
+const installArtifact='Fresh Quickstart phase failed: install-artifact-verification';
+const installStartup='Fresh Quickstart phase failed: install-start-platform';
+const privateInstall='private-quickstart-install-operand';
+const artifactFailure=Error('checkout-runtime-artifact-verification-failed',{cause:Error(privateInstall)});
+const startupFailure=Error('command-failed:node');
+for(const [error,command,line] of [
+  [artifactFailure,undefined,installArtifact],
+  [new AggregateError([artifactFailure,Error(privateInstall)],'cleanup failed',{cause:artifactFailure}),undefined,installArtifact],
+  [new AggregateError([Error(privateInstall),artifactFailure],'cleanup failed',{cause:Error(privateInstall)}),undefined,
+    'Fresh Quickstart phase failed: install'],
+  [startupFailure,{name:'node',operation:'start-platform'},installStartup],
+  [startupFailure,{name:'docker',operation:'start-platform'},'Fresh Quickstart phase failed: install'],
+  [startupFailure,{name:'node',operation:privateInstall},'Fresh Quickstart phase failed: install'],
+  [Error('checkout-runtime-artifact-verification-failed '+privateInstall),undefined,'Fresh Quickstart phase failed: install'],
+  [undefined,undefined,'Fresh Quickstart phase failed: install'],
+]) {
+  const diagnostic='Fresh Quickstart phase failed: '+fresh.installFailurePhase(error,command);
+  assert.equal(diagnostic,line);
+  assert(Object.hasOwn(fresh.failureCodes,diagnostic));
+  assert(!diagnostic.includes(privateInstall));
+}
 const hash='a'.repeat(64);
+const freshRunId='c'.repeat(24);
+const freshSpec={fullAcceptance:true,sourceLayout:'system-monorepo-v2'};
+assert.equal(fresh.selected(freshSpec),true);
+for(const override of [{restore:{}},{sourceLayout:'system-monorepo-v1'},{fullAcceptance:false}]) {
+  assert.equal(fresh.selected({...freshSpec,...override}),false);
+}
+const freshProof={format:'system-quickstart-native-v1',runId:freshRunId,version:'2.1.0',
+  sourceLayout:freshSpec.sourceLayout,sourceRevision:'a'.repeat(40),sourceTree:'b'.repeat(40),wizardSourceTree:'c'.repeat(40),
+  pipelineId:17,candidateJobId:18,packageJobId:19,packageSha256:hash,
+  controllerImageId:'sha256:'+hash,wizardImageId:'sha256:'+'b'.repeat(64),
+  controllerManifestDigest:'sha256:'+'c'.repeat(64),wizardManifestDigest:'sha256:'+'d'.repeat(64),
+  firstAccess:true,noBuild:true,isolatedRegistry:true,storageSelected:true,cleanupVerified:true};
+assert.deepEqual(fresh.sanitize({...freshProof,testCredential:'must-not-appear'}),freshProof);
+for(const override of [{firstAccess:false},{cleanupVerified:false},{packageJobId:freshProof.candidateJobId},
+  {packageSha256:'missing'},{wizardManifestDigest:'latest'},{sourceLayout:'system-monorepo-v1'}]) {
+  assert.equal(fresh.sanitize({...freshProof,...override}),undefined);
+}
 const spec={daemonImage:'docker:29-dind@sha256:'+hash,example,images:Object.fromEntries(
   ['candidate','wizard','gitlab','runner','nginx'].map(name=>[name,{id:'sha256:'+hash,archive:path.resolve(name+'.tar')}]))};
 const config=configuration(example,{root:'root-secret',user:'test-user',password:'sync-secret'});
@@ -76,7 +115,245 @@ function fixture(overrides={}) {
   }});
   return {instance,commands,records,failRemoval:()=>{failRemoval=true;},offline:()=>{offline=true;}};
 }
+
+function freshDiagnosticFixture(source, stopAt, failure, cleanupFailure) {
+  const images=Object.fromEntries(Object.entries(spec.images).map(([role,image],index)=>
+    [role,{...image,id:'sha256:'+String(index+1).repeat(64),configDigest:'sha256:'+hash}]));
+  const {instance}=fixture({...freshSpec,images,sourceRevision:freshProof.sourceRevision,
+    sourceTree:freshProof.sourceTree,wizardSourceTree:freshProof.wizardSourceTree,
+    ciIdentity:{projectId:1,pipelineId:freshProof.pipelineId,candidateJobId:freshProof.candidateJobId},
+    publicUpgrade:{source,metadata:{source:{repository:'fixture'}}},
+    prebuiltPackage:{archive:source.archive,receipt:{pipelineId:freshProof.pipelineId,packageJobId:freshProof.packageJobId,
+      version:freshProof.version,sha256:freshProof.packageSha256}},buildMetadata:{wizard:{}},
+  });
+  const selected=instance.spec;
+  const owned=fresh.paths(instance.id);
+  instance.daemon='c'.repeat(64);
+  instance.resources=[{kind:'container',id:instance.daemon,name:instance.name}];
+  const imageIds=Object.values(images).map(image=>image.id);
+  const rows=[images.candidate.id,images.wizard.id].map(Id=>({
+    Id,Os:'linux',Architecture:'amd64',Config:{Labels:{
+      'org.opencontainers.image.revision':selected.sourceRevision,
+      'org.system-bootstrapper.source-revision':selected.sourceRevision,
+      'org.system-bootstrapper.test-job':String(selected.ciIdentity.candidateJobId),
+    }},
+  }));
+  const observed=[];
+  let media=false, cleanupStarted=false, carrierArgs;
+  const step=(phase,value='')=>{
+    observed.push(phase);
+    if(phase===stopAt)throw failure;
+    return value;
+  };
+  instance.exec=args=>{
+    if(args[0]==='inspect') {
+      const row=JSON.stringify([{Id:instance.daemon,Name:'/'+instance.name,State:{Running:true},
+        Config:{Labels:{[LABEL]:instance.id}}}]);
+      if(instance.cleanupDeadline!==undefined) {
+        cleanupStarted=true;
+        if(cleanupFailure)throw cleanupFailure;
+        return row;
+      }
+      return step('owner-validation',row);
+    }
+    if(args[3]==='docker') {
+      const inner=args.slice(4);
+      const [kind,verb]=inner;
+      if(kind==='info')return step('setup-inputs',JSON.stringify([fresh.mirror]));
+      if(verb==='ls')return kind==='image'&&!inner.includes('--digests')?imageIds.join('\n'):'';
+      if(kind==='image'&&verb==='inspect')return inner.length===4?step('image-inspection',JSON.stringify(rows))
+        :JSON.stringify([{Id:inner[2]}]);
+      if(kind==='image'&&verb==='tag')return '';
+      if(kind==='image'&&verb==='push')return step(inner.at(-1).includes('/controller:')?'controller-push':'wizard-push',
+        'digest: sha256:'+hash+' size: 42');
+      if(kind==='run') {
+        if(inner.at(-2)==='prepare')return step('runtime-preparation');
+        if(inner.includes('serve'))return step('registry-start');
+        if(inner.includes('private-fresh-quickstart')){
+          carrierArgs=args;
+          return step('carrier-invocation',stopAt==='final-evidence'?'private-fresh-fixture-output':JSON.stringify({
+            freshFirstAccess:true,version:freshProof.version,packageSha256:freshProof.packageSha256,
+          }));
+        }
+        assert(cleanupStarted&&inner.includes('-e'));
+        return '';
+      }
+      assert.deepEqual(inner,['system','df','--format','{{json .}}']);
+      return step('pre-carrier-cache',JSON.stringify({Type:'Build Cache',TotalCount:0,Active:0,Size:'0B'}));
+    }
+    if(args[2]==='mkdir')return step('workspace-setup');
+    if(args[3]==='tar')return step('source-extraction');
+    if(args[2]==='wget') {
+      observed.push('registry-readiness');
+      return stopAt==='registry-readiness'?'not-ready':'{}';
+    }
+    if(args[2]==='mount') {
+      step('media-mount');
+      media=true;
+      return '';
+    }
+    if(args[2]==='umount') {
+      assert(media);
+      media=false;
+      return '';
+    }
+    if(args[2]==='cat')return media?'19 7 0:43 / '+owned.media+' rw - tmpfs tmpfs rw,size=2097152k':'';
+    if(args[2]==='sh')return args[4].includes('printf verified')?'verified':args[4].includes('printf absent')?'absent':'';
+    assert(args[1]==='-i'&&args[3]==='sh');
+    if(args.at(-1).endsWith('/accepted-release.json'))return step('release-metadata');
+    return '';
+  };
+  return {instance,observed,cleanupStarted:()=>cleanupStarted,carrierArgs:()=>carrierArgs};
+}
+
 (async()=>{
+  const freshOwnership=fresh.paths(freshRunId);
+  const freshBaseline={containers:[],networks:[],volumes:['foreign-volume'],images:[],imageReferences:[]};
+  for(const effect of ['foreign-device','unsettled-removal','lost-reply','success']) {
+    const removed=[];
+    const mountLine='19 7 0:43 / '+freshOwnership.media+' rw - tmpfs tmpfs rw,size=2097152k';
+    let media=true;
+    const candidate={id:freshRunId,daemon:'private-daemon',spec,
+      async call(args) {
+        if(args[2]==='cat') return media?mountLine:'';
+        if(args[2]==='umount') {
+          assert.equal(args[3],freshOwnership.media);media=false;removed.push('umount');return '';
+        }
+        assert.equal(args[2],'sh');assert.equal(args[6],freshOwnership.fixture);
+        if(args[4].includes('rmdir')) {removed.push('rmdir');return '';}
+        return args[4].includes('printf verified')?'verified':'absent';
+      },
+      async inner(args) {
+        if(args[0]==='volume'&&args[1]==='ls') return 'foreign-volume'+(removed.includes('system_configuration')?'':'\nsystem_configuration');
+        if(args[0]==='volume'&&args[1]==='inspect') {
+          assert.equal(args[2],'system_configuration');
+          return JSON.stringify([{Name:args[2],Driver:'local',Labels:{'com.docker.compose.project':'system'},
+            Options:{device:effect==='foreign-device'?'/foreign/configuration':freshOwnership.live+'/configuration'}}]);
+        }
+        if(args[0]==='volume'&&args[1]==='rm') {
+          if(effect==='unsettled-removal') throw Error('removal-denied');
+          removed.push(args[2]);
+          if(effect==='lost-reply') throw Error('removal-reply-lost');
+          return '';
+        }
+        if(args[0]==='run') {assert(args.includes('type=bind,src='+freshOwnership.fixture+',dst='+freshOwnership.fixture));return '';}
+        assert.equal(args[1],'ls');return '';
+      }};
+    if(effect==='success'||effect==='lost-reply') {
+      await fresh.cleanup(candidate,freshBaseline,freshOwnership,[],true);
+      assert.deepEqual(removed,['system_configuration','umount','rmdir']);
+    } else {
+      await assert.rejects(fresh.cleanup(candidate,freshBaseline,freshOwnership,[],true));
+      assert.deepEqual(removed,[]);
+    }
+  }
+  const image='sha256:'+hash, pushed='sha256:'+'d'.repeat(64);
+  const pushRepo='127.0.0.1:15678/'+freshOwnership.repository+'/controller';
+  const createdTag=pushRepo+':candidate', createdDigest=pushRepo+'@'+pushed;
+  const onlyBaseline={...freshBaseline,images:[image],imageReferences:['safe/original stable <none> '+image]};
+  const references=new Set(['safe/original:stable']);
+  const mutations=[], aliasJournal=[];
+  const tagCandidate={id:freshRunId,daemon:'private-daemon',spec,
+    async call(args) {
+      if(args[2]==='cat') return '';
+      assert.equal(args[2],'sh');
+      return args[4].includes('printf verified')?'verified':args[4].includes('printf absent')?'absent':'';
+    },
+    async inner(args) {
+      if(args[0]==='image'&&args[1]==='tag') {
+        assert.deepEqual(aliasJournal,[{ref:createdTag,id:image,pushRepository:pushRepo}]);
+        assert.equal(args[3],createdTag);references.add(createdTag);references.add(createdDigest);
+        throw Error('tag-reply-lost');
+      }
+      if(args[0]==='image'&&args[1]==='inspect') return JSON.stringify([{Id:image,
+        RepoTags:[...references].filter(ref=>!ref.includes('@')),RepoDigests:[...references].filter(ref=>ref.includes('@'))}]);
+      if(args[0]==='image'&&args[1]==='rm') {mutations.push(args[2]);references.delete(args[2]);return '';}
+      if(args[0]==='volume'&&args[1]==='ls') return 'foreign-volume';
+      if(args[0]==='image'&&args.includes('--digests')) return [...references].map(ref=>{
+        if(ref===createdTag) return pushRepo+' candidate <none> '+image;
+        if(ref===createdDigest) return pushRepo+' <none> '+pushed+' '+image;
+        return onlyBaseline.imageReferences[0];
+      }).join('\n');
+      if(args[0]==='image'&&args[1]==='ls') return image;
+      return '';
+    }};
+  await assert.rejects(fresh.tagOwned(tagCandidate,aliasJournal,createdTag,image,pushRepo),/tag-reply-lost/);
+  await fresh.cleanup(tagCandidate,onlyBaseline,freshOwnership,aliasJournal,false);
+  assert.deepEqual(mutations,[createdTag,createdDigest]);
+  assert.deepEqual([...references],['safe/original:stable']);
+  const primary=Object.assign(Error('fresh-quickstart-http-failed'),{exitCode:7});
+  const dual=fresh.stageFailure(primary,Error('private-transport-input'));
+  assert.equal(dual.cause,primary);
+  assert.equal(dual.message,'fresh-quickstart-http-failed');
+  const stageFixture=fixture(),freshStage='fresh-quickstart-prebuilt-first-access';
+  await assert.rejects(stageFixture.instance.stage(freshStage,async()=>{throw dual;}),error=>error===dual);
+  const persisted=recover({runId:freshRunId,resources:[],results:stageFixture.instance.results});
+  assert.deepEqual(persisted.results,[{name:freshStage,status:'failed',milliseconds:0,
+    reason:'fresh-quickstart-http-failed',exitCode:7,fixtureCleanup:'unverified'}]);
+  assert(!JSON.stringify(persisted.results).includes('private-transport-input'));
+  assert.deepEqual(recover({runId:freshRunId,resources:[],evidence:{freshQuickstart:freshProof}}).evidence.freshQuickstart,freshProof);
+  assert.equal(recover({runId:'d'.repeat(24),resources:[],evidence:{freshQuickstart:freshProof}}).evidence?.freshQuickstart,undefined);
+  const quickstartInputs=fs.mkdtempSync(path.join(os.tmpdir(),'fresh-quickstart-diagnostics-'));
+  try {
+    const archive=path.join(quickstartInputs,'source.tar');
+    fs.writeFileSync(archive,'fixture source');
+    const source={archive,sha256:require('../e2e/recovery').hashFile(archive)};
+    for(const [operation,reason,details,failCleanup=false] of [
+      ['source-extraction','fresh-quickstart-source-extraction-failed',{exitCode:7}],
+      ['owner-validation','fresh-quickstart-owner-validation-failed',{exitCode:7}],
+      ['setup-inputs','fresh-quickstart-setup-inputs-failed',{exitCode:7}],
+      ['workspace-setup','fresh-quickstart-workspace-setup-failed',{exitCode:7}],
+      ['runtime-preparation','fresh-quickstart-runtime-preparation-failed',{exitCode:7}],
+      ['image-inspection','fresh-quickstart-image-inspection-failed',{exitCode:7}],
+      ['registry-start','fresh-quickstart-registry-start-failed',{exitCode:7}],
+      ['registry-readiness','fresh-quickstart-registry-readiness-failed',{}],
+      ['controller-push','fresh-quickstart-controller-push-failed',{exitCode:7},true],
+      ['wizard-push','fresh-quickstart-wizard-push-failed',{exitCode:7}],
+      ['release-metadata','fresh-quickstart-release-metadata-failed',{exitCode:7}],
+      ['media-mount','fresh-quickstart-media-mount-failed',{systemCode:'ETIMEDOUT'}],
+      ['pre-carrier-cache','fresh-quickstart-pre-carrier-cache-failed',{exitCode:7}],
+      ['runtime-preparation','candidate-overall-timeout',{systemCode:'ETIMEDOUT'}],
+      ['carrier-invocation','fresh-quickstart-carrier-invocation-failed',{exitCode:7}],
+      ['carrier-invocation','fresh-quickstart-http-failed',{exitCode:7}],
+      ['carrier-invocation','fresh-quickstart-install-artifact-verification-failed',{exitCode:1},true],
+      ['final-evidence','fresh-quickstart-final-evidence-failed',{}],
+    ]) {
+      const failure=Object.assign(Error(operation==='carrier-invocation'&&Object.values(fresh.failureCodes).includes(reason)?reason:'private-fresh-fixture-output'),
+        details,{stderr:'private-fresh-fixture-output',args:['private-fresh-fixture-output']});
+      const {instance,observed,cleanupStarted}=freshDiagnosticFixture(source,operation,failure,
+        failCleanup?Error('private-fresh-cleanup-output'):undefined);
+      await assert.rejects(instance.stage(freshStage,()=>fresh.run(instance)));
+      assert.equal(cleanupStarted(),!['owner-validation','setup-inputs','workspace-setup'].includes(operation));
+      assert.equal(instance.cleanupDeadline,undefined);
+      if(operation==='registry-readiness')assert(observed.includes(operation));
+      else if(operation==='final-evidence')assert(observed.includes('carrier-invocation'));
+      else assert.equal(observed.filter(phase=>phase===operation).length,1);
+      const output=path.join(quickstartInputs,'report');
+      instance.report(output);
+      const raw=fs.readFileSync(path.join(output,'results.json'),'utf8');
+      assert(!raw.includes('private-fresh-'));
+      const report=JSON.parse(raw);
+      const expected={name:freshStage,status:'failed',milliseconds:operation==='registry-readiness'?30000:0,
+        reason,...details,...(failCleanup?{fixtureCleanup:'unverified'}:{})};
+      assert.deepEqual(report.results,[expected]);
+      assert.deepEqual(recover(report).results,[expected]);
+    }
+    const completed=freshDiagnosticFixture(source);
+    const proof=await fresh.run(completed.instance);
+    assert.equal(completed.cleanupStarted(),true);
+    assert.equal(fresh.sanitize(proof)?.cleanupVerified,true);
+    const argv=completed.carrierArgs();
+    const {fixture:workspace,media}=fresh.paths(completed.instance.id);
+    assert.deepEqual(argv.slice(0,5),['exec','-i',completed.instance.daemon,'docker','run']);
+    const mounts=argv.flatMap((flag,index)=>['--mount','--volume'].includes(flag)?[[flag,argv[index+1]]]:[]);
+    const destination=([flag,value])=>flag==='--mount'?/(?:^|,)dst=([^,]+)/.exec(value)?.[1]:value.split(':')[1];
+    assert.deepEqual(mounts.filter(mount=>[workspace,media].includes(destination(mount))),[
+      ['--mount','type=bind,src='+workspace+',dst='+workspace+',bind-recursive=disabled'],
+      ['--mount','type=bind,src='+media+',dst='+media],
+    ],'The daemon must mount the media exactly once');
+  } finally {
+    fs.rmSync(quickstartInputs,{recursive:true,force:true});
+  }
   for(const quoted of [false,true]) {
     const serialized=fixture();const previous=serialized.instance.request;
     serialized.instance.request=async(url,options)=>{
@@ -122,6 +399,19 @@ function fixture(overrides={}) {
     for(const failureCodes of [{'Fixed fixture failure':'secret-fixture-token'},{'fixture failure':'configuration-round-trip-mismatch'}]) {
       assert.throws(()=>streamed.exec(['exec'],{failureCodes,timeout:2000}),error=>error.message==='docker-exec-failed'&&error.exitCode===7);
     }
+    fs.writeFileSync(path.join(streams,'docker'),
+      '#!/bin/sh\nprintf "%s\\n" "'+installArtifact+'" "'+privateInstall+'" >&2\nexit 7\n',{mode:0o755});
+    assert.throws(()=>streamed.exec(['exec'],{failureCodes:fresh.failureCodes,timeout:2000}),error=>{
+      assert.equal(error.message,'fresh-quickstart-install-artifact-verification-failed');
+      assert.equal(error.exitCode,7);
+      assert(!String(error.stack).includes(privateInstall));
+      assert(!JSON.stringify(error).includes(privateInstall));
+      return true;
+    });
+    fs.writeFileSync(path.join(streams,'docker'),
+      '#!/bin/sh\nprintf "%s\\n" "'+installArtifact+' '+privateInstall+'" >&2\nexit 7\n',{mode:0o755});
+    assert.throws(()=>streamed.exec(['exec'],{failureCodes:fresh.failureCodes,timeout:2000}),
+      error=>error.message==='docker-exec-failed'&&error.exitCode===7);
     fs.writeFileSync(path.join(streams,'docker'),'#!/bin/sh\nprintf "%s\\n" "Seed operation failed: storage-operation-busy." >&2\nexec sleep 2\n',{mode:0o755});
     assert.throws(()=>streamed.exec(['exec'],{timeout:100,failureCodes:{'Seed operation failed: storage-operation-busy.':'storage-operation-busy'}}),
       error=>error.message==='docker-exec-failed'&&error.systemCode==='ETIMEDOUT'&&error.exitCode===undefined);
@@ -335,9 +625,10 @@ function fixture(overrides={}) {
   assert.equal(fullRecovery.spec.images.candidate.id,'sha256:'+hash);
   assert.equal(fullRecovery.results[0].name,'registry-build-push-pull-run');
   assert.equal(fullRecovery.results[0].milliseconds,123);
-  const durable=recover({...fullReceipt,evidence:{jobs:[{id:3,name:'registry-round-trip',status:'failed',diagnostics:{...classified,private:'secret-fixture-token'}}],
+  const durable=recover({...fullReceipt,evidence:{backupObserverDisconnectVerified:true,jobs:[{id:3,name:'registry-round-trip',status:'failed',diagnostics:{...classified,private:'secret-fixture-token'}}],
     recovery:{runId:'a'.repeat(24),backupOnly:true,originalHostRemoved:true,syntheticTlsVerified:true,acmeRenewalVerified:false,privateWizardPinVerified:false,mergeRequestRecoveryVerified:true,private:'secret-fixture-token'}}});
   assert.deepEqual(durable.evidence.jobs[0].diagnostics,classified);
+  assert.equal(durable.evidence.backupObserverDisconnectVerified,true);
   assert.deepEqual(durable.evidence.recovery,{runId:'a'.repeat(24),backupOnly:true,originalHostRemoved:true,syntheticTlsVerified:true,acmeRenewalVerified:false,privateWizardPinVerified:false,mergeRequestRecoveryVerified:true});
   assert(!JSON.stringify(durable.evidence).includes('secret-fixture-token'));
   assert.deepEqual(fullRecovery.evidence,{projectId:1,pipelineId:2,jobs:[{id:3,name:'registry-round-trip',status:'success',runnerId:4,duration:5}]});

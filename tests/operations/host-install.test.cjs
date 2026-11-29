@@ -2,11 +2,11 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {spawnSync}=require('node:child_process');
-const api=require('../../dist/modules/host');
-const {nativeProcess}=require('../../dist/common/runtime/process');
+const api=require('../../apps/bootstrapper/dist/modules/host');
+const {nativeProcess,ProcessFailure}=require('../../apps/bootstrapper/dist/common/runtime/process');
 const controller='docker.io/example/system@sha256:'+'a'.repeat(64),wizard='docker.io/example/wizard@sha256:'+'b'.repeat(64);
 const id=n=>'sha256:'+n.repeat(64);
-function fixture(t,monorepo=false) {
+function fixture(t,monorepo=false,{firewall=false}={}) {
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'host-install-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const checkout=path.join(dir,'checkout'),root=path.join(dir,'live'),selector=path.join(dir,'persistence.env');
  fs.mkdirSync(checkout);fs.mkdirSync(path.join(root,'configuration'),{recursive:true});
@@ -14,8 +14,15 @@ function fixture(t,monorepo=false) {
  const git=(...args)=>nativeProcess.run('git',['-C',checkout,...args]).stdout.trim();
  git('init','--quiet');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
  fs.writeFileSync(path.join(checkout,'VERSION'),'2.0.0\n');
- fs.writeFileSync(path.join(checkout,'source.txt'),'Reviewed source\n');fs.mkdirSync(path.join(checkout,'wizard'));
- if(monorepo)fs.writeFileSync(path.join(checkout,'wizard/index.ts'),'export {};\n');
+ fs.writeFileSync(path.join(checkout,'source.txt'),'Reviewed source\n');
+ const wizardSource=path.join(checkout,firewall?'apps/wizard':'wizard');
+ fs.mkdirSync(wizardSource,{recursive:true});
+ if(monorepo)fs.writeFileSync(path.join(wizardSource,'index.ts'),'export {};\n');
+ if(firewall){
+  const unit='infrastructure/firewall/system-bootstrapper-firewall.service';
+  fs.mkdirSync(path.dirname(path.join(checkout,unit)),{recursive:true});
+  fs.copyFileSync(path.resolve(__dirname,'../..',unit),path.join(checkout,unit));
+ }
  git('add','.');if(!monorepo)git('update-index','--add','--cacheinfo','160000,'+'c'.repeat(40)+',wizard');git('commit','--quiet','-m','Fixture');
  const identity=new api.HostInstallService().source(checkout),calls=[];
  let job=20,failStartup=false;
@@ -23,7 +30,7 @@ function fixture(t,monorepo=false) {
  const runner={run(binary,args,options={}){calls.push({binary,args,options});let stdout='';
   if(binary==='git')return nativeProcess.run(binary,args,options);
   if(binary==='docker'&&args[1]==='image')stdout=JSON.stringify([image(args.at(-1))]);
-  if(failStartup&&args[0]===path.resolve(__dirname,'../../dist/cli/main.js')&&args[1]==='start')throw Error('failure');
+  if(failStartup&&args[0]===path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js')&&args[1]==='start')throw Error('failure');
   return {stdout,stderr:'',status:0};
  }};
  const guard=()=>api.initializationGuard(path.join(dir,'guard'));
@@ -43,10 +50,174 @@ for(const monorepo of [false,true])test('complete fresh '+(monorepo?'monorepo':'
  assert.deepEqual(result.sourceCommit,f.identity.sourceCommit);
  assert.equal(fs.readFileSync(path.join(f.root,'configuration/.release-images.env'),'utf8'),'BOOTSTRAPPER_IMAGE='+controller+'\nWIZARD_IMAGE='+wizard+'\n');
  assert.equal(fs.statSync(path.join(f.root,'configuration/.release-images.env')).mode&0o777,0o600);
- const startup=f.calls.filter(c=>c.args[0]===path.resolve(__dirname,'../../dist/cli/main.js')&&c.args[1]==='start');assert.equal(startup.length,1);assert.equal(startup[0].options.env.SYSTEM_BOOTSTRAPPER_SKIP_BUILD,'1');
+ const startup=f.calls.filter(c=>c.args[0]===path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js')&&c.args[1]==='start');assert.equal(startup.length,1);assert.equal(startup[0].options.env.SYSTEM_BOOTSTRAPPER_SKIP_BUILD,'1');
+ assert(!f.calls.some(call=>call.args[1]==='firewall'),'a checkout without the firewall unit still starts normally');
  assert(!f.calls.some(c=>c.args.includes('build')));assert(!fs.existsSync(path.join(f.root,'configuration/.docker.env')));
- assert.equal(f.calls.find(c=>c.args[0]===path.resolve(__dirname,'../../dist/cli/main.js')&&c.args[1]==='persistence').options.env.PERSISTENCE_CHECK_ONLY,'1');
+ assert.equal(f.calls.find(c=>c.args[0]===path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js')&&c.args[1]==='persistence').options.env.PERSISTENCE_CHECK_ONLY,'1');
 });
+
+for (const saved of [false,true]) test('firewall provisioning precedes host start with a '+(saved?'saved':'new')+' storage selector', t => {
+ const f=fixture(t,true,{firewall:true});
+ const original=fs.readFileSync(f.selector);
+ const ignored=path.join(f.dir,'inherited-live');
+ if(!saved)fs.unlinkSync(f.selector);
+ f.service.environment={
+  PERSISTENCE_MODE:saved?'volume':'local',PERSISTENT_MOUNT:saved?ignored:'/',
+  PERSISTENT_DIR:saved?ignored:f.root,PERSISTENCE_ENV_FILE:ignored,PERSISTENCE_CHECK_ONLY:'1',
+ };
+ const readReceipt=()=>JSON.parse(fs.readFileSync(path.join(f.root,'configuration/.release-images.json'),'utf8'));
+ const run=f.service.runner.run;
+ let selectedAtProvision;
+ t.mock.method(f.service.runner,'run',(binary,args,options)=>{
+  if(args[1]==='firewall'){
+   selectedAtProvision={receipt:readReceipt(),selector:fs.readFileSync(f.selector),
+    selectorMode:fs.statSync(f.selector).mode&0o777};
+  }
+  return run(binary,args,options);
+ });
+
+ const result=f.service.install(f.args,f.checkout);
+ const cli=path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js');
+ const steps=f.calls.filter(call=>call.binary===process.execPath&&call.args[0]===cli);
+ assert.deepEqual(steps.map(call=>call.args[1]),['persistence','persistence','firewall','start']);
+ const [preflight,storage,firewall,start]=steps;
+ assert.equal(preflight.options.env.PERSISTENCE_CHECK_ONLY,'1');
+ assert.equal(storage.options.env.PERSISTENCE_ENV_FILE,saved?f.selector:undefined);
+ assert.deepEqual(firewall.args,[cli,'firewall','host-provision','--checkout',f.checkout,
+  '--state',path.join(f.root,'configuration')]);
+ assert.deepEqual(start.args,[cli,'start','--checkout',f.checkout]);
+ for(const call of [firewall,start]){
+  assert.equal(call.options.env.PERSISTENCE_ENV_FILE,f.selector);
+  assert.equal(call.options.env.PERSISTENCE_MODE,'local');
+  assert.equal(call.options.env.PERSISTENT_DIR,f.root);
+  assert.equal(call.options.env.PERSISTENCE_CHECK_ONLY,undefined);
+ }
+ assert.equal(start.options.env.SYSTEM_BOOTSTRAPPER_SKIP_BUILD,'1');
+ assert.equal(result.sourceLayout,'system-monorepo-v2');
+ assert.equal(result.status,'startup-requested');
+ assert.deepEqual(readReceipt(),result);
+ assert.deepEqual(selectedAtProvision.receipt,{...result,status:'selected'});
+ assert.equal(selectedAtProvision.selectorMode,0o600);
+ assert.deepEqual(selectedAtProvision.selector,fs.readFileSync(f.selector));
+ assert(!fs.existsSync(ignored));
+ if(saved){
+  assert.deepEqual(selectedAtProvision.selector,original);
+  const savedConfig=path.join(f.root,'configuration/.docker.env');
+  fs.writeFileSync(savedConfig,'existing configuration\n',{mode:0o600});
+  f.calls.length=0;
+  assert.throws(()=>f.service.install(f.args,f.checkout),/fresh-install-saved-configuration-exists/);
+  assert.deepEqual(f.calls.filter(call=>call.args[0]===cli).map(call=>call.args[1]),['persistence']);
+  assert.deepEqual(readReceipt(),result);
+  assert.equal(fs.readFileSync(savedConfig,'utf8'),'existing configuration\n');
+ }
+});
+
+test('nonzero firewall provisioning prevents host start and retains the selected pair for a safe retry', t => {
+ const f=fixture(t,true,{firewall:true});
+ const profile=path.join(f.root,'configuration/.release-images.env');
+ const receipt=path.join(f.root,'configuration/.release-images.json');
+ const selector=fs.readFileSync(f.selector);
+ const run=f.service.runner.run;
+ let refuse=true;
+ const events=[];
+ t.mock.method(f.service.runner,'run',(binary,args,options)=>{
+  const result=run(binary,args,options);
+  if(binary===process.execPath&&['firewall','start'].includes(args[1]))events.push(args[1]);
+  if(args[1]==='firewall'&&refuse)throw new ProcessFailure(binary,17,null,false);
+  return result;
+ });
+
+ assert.throws(()=>f.service.install(f.args,f.checkout),error=>
+  error instanceof api.HostPolicyError&&error.message==='command-failed:'+path.basename(process.execPath));
+ assert.deepEqual(events,['firewall']);
+ const failed=JSON.parse(fs.readFileSync(receipt,'utf8'));
+ const selected=fs.readFileSync(profile,'utf8');
+ assert.equal(failed.status,'startup-failed');
+ assert.equal(failed.sourceCommit,f.identity.sourceCommit);
+ assert.equal(failed.images.controller.reference,controller);
+ assert.equal(failed.images.wizard.reference,wizard);
+ assert.equal(selected,'BOOTSTRAPPER_IMAGE='+controller+'\nWIZARD_IMAGE='+wizard+'\n');
+ assert.deepEqual(fs.readFileSync(f.selector),selector);
+ assert(!fs.existsSync(path.join(f.root,'configuration/.docker.env')));
+
+ refuse=false;
+ const different=controller.replace(id('a'),id('f'));
+ assert.throws(()=>f.service.install({...f.args,controller:different},f.checkout),
+  /fresh-release-selection-already-differs/);
+ assert.deepEqual(events,['firewall']);
+ assert.deepEqual(JSON.parse(fs.readFileSync(receipt,'utf8')),failed);
+ assert.equal(fs.readFileSync(profile,'utf8'),selected);
+
+ const retried=f.service.install(f.args,f.checkout);
+ assert.deepEqual(events,['firewall','firewall','start']);
+ assert.equal(retried.status,'startup-requested');
+ assert.deepEqual(retried.images,failed.images);
+ assert.equal(retried.sourceCommit,failed.sourceCommit);
+ assert.deepEqual(JSON.parse(fs.readFileSync(receipt,'utf8')),retried);
+ assert.equal(fs.readFileSync(profile,'utf8'),selected);
+ assert.deepEqual(fs.readFileSync(f.selector),selector);
+});
+test('fresh installation prepares its verified storage before binding the newly written selector', t => {
+ const f=fixture(t,true);
+ fs.unlinkSync(f.selector);
+ f.service.environment={PERSISTENCE_MODE:'local',PERSISTENT_MOUNT:'/',PERSISTENT_DIR:f.root,
+   PERSISTENCE_ENV_FILE:path.join(f.dir,'foreign-selector.env')};
+ const result=f.service.install(f.args,f.checkout);
+ assert.equal(result.status,'startup-requested');
+ const storage=f.calls.filter(call=>call.args[1]==='persistence');
+ assert.equal(storage.length,2);
+ for(const call of storage){
+   assert.equal(call.options.env.PERSISTENCE_ENV_FILE,undefined);
+   assert.equal(call.options.env.PERSISTENT_DIR,f.root);
+ }
+ const start=f.calls.find(call=>call.args[1]==='start');
+ assert.equal(start.options.env.PERSISTENCE_ENV_FILE,f.selector);
+ assert.match(fs.readFileSync(f.selector,'utf8'),/^PERSISTENT_DIR='/m);
+ assert.equal(fs.statSync(f.selector).mode&0o777,0o600);
+});
+
+test('saved storage selection wins and existing configuration blocks fresh startup', t => {
+ const f=fixture(t,true), selector=fs.readFileSync(f.selector);
+ const foreign=path.join(f.dir,'foreign-live');
+ f.service.environment={PERSISTENCE_MODE:'volume',PERSISTENT_MOUNT:foreign,PERSISTENT_DIR:foreign,
+   PERSISTENT_ENV_FILE:path.join(f.dir,'wrong-persistence.env')};
+ const installed=f.service.install(f.args,f.checkout);
+ assert.equal(installed.status,'startup-requested');
+ const invoked=f.calls.filter(call=>['persistence','start'].includes(call.args[1]));
+ assert(invoked.length===3&&invoked.every(call=>call.options.env.PERSISTENCE_ENV_FILE===f.selector &&
+   call.options.env.PERSISTENCE_MODE==='local'&&call.options.env.PERSISTENT_DIR===f.root));
+ assert(fs.readFileSync(f.selector).equals(selector));
+ const saved=path.join(f.root,'configuration/.docker.env');
+ fs.writeFileSync(saved,'retained configuration\n',{mode:0o600});
+ f.calls.length=0;
+ assert.throws(()=>f.service.install(f.args,f.checkout),/fresh-install-saved-configuration-exists/);
+ assert.equal(fs.readFileSync(saved,'utf8'),'retained configuration\n');
+ assert(fs.readFileSync(f.selector).equals(selector));
+ assert(!f.calls.some(call=>call.binary==='docker'));
+ assert(!fs.existsSync(foreign));
+});
+
+test('explicit saved volume and UUID fail native fresh installation before starting services when missing', t => {
+ const f=fixture(t,true), mount=path.join(f.dir,'missing-volume'), live=path.join(mount,'platform');
+ const selector=Buffer.from(`PERSISTENCE_MODE=volume\nPERSISTENT_MOUNT='${mount}'\nPERSISTENT_DIR='${live}'\nPERSISTENT_UUID='fixture-volume-uuid'\n`);
+ fs.writeFileSync(f.selector,selector);
+ const run=f.service.runner.run;
+ t.mock.method(f.service.runner,'run',(binary,args,options)=>{
+   if(args[1]==='persistence'){
+     f.calls.push({binary,args,options});
+     return nativeProcess.run(binary,args,options);
+   }
+   return run(binary,args,options);
+ });
+ assert.throws(()=>f.service.install(f.args,f.checkout),/command-failed/);
+ assert.deepEqual(f.calls.filter(call=>call.args[1]==='persistence').map(call=>[
+   call.options.env.PERSISTENCE_MODE,call.options.env.PERSISTENT_UUID,call.options.env.PERSISTENCE_CHECK_ONLY,
+ ]),[['volume','fixture-volume-uuid','1']]);
+ assert(!f.calls.some(call=>call.binary==='docker'||call.args[1]==='start'));
+ assert(!fs.existsSync(mount));
+ assert(fs.readFileSync(f.selector).equals(selector));
+});
+
 test('image identities reject wrong platform, digest, source, job and monorepo/legacy confusion',t=>{
  const f=fixture(t,true);
  for(const change of [i=>i.Os='windows',i=>i.Architecture='arm64',i=>i.RepoDigests=[controller],i=>i.Config.Labels['org.opencontainers.image.revision']='c'.repeat(40),i=>i.Config.Labels['org.system-bootstrapper.source-revision']='0'.repeat(40),...['',0,'0','9007199254740992'].map(job=>i=>i.Config.Labels['org.system-bootstrapper.test-job']=job)]) {
@@ -81,7 +252,7 @@ test('accepted metadata refuses altered source, mixed layouts, image pair, candi
 });
 test('different candidate attempts refuse selectors and startup',t=>{
  const f=fixture(t);f.setJob(21);assert.throws(()=>f.service.install(f.args,f.checkout),/one-accepted-candidate-job/);
- assert(!fs.existsSync(path.join(f.root,'configuration/.release-images.env')));assert(!f.calls.some(c=>c.args[0]===path.resolve(__dirname,'../../dist/cli/main.js')&&c.args[1]==='start'));
+ assert(!fs.existsSync(path.join(f.root,'configuration/.release-images.env')));assert(!f.calls.some(c=>c.args[0]===path.resolve(__dirname,'../../apps/bootstrapper/dist/cli/main.js')&&c.args[1]==='start'));
 });
 test('candidate differing from metadata refuses writes, containerd exact manifest identity is supported',t=>{
  const f=fixture(t),filename=path.join(f.dir,'release.json');f.args.releaseMetadata=filename;f.metadata.acceptance.candidateJobId=21;
@@ -152,7 +323,7 @@ test('reviewed upgrade graph resolves explicit paths and rejects unsafe migratio
 });
 test('storage selectors parse literal quotes without executing configuration',t=>{
  const f=fixture(t);
- const {environmentAssignments}=require('../../dist/common/runtime/environmentAssignments');
+ const {environmentAssignments}=require('../../apps/bootstrapper/dist/common/runtime/environmentAssignments');
  assert.deepEqual(environmentAssignments('NGINX_IMAGE=old\nunset NGINX_IMAGE OTHER # defaults\nLAST=value\n'),{NGINX_IMAGE:'',OTHER:'',LAST:'value'});
  for(const invalid of ['unset A; touch /tmp/file', 'unset $(command)', 'unset -- A', 'unset A && command'])assert.throws(()=>environmentAssignments(invalid));
  assert.deepEqual(environmentAssignments("# heading\nexport A='a b'\nB='a'\\''b'\nC=plain # note\nD=\"x\\$y\"\n"),{A:'a b',B:"a'b",C:'plain',D:'x$y'});
