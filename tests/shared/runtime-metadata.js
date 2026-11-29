@@ -79,12 +79,10 @@ test(version + ' binds ordered routed metadata observations to both runs, native
     controllerImageId:imageIds.candidate, wizardImageId:imageIds.wizard, ...build};
   const initial = receipt(originalCandidate, [originalObservation]);
   const sameLayout = version === '2.1.1';
-  if (!sameLayout) {
-    await verifyOriginal(originalCandidate);
-    assert.deepEqual(originalCandidate.evidence.routedMetadata, initial);
-    await assert.rejects(verifyOriginal({...originalCandidate, inner:async()=>image('9')+'\n'+imageIds.wizard}),
-      /routed-runtime-metadata-evidence-invalid/);
-  }
+  await verifyOriginal(originalCandidate);
+  assert.deepEqual(originalCandidate.evidence.routedMetadata, initial);
+  await assert.rejects(verifyOriginal({...originalCandidate, inner:async()=>image('9')+'\n'+imageIds.wizard}),
+    /routed-runtime-metadata-evidence-invalid/);
   const previousBuild = candidateBuildMetadata(fromVersion, 'd'.repeat(40), {
     CI_JOB_ID: '333', CI_JOB_STARTED_AT: '2026-01-01T00:00:00Z',
   });

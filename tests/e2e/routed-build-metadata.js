@@ -2,6 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const { verifyWizardBuildOutput } = require('../../apps/bootstrapper/dist/common/runtime/buildMetadata');
+const { guidedPublicUpgradeRoute } = require('../../apps/bootstrapper/dist/modules/release/publicUpgradeEvidence');
 const { readRoutedMetadataEvidence, routedBuildStage } =
   require('../../apps/bootstrapper/dist/modules/release/routedMetadataEvidence');
 
@@ -72,7 +73,8 @@ async function selectedPair(candidate) {
 
 async function verifyOriginal(candidate) {
   const metadata = await verifyRoutedBuild(candidate);
-  if (candidate.spec.fullAcceptance !== true || candidate.spec.restore) return;
+  if (candidate.spec.fullAcceptance !== true || candidate.spec.restore ||
+    !guidedPublicUpgradeRoute(metadata.controllerVersion)) return;
   const [controllerImageId, wizardImageId, extra] = await selectedPair(candidate);
   if (extra !== undefined || controllerImageId !== candidate.spec.images.candidate.id ||
     wizardImageId !== candidate.spec.images.wizard.id) throw Error('routed-runtime-metadata-evidence-invalid');

@@ -6,7 +6,6 @@ import { imageId, positive, record, revision } from './sourceIdentity';
 import type { CandidateProof, PublicationContext, SourceIdentity } from './types';
 
 export const operationalCliStage = 'operational-cli-observation';
-export const operationalCliVersion = '2.1.0';
 const readinessStage = 'gitlab-and-runner-ready';
 const format = 'system-operational-cli-observation-v1';
 
