@@ -150,7 +150,7 @@ const messages = {
 const guidedSteps = {
   en: {
     prerequisites:
-      'Prepare the verified 2.1.0 CLI and target checkout. Check that the installed GitLab automation account can verify the running services.',
+      'Prepare the verified CLI and checkout for the target release. Check that the installed GitLab automation account can verify the running services.',
     backup:
       'Select the configured Seed filesystem and fresh ZIP paths for the backups before and after the upgrade.',
     preflight:
@@ -164,7 +164,7 @@ const guidedSteps = {
   },
   de: {
     prerequisites:
-      'Bereiten Sie die verifizierte CLI für 2.1.0 und den Checkout der Zielversion vor. Das eingerichtete GitLab-Automatisierungskonto muss die laufenden Dienste prüfen können.',
+      'Bereiten Sie die verifizierte CLI und den Checkout der Zielversion vor. Das eingerichtete GitLab-Automatisierungskonto muss die laufenden Dienste prüfen können.',
     backup:
       'Wählen Sie das konfigurierte Seed-Dateisystem und neue ZIP-Pfade für die Sicherungen vor und nach dem Upgrade.',
     preflight:
@@ -178,7 +178,7 @@ const guidedSteps = {
   },
   ko: {
     prerequisites:
-      '검증된 2.1.0 CLI와 대상 버전의 체크아웃을 준비하세요. 설치된 GitLab 자동화 계정이 실행 중인 서비스를 확인할 수 있어야 합니다.',
+      '대상 버전의 검증된 CLI와 체크아웃을 준비하세요. 설치된 GitLab 자동화 계정이 실행 중인 서비스를 확인할 수 있어야 합니다.',
     backup:
       '구성된 Seed 파일시스템에서 업그레이드 전후 백업에 사용할 새 ZIP 경로를 각각 선택하세요.',
     preflight:
@@ -193,7 +193,9 @@ const guidedSteps = {
 };
 
 function usesGuidedUpgrade(edge: UpgradeTransition) {
-  return edge.from === '2.0.1' && edge.to === '2.1.0';
+  return (
+    (edge.from === '2.0.1' && edge.to === '2.1.0') || (edge.from === '2.1.0' && edge.to === '2.1.1')
+  );
 }
 
 export function migrationCommand(edge: UpgradeTransition, operation: string) {

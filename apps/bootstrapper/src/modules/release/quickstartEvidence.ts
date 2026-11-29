@@ -1,6 +1,7 @@
 import { candidateCliArtifact } from './candidateCliArtifact';
 import { requirePublication } from './githubTransport';
 import { originalCandidateProof } from './originalCandidateProof';
+import { guidedPublicUpgradeRoute } from './publicUpgradeEvidence';
 import { imageId, record } from './sourceIdentity';
 import type { CandidateProof, PublicationContext, SourceIdentity } from './types';
 
@@ -14,7 +15,9 @@ export function requireQuickstartEvidence(
   selected: CandidateProof,
   version: string,
 ): void {
-  if (version !== '2.1.0') {
+  const route = guidedPublicUpgradeRoute(version);
+
+  if (!route) {
     return;
   }
 
@@ -60,14 +63,19 @@ export function requireQuickstartEvidence(
       ),
     'The original and recovered candidates must identify the same tested prebuilt images.',
   );
+  const unexpectedLayoutCheck =
+    route.layoutHandoff === 'releasedLayoutRefused'
+      ? 'releasedLayoutCompatible'
+      : 'releasedLayoutRefused';
   requirePublication(
     handoff.packageSha256 === receipt.sha256 &&
       handoff.packageJobId === receipt.packageJobId &&
       handoff.pipelineId === ci.pipelineId &&
       handoff.sourceRevision === source.sourceRevision &&
-      ['releasedLayoutRefused', 'checkoutHydrated', 'freshSelectionVerified'].every(
+      [route.layoutHandoff, 'checkoutHydrated', 'freshSelectionVerified'].every(
         (key) => handoff[key] === true,
-      ),
+      ) &&
+      handoff[unexpectedLayoutCheck] === undefined,
     'The running predecessor must hand off to the same verified CLI package.',
   );
 }

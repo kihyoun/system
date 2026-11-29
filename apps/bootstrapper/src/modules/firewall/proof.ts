@@ -1,6 +1,7 @@
 import { firewallRequire } from './address';
 import { firewallObject } from './policy';
 import { originalCandidateProof } from '../release/originalCandidateProof';
+import { guidedPublicUpgradeRoute } from '../release/publicUpgradeEvidence';
 import type { CandidateProof, Execute, PublicationContext, SourceIdentity } from '../release/types';
 
 export const firewallStage = 'firewall-native-private-ingress';
@@ -94,13 +95,15 @@ export function requireFirewallCandidate(
     (source.sourceLayout === 'system-monorepo-v2' ? 'apps/bootstrapper/' : '') +
     'src/modules/firewall/rules.ts';
 
+  const requiredForRelease = guidedPublicUpgradeRoute(releaseVersion) !== undefined;
+
   if (!tracked(marker)) {
-    firewallRequire(releaseVersion !== '2.1.0', 'firewall-candidate-source-marker-required');
+    firewallRequire(!requiredForRelease, 'firewall-candidate-source-marker-required');
     return;
   }
 
-  const requireWeb = releaseVersion === '2.1.0' || tracked('tests/e2e/firewall-web.js');
-  const requireHost = releaseVersion === '2.1.0' || tracked('tests/firewall/systemd-guest.js');
+  const requireWeb = requiredForRelease || tracked('tests/e2e/firewall-web.js');
+  const requireHost = requiredForRelease || tracked('tests/firewall/systemd-guest.js');
   const required: string[] = [
     firewallStage,
     ...(requireHost ? [firewallHostStage] : []),

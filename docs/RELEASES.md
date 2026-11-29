@@ -144,6 +144,13 @@ publication retries and recorded recovery dependencies. It requires evidence
 from the selected project before removing anything. GitLab manages when deleted
 registry blobs actually release disk space.
 
+GitLab's job list and job-detail API can return the same artifact descriptors
+in different orders. Starting with 2.1.1, cleanup compares their exact contents
+in a stable order. Cleanup retains an archive when descriptors share a type
+and filename. A change to artifact identity or dependencies during revalidation
+stops the affected removal. Review the report and run a fresh inventory after
+reconciling the resource.
+
 Before a scheduled Harvest, preview source-project retention with
 `system-bootstrapper cleanup --scope artifacts,registry --dry-run`. Review
 the eligible artifacts and tags and the reported protected recovery dependencies.
@@ -214,15 +221,19 @@ resources.
 
 ### Guided native upgrade
 
-The direct predecessor for 2.1.0 is the published 2.0.1 release. Use the
-verified 2.1.0 CLI with the 2.1.0 checkout while the 2.0.1 controller
-continues to run. Follow [the staging procedure](../Prepare-Host.md#stage-210-while-201-is-running)
-and use its `A_NODE`, `TARGET_CLI`, and `TARGET_CHECKOUT` in the commands
-below. This transition replaces the controller and Wizard and
-preserves the selected GitLab and Runner images. Installations on 1.2.0
-must complete the published 2.0.1 transition first. An installation on 2.0.0
-has no declared path to 2.1.0. The target must supply its accepted predecessor
-evidence before a plan can proceed.
+The direct predecessor for 2.1.1 is the published 2.1.0 release. Use the
+[2.1.1 staging procedure](../Prepare-Host.md#stage-211-while-210-is-running)
+to verify the target CLI and checkout while the installed Controller and
+Wizard continue to run. The planned transition replaces the two images
+together and preserves the selected GitLab and Runner images. The target
+must supply its accepted predecessor evidence before planning.
+
+For the historical 2.0.1 to 2.1.0 transition, follow the
+[2.1.0 staging procedure](../Prepare-Host.md#stage-210-while-201-is-running).
+Use the staged `A_NODE`, `TARGET_CLI`, and `TARGET_CHECKOUT` for either
+transition. Set `TARGET_VERSION` to 2.1.0 in the examples below for the
+historical path. Installations on 1.2.0 must complete the published 2.0.1
+transition first. An installation on 2.0.0 has no declared path to 2.1.0.
 
 The guide resolves the published release and recovery evidence, plans any
 declared GitLab prerequisite, and records the exact inputs in a private directory under
@@ -230,25 +241,26 @@ declared GitLab prerequisite, and records the exact inputs in a private director
 configured Seed filesystem and reserve a maintenance window.
 
 ```sh
+TARGET_VERSION=2.1.1
 "$A_NODE" "$TARGET_CLI" upgrade guided \
   --checkout "$TARGET_CHECKOUT" --persistence-env /etc/system-bootstrapper/persistence.env \
-  --plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/next-release \
-  --target 2.1.0 --backup-file /mnt/backup/configuration-before.zip \
-  --post-backup-file /mnt/backup/configuration-after.zip
+  --plan-dir "/var/lib/system-bootstrapper/platform/recovery/guided-upgrades/to-$TARGET_VERSION" \
+  --target "$TARGET_VERSION" --backup-file "/mnt/backup/configuration-before-$TARGET_VERSION.zip" \
+  --post-backup-file "/mnt/backup/configuration-after-$TARGET_VERSION.zip"
 ```
 
 Review the returned plan and its `confirmPlanSha256`. Apply only that approved
-transition. A GitLab migration first creates and verifies a protected
-configuration-and-Seed pair. It then retains and verifies the independent
-GitLab cold rollback checkpoint. Once the new GitLab runtime is verified, the
-guide computes the paired controller/Wizard plan against that runtime. The
-paired updater retains its own matching pair and previous images. Leave space
-for the second ZIP and its paired Seed.
+transition. The paired update retains a matching configuration-and-Seed pair
+and the previous Controller and Wizard images. On a path with a declared
+GitLab migration, the guide first verifies a separate configuration-and-Seed
+pair and a GitLab cold rollback checkpoint. It then verifies the new GitLab
+runtime before planning the paired update. Reserve space for both pairs on
+that path.
 
 ```sh
 "$A_NODE" "$TARGET_CLI" upgrade guided --operation apply \
   --checkout "$TARGET_CHECKOUT" --persistence-env /etc/system-bootstrapper/persistence.env \
-  --plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/next-release \
+  --plan-dir "/var/lib/system-bootstrapper/platform/recovery/guided-upgrades/to-$TARGET_VERSION" \
   --confirm-plan REVIEWED_PLAN_SHA256
 ```
 
@@ -269,11 +281,12 @@ credential can be issued. If the guide stopped before producing a plan, inspect
 its retained directory and select a new directory for a fresh plan.
 
 Use `--operation recover-paired` with the approved plan hash to restore the
-controller/Wizard boundary. It preserves the already-migrated GitLab database.
-Once the paired boundary is settled, use `--operation recover-gitlab` with the
-approved plan hash and `--confirm-checkpoint CHECKPOINT_SHA256` to apply the
-independently verified cold rollback. The GitLab recovery restores the cold
-data before starting its previous image. Keep both checkpoints available.
+previous Controller and Wizard. For 2.1.0 to 2.1.1 this is the platform rollback.
+For a path that separately migrated GitLab, settle the paired boundary first.
+Then use `--operation recover-gitlab` with the approved plan hash and
+`--confirm-checkpoint CHECKPOINT_SHA256` to apply the independently verified
+cold rollback. The GitLab recovery restores the cold data before starting its
+previous image. Keep both checkpoints available on that path.
 
 If GitLab is still starting after a backup, wait until an authenticated read
 succeeds. Check the credential receipt and reconcile any outstanding credential

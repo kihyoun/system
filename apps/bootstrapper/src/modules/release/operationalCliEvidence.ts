@@ -1,11 +1,11 @@
 import { serviceNames } from '../service-observation/serviceIdentity';
 import { requirePublication } from './githubTransport';
 import { originalCandidateProof } from './originalCandidateProof';
+import { guidedPublicUpgradeRoute } from './publicUpgradeEvidence';
 import { imageId, positive, record, revision } from './sourceIdentity';
 import type { CandidateProof, PublicationContext, SourceIdentity } from './types';
 
 export const operationalCliStage = 'operational-cli-observation';
-export const operationalCliVersion = '2.1.0';
 const readinessStage = 'gitlab-and-runner-ready';
 const format = 'system-operational-cli-observation-v1';
 
@@ -31,7 +31,8 @@ export function readOperationalCliEvidence(input: unknown) {
 
   if (
     value.format !== format ||
-    version !== operationalCliVersion ||
+    typeof version !== 'string' ||
+    !guidedPublicUpgradeRoute(version) ||
     typeof runId !== 'string' ||
     !/^[a-f0-9]{24}$/.test(runId) ||
     value.sourceLayout !== 'system-monorepo-v2' ||
@@ -84,7 +85,7 @@ export function requireOperationalCliEvidence(
   selected: CandidateProof,
   version: string,
 ): void {
-  if (version !== operationalCliVersion) {
+  if (!guidedPublicUpgradeRoute(version)) {
     return;
   }
 
@@ -104,6 +105,7 @@ export function requireOperationalCliEvidence(
       stages.lastIndexOf(operationalCliStage) === verified &&
       evidence &&
       evidence.runId === original.runId &&
+      evidence.version === version &&
       evidence.sourceRevision === source.sourceRevision &&
       evidence.sourceTree === source.sourceTree &&
       evidence.wizardSourceTree === source.wizardSourceTree &&

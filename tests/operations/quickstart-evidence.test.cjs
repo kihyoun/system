@@ -7,19 +7,21 @@ const { test } = require('node:test');
 const { hash, integrity } = require('../../apps/bootstrapper/dist/modules/release/npmIdentity');
 const { freshQuickstartStage, requireQuickstartEvidence } = require('../../apps/bootstrapper/dist/modules/release/quickstartEvidence');
 
-test('fresh first access and the recovered host handoff use the same source, package, images and CI attempt', (t) => {
+for (const [version, layoutCheck, otherLayoutCheck] of [
+  ['2.1.0', 'releasedLayoutRefused', 'releasedLayoutCompatible'],
+  ['2.1.1', 'releasedLayoutCompatible', 'releasedLayoutRefused'],
+]) test(version + ' fresh first access and the recovered host handoff use the same source, package, images and CI attempt', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quickstart-evidence-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const source = { sourceRevision: 'a'.repeat(40), sourceTree: 'b'.repeat(40),
     sourceLayout: 'system-monorepo-v2', wizardSourceTree: 'c'.repeat(40) };
   const identity = { projectId: 3, pipelineId: 21, candidateJobId: 26 };
-  const version = '2.1.0';
   const image = (value) => 'sha256:' + value.repeat(64);
   const images = { candidate: image('d'), wizard: image('e') };
   const bytes = Buffer.from('archive produced by the separate package job');
   const archive = { format: 'system-cli-source-v1', name: '@systembootstrapper/cli', version,
     sourceRevision: source.sourceRevision, sourceTree: source.sourceTree, pipelineId: identity.pipelineId,
-    packageJobId: 23, filename: 'systembootstrapper-cli-2.1.0.tgz', sha256: hash(bytes), integrity: integrity(bytes) };
+    packageJobId: 23, filename: 'systembootstrapper-cli-' + version + '.tgz', sha256: hash(bytes), integrity: integrity(bytes) };
   const packageDirectory = path.join(root, 'test-results/npm-package');
   fs.mkdirSync(packageDirectory, { recursive: true });
   fs.writeFileSync(path.join(packageDirectory, 'receipt.json'), JSON.stringify(archive));
@@ -31,7 +33,7 @@ test('fresh first access and the recovered host handoff use the same source, pac
     controllerManifestDigest: image('1'), wizardManifestDigest: image('2'),
     firstAccess: true, noBuild: true, isolatedRegistry: true, storageSelected: true, cleanupVerified: true };
   const handoff = { sourceRevision: source.sourceRevision, packageSha256: archive.sha256,
-    pipelineId: archive.pipelineId, packageJobId: archive.packageJobId, releasedLayoutRefused: true,
+    pipelineId: archive.pipelineId, packageJobId: archive.packageJobId, [layoutCheck]: true,
     checkoutHydrated: true, freshSelectionVerified: true };
   const original = { runId: originalId, ...source, ciIdentity: identity, images, fullAcceptance: true,
     results: [{ name: freshQuickstartStage, status: 'passed' }],
@@ -61,7 +63,7 @@ test('fresh first access and the recovered host handoff use the same source, pac
     assert.throws(() => verify({ ...original, evidence: { ...original.evidence, freshQuickstart } }), key);
   }
   for (const [key, value] of Object.entries({ packageSha256: '0'.repeat(64), packageJobId: 24, pipelineId: 22,
-    sourceRevision: '0'.repeat(40), releasedLayoutRefused: false, checkoutHydrated: false, freshSelectionVerified: false })) {
+    sourceRevision: '0'.repeat(40), [layoutCheck]: false, [otherLayoutCheck]: true, checkoutHydrated: false, freshSelectionVerified: false })) {
     assert.throws(() => verify(original, { ...restored, evidence: { ...restored.evidence,
       prebuiltLayout: { ...handoff, [key]: value } } }), key);
   }

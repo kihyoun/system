@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const historicalVersions = new Set(['1.0.0', '1.1.0', '1.1.1', '1.1.2', '1.1.3', '1.2.0']);
-const nativeVersions = new Set(['2.0.0', '2.0.1', '2.1.0']);
+const flatNativeVersions = new Set(['2.0.0', '2.0.1']);
+const nestedNativeVersions = new Set(['2.1.0', '2.1.1']);
 export const bootstrapperSourceDirectory = 'apps/bootstrapper';
 
 const sourceFiles = new Map([
@@ -52,7 +53,7 @@ export function checkoutResource(checkout: string, relative: string): string {
 
 /** Only explicitly supported releases define a source checkout layout. */
 export function releaseLayout(version: string): 'historical' | 'native' | undefined {
-  if (nativeVersions.has(version)) {
+  if (flatNativeVersions.has(version) || nestedNativeVersions.has(version)) {
     return 'native';
   }
 
@@ -74,7 +75,7 @@ function selectedLayout(root: string) {
   const configuration =
     layout === 'historical'
       ? ''
-      : version === '2.1.0' || hasNestedSource(root)
+      : nestedNativeVersions.has(version) || hasNestedSource(root)
         ? 'infrastructure'
         : 'config';
   return { layout, configuration };

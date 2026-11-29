@@ -96,6 +96,51 @@ sudo system-bootstrapper host-bootstrap prepare-checkout-runtime --checkout "$PW
 
 The command verifies the accepted CLI archive and the selected source commit and Wizard tree. Keep the dedicated Node runtime and the prepared `apps/bootstrapper` directory with that checkout for offline recovery. Use the installed `system-bootstrapper` command for host operations. For an earlier release, follow the preparation commands in its own checkout.
 
+### Stage 2.1.1 while 2.1.0 is running
+
+On an official 2.1.0 installation, review the exact published
+[v2.1.1 release](https://github.com/kihyoun/system/releases/tag/v2.1.1) and
+run the following in a root login shell. The installed launcher can stage and
+select the verified public CLI package while the Controller and Wizard remain
+on their current images.
+
+```sh
+set -e
+umask 077
+system-bootstrapper self-update status
+system-bootstrapper self-update install v2.1.1
+system-bootstrapper --version
+system-bootstrapper runtime-version
+
+CLI_RELEASE=/opt/system-bootstrapper-cli-releases/v2.1.1
+A_NODE=/opt/system-bootstrapper-runtime/bin/node
+TARGET_CLI="$CLI_RELEASE/cli/node_modules/@systembootstrapper/cli/dist/cli/main.js"
+STAGE=$(mktemp -d /opt/system-bootstrapper-upgrade-2.1.1.XXXXXXXX)
+TARGET_CHECKOUT="$STAGE/source"
+printf 'Upgrade staging directory %s\n' "$STAGE"
+
+git -c core.hooksPath=/dev/null clone --no-checkout https://github.com/kihyoun/system.git "$TARGET_CHECKOUT"
+git -C "$TARGET_CHECKOUT" -c core.hooksPath=/dev/null checkout --detach v2.1.1
+"$A_NODE" "$TARGET_CLI" host-bootstrap prepare-checkout-runtime --checkout "$TARGET_CHECKOUT" \
+  --metadata "$CLI_RELEASE/accepted-release.json" --artifact "$CLI_RELEASE/accepted-cli.tgz"
+```
+
+Check that the CLI reports 2.1.1 and the running Controller still reports
+2.1.0 before planning. The preparation command verifies the source commit,
+root tree, Wizard tree and exact CLI archive before preparing the checkout.
+Keep the printed stage path, the versioned CLI runtime, and the previous
+runtime available through [guided upgrade and recovery](docs/RELEASES.md#guided-native-upgrade).
+After reopening the root shell, set `STAGE` to the printed path and restore
+the `A_NODE`, `TARGET_CLI` and `TARGET_CHECKOUT` assignments from the example.
+
+If CLI selection is interrupted, inspect `self-update status` and reconcile
+with `self-update recover`. Use `self-update rollback` to select the previous
+verified CLI. If the launcher cannot start, invoke the same recovery action
+with the verified Node executable and the absolute entry point of a retained
+CLI runtime that supports self-update.
+Restore the Controller and Wizard through the guided paired recovery procedure
+using the retained target CLI and the approved plan.
+
 ### Stage 2.1.0 while 2.0.1 is running
 
 Use this procedure for an existing official 2.0.1 installation. Its launcher

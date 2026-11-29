@@ -142,7 +142,12 @@ test('nested accepted source verifies the nested Wizard tree and places offline 
 test('checkout configuration recognizes historical, flat native and nested native release layouts',t=>{
  const f=fixture(t);
  const {checkoutConfiguration,checkoutUpgradeGraph,releaseLayout}=require('../../apps/bootstrapper/dist/common/runtime/checkoutLayout');
- for(const [version,config,graph] of [['1.2.0','system','bootstrapper'],['2.0.1','config/system','config/releases'],['2.1.0','infrastructure/system','infrastructure/releases']]){
+ for(const [version,config,graph] of [
+   ['1.2.0','system','bootstrapper'],
+   ['2.0.1','config/system','config/releases'],
+   ['2.1.0','infrastructure/system','infrastructure/releases'],
+   ['2.1.1','infrastructure/system','infrastructure/releases'],
+ ]){
    fs.writeFileSync(path.join(f.root,'VERSION'),version+'\n');
    assert.equal(checkoutConfiguration(f.root,'system','.docker.env.example'),path.join(f.root,config,'.docker.env.example'));
    assert.equal(checkoutUpgradeGraph(f.root),path.join(f.root,graph,'upgrade-paths.json'));

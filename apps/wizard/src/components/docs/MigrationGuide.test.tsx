@@ -75,7 +75,7 @@ describe('Offline migration guide', () => {
   it('distinguishes same release, unsupported downgrade and unknown source', () => {
     render(<MigrationGuide />);
     const source = screen.getByRole('combobox', { name: 'Installed version' });
-    fireEvent.change(source, { target: { value: '2.1.0' } });
+    fireEvent.change(source, { target: { value: '2.1.1' } });
     expect(screen.getAllByRole('status')[0]).toHaveTextContent('No release upgrade is necessary');
     fireEvent.change(screen.getByRole('combobox', { name: 'Target version' }), {
       target: { value: '1.1.3' },
@@ -104,8 +104,9 @@ describe('Offline migration guide', () => {
       '1.1.3 → 1.2.0',
       '1.2.0 → 2.0.1',
       '2.0.1 → 2.1.0',
+      '2.1.0 → 2.1.1',
     ]);
-    expect(screen.getAllByRole('heading', { level: 4 })).toHaveLength(18);
+    expect(screen.getAllByRole('heading', { level: 4 })).toHaveLength(24);
     const examples = document.querySelectorAll('pre');
     expect(examples[0]).toHaveTextContent('python3 bootstrapper/upgrade-release.py');
     expect(examples[0]).toHaveTextContent('--target 1.2.0');
@@ -116,6 +117,10 @@ describe('Offline migration guide', () => {
     expect(examples[8]).toHaveTextContent('/guided-upgrades/to-2-1-0');
     expect(examples[8]).not.toHaveTextContent('--token-file');
     expect(examples[11]).toHaveTextContent('--operation recover-paired');
+    expect(examples[12]).toHaveTextContent('system-bootstrapper upgrade guided');
+    expect(examples[12]).toHaveTextContent('--target 2.1.1');
+    expect(examples[12]).toHaveTextContent('/guided-upgrades/to-2-1-1');
+    expect(examples[15]).toHaveTextContent('--operation recover-paired');
     const prerequisite = screen.getByRole('checkbox', { name: '1.1.3 → 1.2.0: Prerequisites' });
     fireEvent.click(prerequisite);
     fireEvent.change(screen.getByRole('combobox', { name: 'Target version' }), {
@@ -139,7 +144,7 @@ describe('Offline migration guide', () => {
       fireEvent.change(screen.getByRole('combobox', { name: source }), {
         target: { value: '1.2.0' },
       });
-      expect(screen.getByRole('combobox', { name: target })).toHaveValue('2.1.0');
+      expect(screen.getByRole('combobox', { name: target })).toHaveValue('2.1.1');
       expect(screen.getAllByRole('status')[0]).toHaveTextContent(supported);
       expect(screen.getByRole('alert')).toHaveTextContent('GitLab 19.5.3 → 19.6.1');
       expect(document.querySelector('pre')).toHaveTextContent('--gitlab-checkpoint');

@@ -8,7 +8,7 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { test } = require('node:test');
 const { createHash } = require('node:crypto');
-const { verifyRoutedBuild, verifyPredecessorRoutes, verifyOriginal, routedBuildStage } = require('../e2e/routed-build-metadata');
+const { verifyRoutedBuild, verifyPredecessorRoutes, verifyOriginal, receipt, routedBuildStage } = require('../e2e/routed-build-metadata');
 
 test('routed upgrade metadata binds both TLS names, independent versions and historical index bytes', async () => {
   const wizard = {version:'2.1.0', revision:'a'.repeat(40), createdAt:'2026-11-01T00:00:00.000Z', buildId:'123'};
@@ -55,14 +55,15 @@ function directory(t) {
   return dir;
 }
 
-test('release binds ordered routed metadata observations to the original and recovered run, native images and exact source build', async t => {
+for (const [fromVersion, version] of [['2.0.1', '2.1.0'], ['2.1.0', '2.1.1']])
+test(version + ' binds ordered routed metadata observations to both runs, native images and exact source build', async t => {
   const root = directory(t);
   const image = character => 'sha256:' + character.repeat(64);
   const source = {sourceRevision:'a'.repeat(40), sourceTree:'b'.repeat(40),
     sourceLayout:'system-monorepo-v2', wizardSourceTree:'c'.repeat(40)};
   const ci = {projectId:17, pipelineId:41, candidateJobId:42};
   const env = {CI_JOB_ID:'42', CI_JOB_STARTED_AT:'2026-01-02T00:00:00Z'};
-  const version = '2.1.0', runId = 'a'.repeat(24), recoveredId = 'b'.repeat(24);
+  const runId = 'a'.repeat(24), recoveredId = 'b'.repeat(24);
   const imageIds = {candidate:image('1'), wizard:image('2')};
   const metadata = candidateBuildMetadata(version, source.sourceRevision, env);
   const build = {controllerVersion:version, wizard:metadata};
@@ -74,16 +75,23 @@ test('release binds ordered routed metadata observations to the original and rec
     },
     request:async url => ({status:200, body:JSON.stringify(new URL(url).pathname==='/wizard-build.json' ? metadata : {version})}),
   };
+  const originalObservation = {phase:'original', sourceRevision:source.sourceRevision,
+    controllerImageId:imageIds.candidate, wizardImageId:imageIds.wizard, ...build};
+  const initial = receipt(originalCandidate, [originalObservation]);
+  const sameLayout = version === '2.1.1';
   await verifyOriginal(originalCandidate);
-  const initial = originalCandidate.evidence.routedMetadata;
-  assert.deepEqual(initial.observations,[{phase:'original', sourceRevision:source.sourceRevision,
-    controllerImageId:imageIds.candidate, wizardImageId:imageIds.wizard, ...build}]);
+  assert.deepEqual(originalCandidate.evidence.routedMetadata, initial);
   await assert.rejects(verifyOriginal({...originalCandidate, inner:async()=>image('9')+'\n'+imageIds.wizard}),
     /routed-runtime-metadata-evidence-invalid/);
-  const previous = {fromVersion:'2.0.1', toVersion:version, fromSourceRevision:'d'.repeat(40),
-    fromControllerImageId:image('3'), fromWizardImageId:image('4')};
+  const previousBuild = candidateBuildMetadata(fromVersion, 'd'.repeat(40), {
+    CI_JOB_ID: '333', CI_JOB_STARTED_AT: '2026-01-01T00:00:00Z',
+  });
+  const previous = {fromVersion, toVersion:version, fromSourceRevision:previousBuild.revision,
+    fromControllerImageId:image('3'), fromWizardImageId:image('4'),
+    ...(sameLayout ? {fromCandidateJobId:333, fromImageCreatedAt:previousBuild.createdAt} : {})};
   const historical = {sourceRevision:previous.fromSourceRevision, controllerImageId:previous.fromControllerImageId,
-    wizardImageId:previous.fromWizardImageId, indexSha256:'a'.repeat(64)};
+    wizardImageId:previous.fromWizardImageId,
+    ...(sameLayout ? {controllerVersion:fromVersion, wizard:previousBuild} : {indexSha256:'a'.repeat(64)})};
   const target = {...initial.observations[0]};
   const observations = [{...historical, phase:'predecessor'}, {...target, phase:'successor'},
     {...historical, phase:'paired-rollback'}, {...historical, phase:'restarted'}, {...target, phase:'recovered'}];
@@ -91,7 +99,7 @@ test('release binds ordered routed metadata observations to the original and rec
     results:[{name:routedBuildStage,status:'passed'}], evidence:{gitlabUpgrade:{}, routedMetadata:initial, recovery:{runId:recoveredId}}};
   const transition = {...initial, runId:recoveredId, observations};
   const recovered = {...original, runId:recoveredId, guidedPreviewReceipt:original,
-    results:[{name:'public-release-upgrade-2-0-1-to-2-1-0',status:'passed'}],
+    results:[{name:'public-release-upgrade-' + fromVersion.replaceAll('.', '-') + '-to-' + version.replaceAll('.', '-'),status:'passed'}],
     evidence:{gitlabUpgrade:{}, publicUpgrade:previous, routedMetadata:transition}};
   const output = path.join(root,'test-results/e2e',runId);
   fs.mkdirSync(output,{recursive:true});
@@ -108,6 +116,25 @@ test('release binds ordered routed metadata observations to the original and rec
     {observations:observations.map((row,index)=>index===4?{...row,wizardImageId:image('4')}:row)},
     {observations:observations.map((row,index)=>index===1?{...row,wizard:{...metadata,buildId:'41'}}:row)}]) {
     assert.throws(()=>verify(original,amended(bad)),/routed runtime metadata|wizard-build-output-mismatch/);
+  }
+  if (sameLayout) {
+    for (const [key, value] of Object.entries({fromCandidateJobId: undefined,
+      fromImageCreatedAt: undefined, fromVersion: '2.0.1'})) {
+      const publicUpgrade = {...previous, [key]:value};
+      assert.throws(()=>verify(original,{...recovered,evidence:{...recovered.evidence,publicUpgrade}}),
+        /routed runtime metadata/, key);
+    }
+    for (const [key, value] of Object.entries({revision:source.sourceRevision, createdAt:metadata.createdAt,
+      buildId:metadata.buildId, version})) {
+      const wrongBuild = {...observations[3], wizard:{...previousBuild, [key]:value}};
+      assert.throws(()=>verify(original,amended({observations:observations.map((row,index)=>index===3?wrongBuild:row)})),
+        /routed runtime metadata|wizard-build-output-mismatch/, key);
+    }
+    const oldPage = {phase:'predecessor', sourceRevision:previous.fromSourceRevision,
+      controllerImageId:previous.fromControllerImageId, wizardImageId:previous.fromWizardImageId, indexSha256:'a'.repeat(64)};
+    assert.throws(()=>verify(original,amended({observations:[oldPage,...observations.slice(1)]})),/routed runtime metadata/);
+    assert.throws(()=>verify(original,{...recovered,results:[{name:'public-release-upgrade-2-0-1-to-2-1-0',status:'passed'}]}),
+      /routed runtime metadata/);
   }
   assert.throws(()=>verify({...original,results:[]}),/routed runtime metadata/);
   assert.throws(()=>verify({...original,results:[...original.results,...original.results]}),/routed runtime metadata/);

@@ -2,6 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const { verifyWizardBuildOutput } = require('../../apps/bootstrapper/dist/common/runtime/buildMetadata');
+const { guidedPublicUpgradeRoute } = require('../../apps/bootstrapper/dist/modules/release/publicUpgradeEvidence');
 const { readRoutedMetadataEvidence, routedBuildStage } =
   require('../../apps/bootstrapper/dist/modules/release/routedMetadataEvidence');
 
@@ -19,8 +20,7 @@ function jsonResponse(response, failure) {
   throw Error(failure);
 }
 
-async function verifyRoutedBuild(candidate) {
-  const expected = candidate.spec.buildMetadata;
+async function verifyRoutedBuild(candidate, expected = candidate.spec.buildMetadata) {
   if (!expected?.controller || !expected.wizard) throw Error('candidate-build-metadata-required');
   const controller = await wizardRequest(candidate, '/controller-runtime.json');
   const version = jsonResponse(controller, 'routed-controller-version-mismatch');
@@ -32,9 +32,15 @@ async function verifyRoutedBuild(candidate) {
   return { controllerVersion: version.version, wizard };
 }
 
-// The published 2.0.1 Wizard serves its static index for both unknown paths.
-// Match the running predecessor's image bytes so a stale successor response fails.
 async function verifyPredecessorRoutes(candidate) {
+  const previous = candidate.spec.publicUpgrade;
+  if (previous?.metadata.source.sourceLayout === 'system-monorepo-v2') {
+    if (!previous.buildMetadata) throw Error('previous-public-build-metadata-required');
+    return verifyRoutedBuild(candidate, previous.buildMetadata);
+  }
+
+  // The published 2.0.1 Wizard serves its static index for both unknown paths.
+  // Compare the routed bytes to the running predecessor's own index.
   const index = '/usr/share/nginx/html/index.html';
   const digest = await candidate.inner(['exec', 'system_wizard_1', 'sha256sum', index]);
   const match = /^([a-f0-9]{64})\s+\/usr\/share\/nginx\/html\/index\.html$/.exec(digest.trim());
@@ -68,7 +74,7 @@ async function selectedPair(candidate) {
 async function verifyOriginal(candidate) {
   const metadata = await verifyRoutedBuild(candidate);
   if (candidate.spec.fullAcceptance !== true || candidate.spec.restore ||
-    candidate.spec.buildMetadata.controller.version !== '2.1.0') return;
+    !guidedPublicUpgradeRoute(metadata.controllerVersion)) return;
   const [controllerImageId, wizardImageId, extra] = await selectedPair(candidate);
   if (extra !== undefined || controllerImageId !== candidate.spec.images.candidate.id ||
     wizardImageId !== candidate.spec.images.wizard.id) throw Error('routed-runtime-metadata-evidence-invalid');

@@ -88,6 +88,57 @@ function exactJob(job: Row, context: CleanupContext, id?: string): Row {
   return pipeline;
 }
 
+function artifactIdentity(job: Row, context: CleanupContext) {
+  if (!Array.isArray(job.artifacts)) {
+    return;
+  }
+
+  const descriptors = job.artifacts
+    .map(record)
+    .filter((item) => item.file_type !== 'trace')
+    .map((item) => {
+      const values = [item.file_type, item.filename, item.size];
+      return { values, key: JSON.stringify(values) };
+    });
+
+  if (descriptors.length === 0) {
+    return;
+  }
+
+  const pipeline = exactJob(job, context);
+  // The job list and job detail endpoints need not return the same order.
+  descriptors.sort((left, right) => {
+    if (left.key === right.key) {
+      return 0;
+    }
+
+    return left.key < right.key ? -1 : 1;
+  });
+  const values = descriptors.map((descriptor) => descriptor.values);
+  const keys = new Set(values.map(([type, filename]) => JSON.stringify([type, filename])));
+  const archive = record(job.artifacts_file ?? {});
+  const fingerprint = publicationHash(
+    JSON.stringify([
+      job.id,
+      job.name,
+      pipeline.id,
+      pipeline.sha,
+      archive.filename,
+      archive.size,
+      job.finished_at,
+      job.artifacts_expire_at,
+      values,
+    ]),
+  );
+  return {
+    id: String(job.id) + ':' + fingerprint,
+    pipeline,
+    archiveFilename: archive.filename,
+    sizes: values.map((descriptor) => descriptor[2]),
+    duplicate: keys.size !== values.length,
+  };
+}
+
 interface Repository {
   id: number;
   name: string;
@@ -325,6 +376,12 @@ export class GitlabCleanupBackend {
           tag.location === action.resource.name,
         'cleanup-registry-tag-changed-during-revalidation',
       );
+    } else {
+      const current = artifactIdentity(job, context);
+      requireValue(
+        current && !current.duplicate && current.id === resource.id,
+        'cleanup-gitlab-resource-changed-or-retained',
+      );
     }
 
     context.signal?.throwIfAborted();
@@ -496,25 +553,31 @@ export class GitlabCleanupBackend {
     if (
       typeof name !== 'string' ||
       (!artifactJobs.has(name) && !componentJobs.test(name)) ||
-      !positive(job.id) ||
-      !Array.isArray(job.artifacts)
+      !positive(job.id)
     ) {
       return;
     }
 
-    const descriptors = job.artifacts.map(record).filter((item) => item.file_type !== 'trace');
+    const identity = artifactIdentity(job, context);
 
-    if (descriptors.length === 0) {
+    if (!identity) {
       return;
     }
 
-    const pipeline = exactJob(job, context);
+    const { pipeline } = identity;
     const createdAt = date(job.finished_at);
     const managed = 'system-operational-' + job.id + '.zip';
-    const archive = record(job.artifacts_file ?? {});
     let protectedReason = this.protection(snapshot, context, job, pipeline, createdAt);
 
-    if (!protectedReason && job.artifacts_expire_at == null && archive.filename !== managed) {
+    if (!protectedReason && identity.duplicate) {
+      protectedReason = 'gitlab-artifact-descriptors-duplicate';
+    }
+
+    if (
+      !protectedReason &&
+      job.artifacts_expire_at == null &&
+      identity.archiveFilename !== managed
+    ) {
       protectedReason = 'gitlab-artifacts-kept';
     }
 
@@ -526,20 +589,7 @@ export class GitlabCleanupBackend {
       protectedReason = await this.candidateArtifactProtection(snapshot, context, job, pipeline);
     }
 
-    const fingerprint = publicationHash(
-      JSON.stringify([
-        job.id,
-        name,
-        pipeline.id,
-        pipeline.sha,
-        archive.filename,
-        archive.size,
-        job.finished_at,
-        job.artifacts_expire_at,
-        descriptors.map((item) => [item.file_type, item.filename, item.size]),
-      ]),
-    );
-    const sizes = descriptors.map((item) => item.size);
+    const sizes = identity.sizes;
     const estimatedBytes = sizes.every((size) => Number.isSafeInteger(size) && Number(size) >= 0)
       ? sizes.reduce<number>((total, size) => total + Number(size), 0)
       : undefined;
@@ -548,7 +598,7 @@ export class GitlabCleanupBackend {
         scope: 'artifacts',
         projectId: context.projectId,
         jobId: String(job.id),
-        id: String(job.id) + ':' + fingerprint,
+        id: identity.id,
         name,
         createdAt,
         estimatedBytes,
