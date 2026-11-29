@@ -370,7 +370,42 @@ test('an issued token remains visibly unsettled until explicit reconciliation ve
   assert.equal(f.calls.filter(([verb]) => verb === 'POST').length, 1);
 });
 
-async function nativePublicRecovery(runtime, root, request) {
+function injectNativeJournalFailure(fs, journal, flag) {
+  if (!fs.existsSync(flag)) return () => {};
+  const stage = fs.readFileSync(flag, 'utf8');
+  const { renameSync, fsyncSync, openSync } = fs;
+  const failure = Error('fixture-rollback-journal-' + stage);
+  let published = false;
+  let denyReadback = false;
+  fs.renameSync = (source, destination) => {
+    if (destination !== journal || !fs.existsSync(flag)) return renameSync(source, destination);
+    fs.unlinkSync(flag);
+    if (stage === 'after-rename') {
+      renameSync(source, destination);
+      published = true;
+      return;
+    }
+    denyReadback = stage === 'unreadable';
+    throw failure;
+  };
+  fs.fsyncSync = descriptor => {
+    if (published && fs.fstatSync(descriptor).isDirectory()) {
+      published = false;
+      throw failure;
+    }
+    return fsyncSync(descriptor);
+  };
+  fs.openSync = (filename, ...args) => {
+    if (denyReadback && filename === journal) {
+      denyReadback = false;
+      throw Error('fixture-rollback-journal-readback-denied');
+    }
+    return openSync(filename, ...args);
+  };
+  return () => Object.assign(fs, { renameSync, fsyncSync, openSync });
+}
+
+async function nativePublicRecovery(runtime, root, request, injectJournalFailure) {
   const fs = require('node:fs'), path = require('node:path');
   const assert = require('node:assert/strict'), crypto = require('node:crypto');
   const { ControllerLeaseService } = require(runtime + '/controllerLease.service');
@@ -464,12 +499,14 @@ async function nativePublicRecovery(runtime, root, request) {
   const publicUpgrade = new PublicUpgradeService({ rootUser: () => true, environment: {} },
     { settings: () => config }, {}, {}, {}, {}, {}, paired, {}, {},
     new UpgradeLifecycleService(), {}, {}, {}, {});
+  const restoreFs = injectJournalFailure(fs, journal, path.join(fixture, 'journal-publication-failure'));
   try {
     const result = await publicUpgrade.execute({ ...request,
       ...(request.operation === 'recover' ? { gitlabRead: {} } : {}),
     });
     process.stdout.write(JSON.stringify(result));
   } finally {
+    restoreFs();
     lease.detach();
   }
 }
@@ -531,12 +568,12 @@ function nativeGuidedRecovery(t, f, plan, failure) {
     JSON.stringify(path.join(fixtures,'compose-ran'))+', "owned fixture");\n',{mode:0o700});
   // Keep the exact real Compose one-shot for the late scenario; the early
   // failure represents the unobserved prefix before that condition can run.
-  privateFile(path.join(fixtures,failure),'one-shot\n');
+  if (failure && failure !== 'changed-archive') privateFile(path.join(fixtures, failure), 'one-shot\n');
   const runtime = path.resolve(__dirname,'../../apps/bootstrapper/dist/modules/host');
   t.mock.method(f.service.paired,'execute',request=>{
     const portable={...request,signal:undefined,gitlabRead:undefined,progress:undefined};
-    const worker='('+nativePublicRecovery.toString()+')(process.argv[1],process.argv[2],JSON.parse(process.argv[3]))'+
-      '.catch(error=>{process.stderr.write(error.message);process.exitCode=1;});';
+    const worker = '(' + nativePublicRecovery.toString() + ')(process.argv[1],process.argv[2],JSON.parse(process.argv[3]),' +
+      injectNativeJournalFailure.toString() + ').catch(error=>{process.stderr.write(error.message);process.exitCode=1;});';
     try {
       return JSON.parse(execFileSync(process.execPath,['-e',worker,runtime,f.root,JSON.stringify(portable)],
         {encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe']}));
@@ -645,3 +682,63 @@ test('guided recovery retains indeterminate intent after a nonmutating retained 
   await assert.rejects(f.service.execute(recovery), /guided-paired-recovery-unconfirmed/);
   assert(!fs.existsSync(native.trace), 'no daemon mutation is authorized');
 });
+
+
+for (const stage of ['before-rename', 'after-rename', 'unreadable', 'adopted-before-rename']) {
+  test('guided rollback journal publication handles ' + stage, async t => {
+    if (process.getuid() !== 0) {
+      t.skip('requires namespace root for private controller configuration');
+      return;
+    }
+    const f = fixture(t, false);
+    const plan = await f.service.execute(f.input);
+    await f.service.execute(apply(f, plan));
+    const adopted = stage === 'adopted-before-rename';
+    const native = nativeGuidedRecovery(t, f, plan, adopted ? 'fail-image-prefix-once' : undefined);
+    const recover = { ...apply(f, plan), operation: 'recover-paired' };
+    const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (adopted) {
+      await assert.rejects(f.service.execute(recover), { message: 'fixture-early-retained-image-load-failed' });
+    }
+
+    const prior = fs.readFileSync(native.journal);
+    const configuration = fs.readFileSync(path.join(f.state, '.docker.env'));
+    const fault = adopted ? 'before-rename' : stage;
+    const marker = path.join(native.fixtures, 'journal-publication-failure');
+    privateFile(marker, fault);
+    await assert.rejects(f.service.execute(recover), { message: 'fixture-rollback-journal-' + fault });
+    assert(!fs.existsSync(marker));
+    assert.deepEqual(fs.readFileSync(path.join(f.state, '.docker.env')), configuration);
+    assert(!fs.existsSync(path.join(native.fixtures, 'compose-ran')));
+    assert.equal((await f.service.execute({ ...f.input, operation: 'status' })).phase, 'paired-recovery-started');
+
+    const current = read(native.journal);
+    if (stage !== 'after-rename') assert.deepEqual(fs.readFileSync(native.journal), prior);
+    if (adopted) {
+      const events = fs.readFileSync(native.trace, 'utf8').trim().split('\n').map(JSON.parse);
+      assert.deepEqual(events.map(event => event.action), ['image-load', 'image-load', 'image-load']);
+      assert(events.every(event => event.owner === current.leaseOperation && event.journalOwner === current.leaseOperation));
+    } else {
+      assert(!fs.existsSync(native.trace), 'journal failure precedes any image or Compose dispatch');
+    }
+    if (stage === 'before-rename') {
+      assert(native.owners.every(file => !fs.existsSync(path.dirname(file))));
+    } else {
+      const operation = read(native.owners[0]).operation;
+      assert.notEqual(operation, native.earlier);
+      assert(native.owners.every(file => read(file).operation === operation));
+      if (stage !== 'unreadable') assert.equal(operation, current.leaseOperation);
+    }
+
+    if (stage === 'after-rename' || adopted) {
+      assert.equal(current.phase, 'rollback-started');
+      assert.equal((await f.service.execute(recover)).phase, 'paired-rolled-back');
+      assert.equal(read(native.journal).leaseOperation, current.leaseOperation);
+      assert(native.owners.every(file => !fs.existsSync(path.dirname(file))));
+    } else {
+      assert.equal(current.phase, 'completed');
+      await assert.rejects(f.service.execute(recover), { message: 'guided-paired-recovery-unconfirmed' });
+      assert(!fs.existsSync(native.trace));
+    }
+  });
+}
