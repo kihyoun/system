@@ -2,6 +2,8 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
+const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const { test } = require('node:test');
 const { runInNewContext } = require('node:vm');
@@ -417,6 +419,129 @@ test('a cancelled probe stays unverified, and an already cancelled or invalid se
   );
 });
 
+
+test('post-cleanup measures Docker storage after removing its exported job scratch', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cleanup-capacity-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = path.resolve(__dirname, '../../apps/bootstrapper/dist/modules/cleanup');
+  const env = {
+    PATH: process.env.PATH,
+    GITLAB_CI: 'true',
+    CI_SERVER_URL: context.env.CI_SERVER_URL,
+    CI_PROJECT_ID: context.projectId,
+    CI_JOB_ID: '41',
+    CI_COMMIT_SHA: 'a'.repeat(40),
+    TMPDIR: path.join(root, '.system-ci-scratch', authority, context.projectId, 'job-41'),
+  };
+  const run = async (runtime, root, owner) => {
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const { cleanupOptions } = require(runtime + '/options');
+    const { CleanupFiles } = require(runtime + '/files');
+    const { CleanupService } = require(runtime + '/cleanup.service');
+    const { checkCapacity, measureDockerStorage } = require(runtime + '/capacity');
+    const { ManagedChildFailure } = require(runtime + '/../../common/runtime/managedChild');
+    const { context, scopes } = cleanupOptions(
+      ['--phase', 'post', '--apply', '--scope', 'files,volumes'], process.env, root, Date.now(),
+    );
+    const files = new CleanupFiles(), scratch = files.path(context);
+    assert.equal(os.tmpdir(), scratch);
+    files.prepare(context);
+    fs.writeFileSync(path.join(scratch, 'work-input'), 'owned scratch');
+    const calls = [];
+    const docker = { async run(binary, args, options) {
+      assert.equal(binary, 'docker');
+      const exists = fs.existsSync(scratch);
+      calls.push({ command: args[0], exists });
+      if (args[0] === 'volume') return owner;
+      assert.equal(args[0], 'run');
+      assert(args.includes('--rm') && args.includes('--read-only') && args.includes('--cap-drop'));
+      assert(args.includes('none') && args.some(arg => arg.endsWith('/ci-storage,readonly,volume-nocopy')));
+      assert.equal(options.env.TMPDIR, scratch);
+      if (exists) {
+        const cidfile = args[args.indexOf('--cidfile') + 1];
+        assert.equal(path.dirname(path.dirname(cidfile)), scratch);
+        assert.equal(fs.statSync(path.dirname(cidfile)).mode & 0o777, 0o700);
+      } else {
+        assert(!args.includes('--cidfile'));
+      }
+      return JSON.stringify({ volume: exists ? '101' : '109', snapshot: exists ? '211' : '223' });
+    } };
+    const service = new CleanupService({
+      backends: { files, volumes: { inventory: async () => [] } },
+      acquire: async () => async () => {},
+      currentJob: async () => true,
+      jobState: async () => { throw Error('unexpected job-state query'); },
+      usage: async selected => ({
+        workspaceAvailableBytes: 301,
+        ...await measureDockerStorage(selected, docker),
+      }),
+    });
+    const report = await service.execute(context, scopes, true);
+    assert(!fs.existsSync(scratch));
+    assert.equal(os.tmpdir(), scratch);
+    assert.equal(process.env.TMPDIR, scratch);
+    assert.equal(report.complete, true);
+    assert.deepEqual(report.items.map(item => [item.scope, item.action]), [['files', 'removed']]);
+    assert.deepEqual(report.availableBefore, { workspaceAvailableBytes: 301, volumeAvailableBytes: 101, snapshotAvailableBytes: 211 });
+    assert.deepEqual(report.availableAfter, { workspaceAvailableBytes: 301, volumeAvailableBytes: 109, snapshotAvailableBytes: 223 });
+    assert.deepEqual(report.observedFreeBytesChange, { workspaceAvailableBytes: 0, volumeAvailableBytes: 8, snapshotAvailableBytes: 12 });
+    assert.deepEqual(calls, [
+      { command: 'volume', exists: true }, { command: 'run', exists: true },
+      { command: 'volume', exists: false }, { command: 'run', exists: false },
+    ]);
+
+    const unavailableCalls = [];
+    const unavailable = { async run(_binary, args, options) {
+      unavailableCalls.push(args[0]);
+      if (args[0] === 'volume') return owner;
+      assert.equal(args[0], 'run');
+      assert(!args.includes('--cidfile'));
+      options.output(Buffer.from('system-capacity-probe:started\nprivate-daemon-output\n'), 'stderr');
+      throw new ManagedChildFailure('docker', null, null, true, 'private-daemon-output', 'timeout', []);
+    } };
+    const unverified = await checkCapacity(context, 'isolated', unavailable);
+    assert.deepEqual(unavailableCalls, ['volume', 'run']);
+    for (const reading of [unverified.dockerVolumes, unverified.dockerSnapshots]) {
+      assert.equal(reading.status, 'unverified');
+      assert.deepEqual(reading.diagnostic, { operation: 'probe-run', failureKind: 'timeout', probe: { milestone: 'started' } });
+    }
+    assert(!JSON.stringify(unverified).includes('private-daemon-output'));
+
+    const controller = new AbortController();
+    const cancelled = { async run(_binary, args) {
+      if (args[0] === 'volume') return owner;
+      assert.equal(args[0], 'run');
+      assert(!args.includes('--cidfile'));
+      controller.abort();
+      return '{"volume":"109","snapshot":"223"}';
+    } };
+    await assert.rejects(() => measureDockerStorage({ ...context, signal: controller.signal }, cancelled),
+      { diagnostic: { operation: 'probe-run', failureKind: 'cancelled' } });
+
+    const deniedCalls = [];
+    const noProbe = { async run(_binary, args) {
+      deniedCalls.push(args[0]);
+      return owner;
+    } };
+    const foreignRoot = fs.mkdtempSync(path.join(root, 'unrelated-'));
+    for (const selected of [{ ...context, phase: 'pre' }, { ...context, root: foreignRoot }]) {
+      assert.deepEqual((await checkCapacity(selected, 'isolated', noProbe)).dockerVolumes.diagnostic,
+        { operation: 'probe-run', failureKind: 'process-failed' });
+    }
+    fs.symlinkSync(path.join(root, 'missing-foreign-target'), scratch);
+    assert.deepEqual((await checkCapacity(context, 'isolated', noProbe)).dockerVolumes.diagnostic,
+      { operation: 'probe-run', failureKind: 'process-failed' });
+    assert(fs.lstatSync(scratch).isSymbolicLink());
+    assert.deepEqual(deniedCalls, ['volume', 'volume', 'volume']);
+  };
+  const child = spawnSync(process.execPath, ['-e', '(' + run.toString() + ')(...process.argv.slice(1)).catch(error => { console.error(error); process.exitCode = 1; });',
+    runtime, root, owner], { env, encoding: 'utf8', timeout: 10000 });
+  assert.equal(child.error, undefined);
+  assert.equal(child.status, 0, child.stderr);
+});
 
 test('probe timeout retains only positive milestones and exact container events after auto-removal', async () => {
   const id = 'a'.repeat(64), foreign = 'b'.repeat(64);

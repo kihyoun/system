@@ -11,6 +11,7 @@ import {
 import { availableMemory, availableFilesystem } from '../ci/candidateCapacity';
 import { cleanupAuthority } from './authority';
 import { buildDocker, positiveId, wholeNumber, type BuildDocker } from './buildCache';
+import { CleanupFiles } from './files';
 import type { CleanupContext } from './types';
 
 const gib = 1024 ** 3;
@@ -372,20 +373,45 @@ async function observedEvents(
   }
 }
 
+function missingJobScratch(context: CleanupContext, temporary: string): boolean {
+  if (
+    context.phase !== 'post' ||
+    !positiveId(context.jobId) ||
+    temporary !== new CleanupFiles().path(context)
+  ) {
+    return false;
+  }
+
+  try {
+    return fs.lstatSync(temporary, { throwIfNoEntry: false }) === undefined;
+  } catch {
+    return false;
+  }
+}
+
 async function runProbe(
   docker: BuildDocker,
   volume: string,
-  signal?: AbortSignal,
+  context: CleanupContext,
 ): Promise<DaemonReadings> {
+  const { signal } = context;
   checkCancellation('probe-run', signal);
-  let directory: string;
+  const temporary = os.tmpdir();
+  let directory: string | undefined;
   try {
-    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'system-capacity-probe-'));
-  } catch {
-    throw failure('probe-run', 'process-failed');
+    directory = fs.mkdtempSync(path.join(temporary, 'system-capacity-probe-'));
+  } catch (error) {
+    // Post-cleanup may have just removed the job's exported TMPDIR. Only the
+    // optional create acknowledgment depends on local scratch.
+    if (
+      (error as NodeJS.ErrnoException).code !== 'ENOENT' ||
+      !missingJobScratch(context, temporary)
+    ) {
+      throw failure('probe-run', 'process-failed');
+    }
   }
 
-  const cidfile = path.join(directory, 'container-id');
+  const cidfile = directory && path.join(directory, 'container-id');
   const started = Date.now();
   let stderr = '';
   let truncated = false;
@@ -396,8 +422,7 @@ async function runProbe(
       [
         'run',
         '--rm',
-        '--cidfile',
-        cidfile,
+        ...(cidfile ? ['--cidfile', cidfile] : []),
         '--network',
         'none',
         '--read-only',
@@ -443,7 +468,7 @@ async function runProbe(
     }
 
     const lines = new Set(stderr.split(/\r?\n/).slice(truncated ? 1 : 0, -1));
-    const container = acknowledgedId(cidfile);
+    const container = cidfile && acknowledgedId(cidfile);
     const stage = milestones.find((phase) => lines.has('system-capacity-probe:' + phase));
     const events = container ? await observedEvents(docker, container, started) : [];
     const observation: ProbeObservation = {
@@ -462,7 +487,9 @@ async function runProbe(
     throw error;
   } finally {
     try {
-      fs.rmSync(directory, { recursive: true, force: true });
+      if (directory) {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
     } catch {
       // This private scratch holds only the local acknowledgment. Do not mask the result.
     }
@@ -493,7 +520,7 @@ async function measureDaemon(
 
     const volume = 'system-ci-capacity-' + authority.slice(0, 24) + '-' + context.projectId;
     await selectVolume(docker, volume, authority + '/' + context.projectId, context.signal);
-    return await runProbe(docker, volume, context.signal);
+    return await runProbe(docker, volume, context);
   } catch (error) {
     const diagnostic: DaemonDiagnostic =
       error instanceof DaemonMeasurementFailure
