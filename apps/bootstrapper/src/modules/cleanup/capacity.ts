@@ -11,7 +11,7 @@ import {
 import { availableMemory, availableFilesystem } from '../ci/candidateCapacity';
 import { cleanupAuthority } from './authority';
 import { buildDocker, positiveId, wholeNumber, type BuildDocker } from './buildCache';
-import { CleanupFiles } from './files';
+import { cleanupJobScratchPath } from './files';
 import type { CleanupContext } from './types';
 
 const gib = 1024 ** 3;
@@ -377,7 +377,7 @@ function missingJobScratch(context: CleanupContext, temporary: string): boolean 
   if (
     context.phase !== 'post' ||
     !positiveId(context.jobId) ||
-    temporary !== new CleanupFiles().path(context)
+    temporary !== cleanupJobScratchPath(context)
   ) {
     return false;
   }

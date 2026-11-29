@@ -14,6 +14,10 @@ function scratchRoot(context: CleanupContext) {
   );
 }
 
+export function cleanupJobScratchPath(context: CleanupContext, job = context.jobId): string {
+  return path.join(scratchRoot(context), 'job-' + job);
+}
+
 function privateDirectory(directory: string) {
   const stat = fs.lstatSync(directory);
 
@@ -57,14 +61,14 @@ export class CleanupFiles implements CleanupBackend {
       throw Error('cleanup-scratch-job-required');
     }
 
-    const parent = scratchRoot(context);
-    let directory = context.root;
+    const directory = cleanupJobScratchPath(context, job);
+    const parent = path.dirname(directory);
+    let current = context.root;
     for (const component of path.relative(context.root, parent).split(path.sep)) {
-      directory = path.join(directory, component);
-      fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-      privateDirectory(directory);
+      current = path.join(current, component);
+      fs.mkdirSync(current, { recursive: true, mode: 0o700 });
+      privateDirectory(current);
     }
-    directory = path.join(parent, 'job-' + job);
     try {
       fs.mkdirSync(directory, { mode: 0o700 });
     } catch (error) {
@@ -95,12 +99,12 @@ export class CleanupFiles implements CleanupBackend {
   }
 
   path(context: CleanupContext): string {
-    return path.join(scratchRoot(context), 'job-' + context.jobId);
+    return cleanupJobScratchPath(context);
   }
 
   private describe(context: CleanupContext, job: string): CleanupResource {
-    const parent = scratchRoot(context);
-    const directory = path.join(parent, 'job-' + job);
+    const directory = cleanupJobScratchPath(context, job);
+    const parent = path.dirname(directory);
     const resource: CleanupResource = {
       scope: 'files',
       id: 'job-' + job,
@@ -182,7 +186,7 @@ export class CleanupFiles implements CleanupBackend {
       throw Error('cleanup-scratch-identity-changed');
     }
 
-    const directory = path.join(scratchRoot(context), current.name);
+    const directory = cleanupJobScratchPath(context, resource.jobId);
     fs.rmSync(directory, { recursive: true });
 
     if (fs.existsSync(directory)) {
