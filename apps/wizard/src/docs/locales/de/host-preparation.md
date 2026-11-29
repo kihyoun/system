@@ -96,6 +96,53 @@ sudo system-bootstrapper host-bootstrap prepare-checkout-runtime --checkout "$PW
 
 Der Befehl prüft das akzeptierte CLI-Archiv sowie den ausgewählten Quellcommit und Wizard-Baum. Bewahren Sie die eigene Node-Laufzeit und das vorbereitete Verzeichnis `apps/bootstrapper` mit diesem Checkout für die Offline-Wiederherstellung auf. Verwenden Sie für Hostoperationen den installierten Befehl `system-bootstrapper`. Folgen Sie bei älteren Releases den Vorbereitungsbefehlen im jeweiligen Checkout.
 
+### 2.1.1 bei laufender Version 2.1.0 vorbereiten
+
+Prüfen Sie bei einer offiziellen 2.1.0-Installation das veröffentlichte
+[Release v2.1.1](https://github.com/kihyoun/system/releases/tag/v2.1.1) und
+führen Sie die folgenden Befehle in einer Root-Login-Shell aus. Der installierte
+Launcher kann das verifizierte öffentliche CLI-Paket vorbereiten und auswählen,
+während Controller und Wizard mit ihren bisherigen Images weiterlaufen.
+
+```sh
+set -e
+umask 077
+system-bootstrapper self-update status
+system-bootstrapper self-update install v2.1.1
+system-bootstrapper --version
+system-bootstrapper runtime-version
+
+CLI_RELEASE=/opt/system-bootstrapper-cli-releases/v2.1.1
+A_NODE=/opt/system-bootstrapper-runtime/bin/node
+TARGET_CLI="$CLI_RELEASE/cli/node_modules/@systembootstrapper/cli/dist/cli/main.js"
+STAGE=$(mktemp -d /opt/system-bootstrapper-upgrade-2.1.1.XXXXXXXX)
+TARGET_CHECKOUT="$STAGE/source"
+printf 'Upgrade staging directory %s\n' "$STAGE"
+
+git -c core.hooksPath=/dev/null clone --no-checkout https://github.com/kihyoun/system.git "$TARGET_CHECKOUT"
+git -C "$TARGET_CHECKOUT" -c core.hooksPath=/dev/null checkout --detach v2.1.1
+"$A_NODE" "$TARGET_CLI" host-bootstrap prepare-checkout-runtime --checkout "$TARGET_CHECKOUT" \
+  --metadata "$CLI_RELEASE/accepted-release.json" --artifact "$CLI_RELEASE/accepted-cli.tgz"
+```
+
+Prüfen Sie vor der Planung, ob die CLI 2.1.1 und der laufende Controller
+weiterhin 2.1.0 melden. Der Vorbereitungsbefehl verifiziert den Quell-Commit,
+den Wurzelbaum, den Wizard-Quellbaum und das genaue CLI-Archiv, bevor er den
+Checkout vorbereitet. Halten Sie den ausgegebenen Staging-Pfad, die
+versionierte CLI-Laufzeit und die bisherige Laufzeit für
+[geführtes Upgrade und Wiederherstellung](docs/RELEASES.md#guided-native-upgrade)
+verfügbar. Setzen Sie nach erneutem Start der Root-Shell `STAGE` auf den
+ausgegebenen Pfad und übernehmen Sie `A_NODE`, `TARGET_CLI` und
+`TARGET_CHECKOUT` wieder aus dem Beispiel.
+
+Wird die CLI-Auswahl unterbrochen, prüfen Sie `self-update status` und klären
+Sie den Wechsel mit `self-update recover`. Wählen Sie die vorherige verifizierte
+CLI mit `self-update rollback`. Kann der Launcher nicht starten, führen Sie
+dieselbe Wiederherstellungsaktion mit dem verifizierten Node-Programm und dem
+absoluten Einstiegspunkt einer aufbewahrten, aktualisierbaren CLI-Laufzeit aus.
+Für die Wiederherstellung von Controller und Wizard verwenden Sie das geführte
+paarweise Verfahren mit der aufbewahrten Ziel-CLI und dem genehmigten Plan.
+
 ### 2.1.0 bei laufender Version 2.0.1 vorbereiten
 
 Das folgende Verfahren gilt für eine bestehende offizielle Installation von 2.0.1. Deren Launcher bietet keinen Befehl zur Selbstaktualisierung. Quickstart benötigt einen freien Laufzeit- und Launcherpfad. Bereiten Sie die Ziel-CLI und den Checkout an einem eigenen Speicherort vor, damit die laufende Plattform und der installierte Launcher währenddessen verfügbar bleiben.

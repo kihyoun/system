@@ -3,6 +3,18 @@
 Versions follow [Semantic Versioning](https://semver.org/). A version belongs to
 one accepted System source revision and tested controller/Wizard image attempt.
 
+## 2.1.1
+
+The supported direct predecessor is 2.1.0. The Controller and Wizard update
+together and retain their GitLab and Runner image selections. Use the verified
+2.1.1 CLI and checkout for planning, apply and paired recovery.
+
+### Fixes
+
+- Compare GitLab job artifact descriptors in a stable order across the list
+  and detail APIs. Retain archives with duplicate descriptor identities and
+  stop removal when artifact identity or protected dependencies cannot be verified.
+
 ## 2.1.0
 
 The supported direct predecessor is 2.0.1. The Controller and Wizard update as a

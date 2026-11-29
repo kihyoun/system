@@ -134,6 +134,13 @@ GitHub 전용 표시 태그는 GitLab 태그 파이프라인을 만들지 않습
 릴리스, 현재 개발 중인 릴리스, 활성 작업, 게시 재시도 및 기록된 복구 종속 항목을 보호합니다. 삭제하기 전에 선택한 프로젝트에서 근거를 확인합니다. 삭제된
 레지스트리 블롭이 실제로 디스크 공간을 반환하는 시점은 GitLab이 관리합니다.
 
+GitLab API의 작업 목록과 작업 상세 정보에서 같은 아티팩트 설명자가
+서로 다른 순서로 반환될 수 있습니다. 2.1.1부터 정리 서비스는 정해진
+순서로 정확한 내용을 비교합니다. 유형과 파일 이름이 같은 중복 설명자가
+있으면 아티팩트를 보존합니다. 재검증 중 아티팩트의 식별 정보나 의존성이
+바뀌면 해당 삭제를 중단합니다. 보고서를 검토하고 리소스의 상태를 확인한
+뒤 새 목록을 작성하세요.
+
 Harvest를 예약하기 전에 `system-bootstrapper cleanup --scope artifacts,registry --dry-run`으로 소스 프로젝트의 보존 계획을 확인하세요. 정리 대상 아티팩트와 태그, 보호되는 복구 의존성을 검토하세요. 선택한 유지보수 시간에 같은 명령을 `--apply`로 실행하세요. GitLab은 자체 저장소 일정에 따라 공간을 회수합니다. 이후 생성하는 Seed에는 변경된 상태가 반영됩니다. 이전 Seed 세대는 원본 내용을 그대로 보존하며 독립적으로 검증할 수 있습니다.
 
 ### 정리를 위한 GitLab 접근 권한
@@ -188,24 +195,42 @@ GitLab이 이전 작업의 상태를 확인하지 못하면 해당 작업의 리
 
 ### 네이티브 업그레이드 도우미
 
-2.1.0으로 직접 업그레이드할 수 있는 이전 릴리스는 공개된 2.0.1입니다. 2.0.1 Controller를 실행한 상태에서 검증된 2.1.0 CLI와 해당 체크아웃을 사용하세요. [준비 절차](../Prepare-Host.md#stage-210-while-201-is-running)에 따라 마련한 `A_NODE`, `TARGET_CLI`, `TARGET_CHECKOUT`을 아래 명령에 사용합니다. 이 경로는 Controller와 Wizard를 교체하며 선택된 GitLab 및 Runner 이미지를 유지합니다. 1.2.0 설치는 먼저 공개된 2.0.1 전환을 완료해야 합니다. 2.0.0에서 2.1.0으로의 경로는 정의되어 있지 않습니다. 계획을 세우려면 대상 릴리스가 승인된 이전 릴리스 검증 자료를 제공해야 합니다.
+2.1.1로 직접 업그레이드할 수 있는 이전 릴리스는 공개된 2.1.0입니다.
+설치된 Controller와 Wizard를 실행한 상태에서
+[2.1.1 준비 절차](../Prepare-Host.md#stage-211-while-210-is-running)에
+따라 대상 CLI와 체크아웃을 검증하세요. 이 전환은 두 이미지를 함께
+교체하고 기존에 선택한 GitLab 및 Runner 이미지를 유지합니다.
+계획에 앞서 대상 릴리스에서 승인된 이전 릴리스 검증 자료를 제공해야 합니다.
+
+이전의 2.0.1에서 2.1.0으로 전환할 때는
+[2.1.0 준비 절차](../Prepare-Host.md#stage-210-while-201-is-running)를
+따르세요. 두 전환 모두 준비한 `A_NODE`, `TARGET_CLI`, `TARGET_CHECKOUT`을
+사용합니다. 이전 경로에 아래 예시를 적용할 때는 `TARGET_VERSION`을
+2.1.0으로 설정하세요. 1.2.0 설치는 먼저 공개된 2.0.1 전환을 완료해야
+합니다. 2.0.0에서 2.1.0으로의 경로는 정의되어 있지 않습니다.
 
 안내 절차는 공개 릴리스 및 복구 검증 자료를 확인하고, 명시된 GitLab 선행 작업이 있으면 계획한 뒤 정확한 입력을 `PERSISTENT_DIR/recovery/guided-upgrades` 아래의 비공개 디렉터리에 기록합니다. 구성된 Seed 파일시스템에서 새 ZIP 파일 이름을 선택하고 유지보수 시간을 확보하세요.
 
 ```sh
+TARGET_VERSION=2.1.1
 "$A_NODE" "$TARGET_CLI" upgrade guided \
   --checkout "$TARGET_CHECKOUT" --persistence-env /etc/system-bootstrapper/persistence.env \
-  --plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/next-release \
-  --target 2.1.0 --backup-file /mnt/backup/configuration-before.zip \
-  --post-backup-file /mnt/backup/configuration-after.zip
+  --plan-dir "/var/lib/system-bootstrapper/platform/recovery/guided-upgrades/to-$TARGET_VERSION" \
+  --target "$TARGET_VERSION" --backup-file "/mnt/backup/configuration-before-$TARGET_VERSION.zip" \
+  --post-backup-file "/mnt/backup/configuration-after-$TARGET_VERSION.zip"
 ```
 
-반환된 계획과 `confirmPlanSha256` 값을 검토한 뒤 승인한 전환만 적용하세요. GitLab을 마이그레이션할 때는 먼저 보호된 구성과 Seed 쌍을 만들고 검증합니다. 독립적인 GitLab 콜드 롤백 체크포인트도 보관하고 검증합니다. 새 GitLab 런타임을 확인한 후에는 해당 런타임을 기준으로 컨트롤러와 Wizard의 전환을 계획합니다. 이 업데이트는 자체 백업 쌍과 이전 이미지를 보관합니다. 두 번째 ZIP과 그에 대응하는 Seed를 위한 공간을 확보하세요.
+반환된 계획과 `confirmPlanSha256` 값을 검토하고 승인한 전환만
+적용하세요. 쌍 업데이트는 일치하는 구성 및 Seed 쌍과 기존 Controller
+및 Wizard 이미지를 보관합니다. GitLab 마이그레이션이 명시된 경로에서는
+별도의 구성 및 Seed 쌍과 GitLab 콜드 롤백 체크포인트를 먼저 검증합니다.
+새 GitLab 런타임을 검증한 뒤 쌍 업데이트를 계획합니다. 이 경로에서는
+두 백업 쌍을 보관할 공간을 확보하세요.
 
 ```sh
 "$A_NODE" "$TARGET_CLI" upgrade guided --operation apply \
   --checkout "$TARGET_CHECKOUT" --persistence-env /etc/system-bootstrapper/persistence.env \
-  --plan-dir /var/lib/system-bootstrapper/platform/recovery/guided-upgrades/next-release \
+  --plan-dir "/var/lib/system-bootstrapper/platform/recovery/guided-upgrades/to-$TARGET_VERSION" \
   --confirm-plan REVIEWED_PLAN_SHA256
 ```
 
@@ -213,7 +238,13 @@ GitLab이 이전 작업의 상태를 확인하지 못하면 해당 작업의 리
 
 중단 후에는 준비한 동일 CLI 및 체크아웃, 영속성 선택자 및 계획 디렉터리와 함께 `--operation status`를 사용해 진행 상태를 확인하세요. GitLab 복구 정보에는 보관된 체크포인트의 SHA-256이 있으면 표시됩니다. 자격 증명 영수증이 요청 또는 발급 상태라면 `--operation recover-credential`을 사용하고, 계획이 완료된 경우 승인한 계획 해시를 제공하세요. 응답이 유실되면 GitLab 소유권과 폐기를 정확히 확인해야 다음 임시 자격 증명을 발급할 수 있습니다. 계획을 만들기 전에 도우미가 중단됐다면 보관된 디렉터리를 검사하고 새 계획에는 새 디렉터리를 선택하세요.
 
-승인한 계획 해시와 `--operation recover-paired`를 사용하면 컨트롤러와 Wizard를 복구하고 이미 마이그레이션된 GitLab 데이터베이스를 유지합니다. 쌍 복구가 끝난 뒤에는 `--operation recover-gitlab`, 승인한 계획 해시 및 `--confirm-checkpoint CHECKPOINT_SHA256`으로 독립적으로 검증된 콜드 롤백을 적용할 수 있습니다. GitLab 복구는 이전 이미지를 시작하기 전에 콜드 데이터를 복원합니다. 두 체크포인트를 모두 보관하세요.
+승인한 계획 해시와 `--operation recover-paired`를 사용해 이전
+Controller와 Wizard를 복구하세요. 2.1.0에서 2.1.1로 전환하는 경우
+이 작업이 플랫폼 롤백입니다. 별도로 GitLab을 마이그레이션한 경로에서는
+먼저 쌍 복구를 마치세요. 그 뒤 `--operation recover-gitlab`, 승인한
+계획 해시 및 `--confirm-checkpoint CHECKPOINT_SHA256`으로 독립적으로
+검증된 콜드 롤백을 적용하세요. GitLab은 이전 이미지를 시작하기 전에
+콜드 데이터를 복원합니다. 이 경로에서는 두 체크포인트를 모두 보관하세요.
 
 백업 후 GitLab이 아직 시작 중이면 인증된 읽기 요청이 성공할 때까지 기다리세요. 다시 시도하기 전에 자격 증명 발급 기록을 확인하고 처리 중인 자격 증명의 상태를 정리하세요. 가이드는 읽기용 자격 증명을 확보한 뒤에 컨트롤러와 Wizard의 복구 시도를 기록합니다. 네이티브 업데이터는 검증된 첫 번째 복구 이미지를 불러오기 전에 롤백을 소유한 작업을 기록합니다. 중단 후에는 같은 계획 해시로 `--operation recover-paired`를 실행하세요. `guided-paired-recovery-unconfirmed`가 표시되면 마지막으로 확인된 단계를 조사할 수 있도록 체크포인트와 작업 저널, 잠금 기록을 보존하세요.
 
