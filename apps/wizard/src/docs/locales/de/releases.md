@@ -160,14 +160,56 @@ unterstützt, `READ_JOBS` über die detaillierten Job-Token-Berechtigungen des P
 GitLab den Status eines früheren Jobs nicht bestätigen kann, bleiben dessen Ressourcen
 erhalten.
 
-Richten Sie für die geschützte Wartung von Artefakten und Registry ein Projektzugriffstoken
-mit der Rolle Maintainer und dem Geltungsbereich `api` ein. Verwenden Sie auf dem
-Host eine private Datei oder im vorgesehenen CI-Job eine geschützte, maskierte und
-verborgene Variable. Wählen Sie das Projekt anhand seiner numerischen ID und
-konfigurieren Sie seine API-URL, den Projektpfad, die Quelle öffentlicher Releases und
-das private Manifest der Wiederherstellungsabhängigkeiten. Die
-[Einrichtung der geschützten Wartung](operations/release.md#protected-maintenance-setup)
-beschreibt die Eingaben und den erforderlichen Probelauf.
+### Geschützte Wartung einrichten
+
+1. Wählen Sie das Quellprojekt anhand seiner numerischen GitLab-ID. Arbeiten Sie
+   im geprüften Checkout des Standardbranches. Geben Sie in `SYSTEM_CLEANUP_GITLAB_API`
+   die HTTPS-Basisadresse der GitLab-API einschließlich `/api/v4` an. Setzen Sie
+   `SYSTEM_CLEANUP_GITLAB_PROJECT_PATH` auf Namensraum und Projekt, etwa `example/platform`.
+2. Setzen Sie `GITHUB_RELEASE_REPOSITORY` auf `owner/repository` des öffentlichen
+   Release-Repositorys. Erstellen Sie ein Projektzugriffstoken mit der Rolle
+   Maintainer und dem Geltungsbereich `api`. Speichern Sie es auf dem Host in einer
+   regulären Datei, die nur das Konto für die Bereinigung lesen kann. Geben Sie ihren
+   absoluten Pfad in `SYSTEM_CLEANUP_GITLAB_TOKEN_FILE` an.
+3. Erfassen Sie benötigte interne Images und CI-Nachweise für vorbereitete
+   Bereitstellungen, aktive Umgebungen, geprüfte Wiederherstellungspunkte und
+   laufende Untersuchungen. Tragen Sie ein leeres Array erst ein, nachdem Sie die
+   Abhängigkeiten des Feldes geprüft haben. Geben Sie auf dem Host in
+   `SYSTEM_CLEANUP_RETAIN_FILE` den absoluten Pfad der privaten regulären
+   Manifestdatei an.
+
+   ```json
+   {
+     "format": "system-ci-retention-v1",
+     "projectId": 123,
+     "revisions": [],
+     "pipelineIds": [],
+     "jobIds": [],
+     "digests": []
+   }
+   ```
+
+   Verwenden Sie numerische Pipeline- und Job-IDs, vollständige System-Commit-IDs
+   und Image-Manifest-Digests der Form `sha256:<digest>`. Bewahren Sie die Datei
+   bei den Wiederherstellungs- und Bereitstellungsnachweisen auf. Aktualisieren
+   Sie sie bei Änderungen und prüfen Sie vor einer manuellen Löschung den Probelauf.
+4. Legen Sie in GitLab CI die geschützten, maskierten und verborgenen Variablen
+   `SYSTEM_CLEANUP_GITLAB_TOKEN` und `SYSTEM_CLEANUP_RETAIN_JSON` mit dem Typ
+   **Variable** an. Deaktivieren Sie die Variablenexpansion und beschränken Sie
+   beide auf die Umgebung `operational-retention`. Hinterlegen Sie das Projekttoken
+   und das kompakte, einzeilige Manifest. Lassen Sie Debug-Tracing und
+   Debug-Protokollierung der Dienste ausgeschaltet. Verwenden Sie pro Job einen
+   Übertragungsweg. Stellt der Runner beide Eingaben als private Dateien bereit,
+   geben Sie beide absoluten Pfade an und beschränken Sie die Dateiberechtigungen.
+5. Starten Sie die Wartung mit einem autorisierten Push auf den geschützten
+   Standardbranch oder per Zeitplan. Der Job prüft das Token und erfasst in einem
+   strikten Probelauf Artefakte und Registry-Tags. Erst wenn beide Inventare
+   vorliegen, beginnt die Bereinigung. Sie erfasst die Bestände erneut und prüft
+   Identität und Abhängigkeiten vor dem Löschen. Der Job veröffentlicht getrennte
+   Berichte als `manual-dry-run-JOB_ID.json` und `manual-JOB_ID.json`. Nach einer
+   Veröffentlichung läuft er im Anschluss an die aktivierten Release-Jobs, damit
+   er das aktuelle Release und dessen Abhängigkeiten erkennt. Beschränken Sie die
+   Rechte zum Starten der Wartung und zum Ändern der geschützten Abhängigkeiten.
 
 ## Upgrade und Rollback
 

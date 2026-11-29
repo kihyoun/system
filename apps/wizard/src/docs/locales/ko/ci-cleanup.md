@@ -62,7 +62,7 @@ system-bootstrapper cleanup --scope artifacts,registry --dry-run --require-compl
 수 없으면 명령이 실패합니다. 보호된 CI 작업은 적용 전에 이 모의 실행을
 완료하고 각 결과를 별도 보고서에 저장합니다. 삭제하기 전에 두 범위의
 목록을 다시 확인합니다. 비공개 입력 설정은
-[보호된 유지보수 설정](release.md#protected-maintenance-setup)을 참고하세요.
+[보호된 유지보수 설정](../RELEASES.md#protected-maintenance-setup)을 참고하세요.
 
 ## CI 수명 주기
 

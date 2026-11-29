@@ -196,54 +196,8 @@ lost, cleanup uses the same readback and issues no second DELETE.
 
 ### Protected maintenance setup
 
-1. Select the source project by its numeric GitLab ID and run from its reviewed
-   default-branch checkout. Provide `SYSTEM_CLEANUP_GITLAB_API` as the GitLab
-   HTTPS API base including `/api/v4`, and
-   `SYSTEM_CLEANUP_GITLAB_PROJECT_PATH` as its namespace and project, such as
-   `example/platform`.
-2. Set `GITHUB_RELEASE_REPOSITORY` to the public publisher's `owner/repository`.
-   Create a GitLab project access token with the project's Maintainer role and
-   `api` scope. For host use, put it in a private regular file readable only by
-   the cleanup user and set `SYSTEM_CLEANUP_GITLAB_TOKEN_FILE` to its absolute
-   path.
-3. Record dependencies on internal images and CI receipts from staged
-   promotion, active environments, verified recovery checkpoints and operator
-   investigations. Use an empty array for a field only after reviewing its
-   dependencies. For host use, set `SYSTEM_CLEANUP_RETAIN_FILE` to the absolute
-   path of a private regular file containing a manifest like this one.
-
-   ```json
-   {
-     "format": "system-ci-retention-v1",
-     "projectId": 123,
-     "revisions": [],
-     "pipelineIds": [],
-     "jobIds": [],
-     "digests": []
-   }
-   ```
-
-   Use numeric pipeline and job IDs, full System commit IDs, and
-   `sha256:<digest>` image manifest digests. Maintain this file alongside the
-   corresponding recovery and promotion records. Keep the dependency file
-   synchronized with changes to those operations. Review the dry run before
-   starting manual deletion.
-4. For GitLab CI, create the protected, masked and hidden variables
-   `SYSTEM_CLEANUP_GITLAB_TOKEN` and `SYSTEM_CLEANUP_RETAIN_JSON` with type
-   **Variable**, disabled expansion and exact environment scope
-   `operational-retention`. Store the project token and compact, single-line
-   manifest respectively. Keep debug tracing and service debug logging
-   disabled. Select one input transport per job. A runner that supplies both
-   inputs through private files can continue to use the two absolute file
-   selectors. File selectors require private permissions on the supplied files.
-5. Use an authorized, protected default-branch push or schedule. The job first
-   verifies the token and inventories artifacts and registry tags in a strict
-   dry run. Both inventories must be available for the apply command to start.
-   Apply repeats inventory and revalidates identity and dependencies before
-   removal. The job publishes separate `manual-dry-run-JOB_ID.json` and
-   `manual-JOB_ID.json` reports. For post-publication cleanup, the job follows
-   the enabled publication jobs so the new Current and its dependencies are
-   visible. Restrict who can start maintenance and update retained dependencies.
+Configure project access, retention dependencies and the strict dry run using the
+[release guide](../RELEASES.md#protected-maintenance-setup).
 
 Ordinary jobs use the native GitLab job token for read-only evidence. GitLab's
 fine-grained `READ_JOBS` project permission can make prior job states available

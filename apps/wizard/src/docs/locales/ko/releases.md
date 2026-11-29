@@ -141,12 +141,48 @@ Harvest를 예약하기 전에 `system-bootstrapper cleanup --scope artifacts,re
 일반 CI 작업은 GitLab 작업 토큰으로 작업 상태를 읽습니다. 지원되는 경우 프로젝트의 세분화된 작업 토큰 권한에서 `READ_JOBS` 를 부여하세요.
 GitLab이 이전 작업의 상태를 확인하지 못하면 해당 작업의 리소스를 보존합니다.
 
-아티팩트와 레지스트리의 보호된 유지보수에는 Maintainer 역할과 `api` 범위를 가진
-프로젝트 액세스 토큰이 필요합니다. 운영자 호스트에서는 비공개 파일을, 전용 CI
-작업에서는 보호하고 마스킹한 숨김 변수를 사용하세요. 숫자 ID로 프로젝트를
-선택하고 API URL, 프로젝트 경로, 공개 릴리스 게시 위치 및 비공개 복구 종속
-항목 매니페스트를 지정하세요. 입력 설정과 필수 모의 실행 절차는
-[보호된 유지보수 설정](operations/release.md#protected-maintenance-setup)을 참고하세요.
+### 보호된 유지보수 설정
+
+1. 숫자 GitLab 프로젝트 ID로 소스 프로젝트를 선택하고 검토한 기본 브랜치 체크아웃에서
+   작업하세요. `SYSTEM_CLEANUP_GITLAB_API` 에는 `/api/v4` 를 포함한 GitLab HTTPS API 기본
+   주소를 지정하세요. `SYSTEM_CLEANUP_GITLAB_PROJECT_PATH` 에는 `example/platform` 처럼
+   네임스페이스와 프로젝트 이름을 지정하세요.
+2. `GITHUB_RELEASE_REPOSITORY` 를 공개 릴리스 저장소의 `owner/repository` 로 설정하세요.
+   Maintainer 역할과 `api` 범위를 가진 프로젝트 액세스 토큰을 만드세요. 호스트에서는
+   정리를 실행하는 사용자만 읽을 수 있는 일반 파일에 토큰을 저장하고,
+   `SYSTEM_CLEANUP_GITLAB_TOKEN_FILE` 에 그 절대 경로를 지정하세요.
+3. 배포 준비, 사용 중인 환경, 검증한 복구 체크포인트와 운영 조사에 필요한 내부 이미지와
+   CI 증빙을 기록하세요. 각 필드의 의존성을 확인한 뒤에만 빈 배열을 사용하세요.
+   호스트에서는 아래 형식의 매니페스트를 비공개 일반 파일에 저장하고
+   `SYSTEM_CLEANUP_RETAIN_FILE` 에 그 절대 경로를 지정하세요.
+
+   ```json
+   {
+     "format": "system-ci-retention-v1",
+     "projectId": 123,
+     "revisions": [],
+     "pipelineIds": [],
+     "jobIds": [],
+     "digests": []
+   }
+   ```
+
+   숫자 파이프라인 ID와 작업 ID, 전체 System 커밋 ID, `sha256:<digest>` 형식의 이미지
+   매니페스트 다이제스트를 사용하세요. 해당 복구 및 배포 기록과 함께 파일을 보관하고,
+   작업이 변경될 때마다 갱신하세요. 수동으로 삭제하기 전에 모의 실행 결과를 검토하세요.
+4. GitLab CI에서 `SYSTEM_CLEANUP_GITLAB_TOKEN` 및 `SYSTEM_CLEANUP_RETAIN_JSON` 을
+   보호되고 마스킹된 숨김 변수로 만드세요. 유형은 **Variable** 로 선택하고 변수 확장을
+   끈 다음 환경 범위를 정확히 `operational-retention` 으로 설정하세요. 두 변수에는
+   각각 프로젝트 토큰과 한 줄로 압축한 매니페스트를 저장하세요. 디버그 추적과 서비스
+   디버그 로깅은 꺼 두세요. 작업마다 한 가지 입력 방식만 사용하세요. 러너가 두 입력을
+   모두 비공개 파일로 공급하면 권한을 제한한 두 파일의 절대 경로를 지정할 수 있습니다.
+5. 승인된 기본 브랜치 푸시 또는 예약 작업으로 보호된 유지보수를 실행하세요. 작업은
+   토큰을 검증한 뒤 엄격한 모의 실행으로 아티팩트와 레지스트리 태그의 목록을 확인합니다.
+   두 목록을 모두 확인해야 정리를 시작합니다. 정리 단계는 목록을 다시 읽고 삭제 전에
+   대상의 식별 정보와 의존성을 재검증합니다. 작업은 `manual-dry-run-JOB_ID.json` 과
+   `manual-JOB_ID.json` 을 별도 보고서로 게시합니다. 릴리스 게시 후 정리는 활성화된
+   게시 작업 뒤에 실행되어 새 현재 릴리스와 의존성을 확인합니다. 유지보수를 시작하거나
+   보존할 의존성을 변경할 수 있는 사용자를 제한하세요.
 
 ## 업그레이드와 롤백
 

@@ -46,7 +46,7 @@ access token with the Maintainer role and `api` scope. It exits unsuccessfully
 if either inventory or the retention dependencies cannot be verified. The
 protected CI job runs this preview before apply and keeps separate reports.
 Apply inventories both scopes again before deleting resources. See
-[protected maintenance setup](release.md#protected-maintenance-setup) for
+[protected maintenance setup](../RELEASES.md#protected-maintenance-setup) for
 private input configuration.
 
 ## CI lifecycle

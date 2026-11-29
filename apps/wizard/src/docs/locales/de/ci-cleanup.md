@@ -81,7 +81,7 @@ Kann der Befehl einen Bereich oder die Aufbewahrungsabhängigkeiten nicht
 bestätigen, endet er mit einem Fehlerstatus. Der geschützte CI-Job führt diese
 Vorschau vor dem Anwenden aus und bewahrt beide Berichte getrennt auf. Vor dem
 Löschen prüft der Job beide Bestandsaufnahmen erneut. Die
-[Einrichtung der geschützten Wartung](release.md#protected-maintenance-setup)
+[Einrichtung der geschützten Wartung](../RELEASES.md#protected-maintenance-setup)
 beschreibt die Konfiguration der privaten Eingaben.
 
 ## CI-Lebenszyklus
