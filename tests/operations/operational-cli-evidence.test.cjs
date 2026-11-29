@@ -253,4 +253,10 @@ test('known release requires one ordered passed original observation with same-s
   assert.throws(() => verify(original, { ...restored, images: { candidate: image('9') } }), /original candidate/);
   verify({ ...original, results: [], evidence: {} }, restored, '2.0.1');
   assert.deepEqual(readOperationalCliEvidence({ ...evidence, rawLogs: 'private-fixture-secret' }), evidence);
+  const patchEvidence = { ...evidence, version: '2.1.1' };
+  const patch = { ...original, evidence: { ...original.evidence, operationalCliObservation: patchEvidence } };
+  assert.deepEqual(readOperationalCliEvidence(patchEvidence), patchEvidence);
+  verify(patch, restored, '2.1.1');
+  assert.throws(() => verify(original, restored, '2.1.1'), /original candidate/);
+  assert.throws(() => verify(patch), /original candidate/);
 });

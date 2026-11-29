@@ -40,8 +40,9 @@ test('publisher refuses an untested transition, failed runtime check or false pr
   }
 });
 
-test('the selected guided transition gates the frozen receipt, publisher and host independently', t => {
-  const {guidedPublicUpgradeProofs, requireGuidedPublicUpgradeReceipt} =
+for (const [from, to] of [['2.0.1', '2.1.0'], ['2.1.0', '2.1.1']])
+test(to + ' guided transition gates the frozen receipt, publisher and host independently', t => {
+  const {guidedPublicUpgradeProofs, hasGuidedPublicUpgradeRoute, requireGuidedPublicUpgradeReceipt} =
     require('../../apps/bootstrapper/dist/modules/release/publicUpgradeEvidence');
   const {PublicUpgradePublicationService} = require('../../apps/bootstrapper/dist/modules/testing/publicUpgradePublication.service');
   const {HostReleaseAuthorityService} = require('../../apps/bootstrapper/dist/modules/host/releaseAuthority.service');
@@ -51,8 +52,8 @@ test('the selected guided transition gates the frozen receipt, publisher and hos
   const input = require('../shared/public-upgrade-fixture').publicationFixture();
   const security = require('../../infrastructure/gitlab/security-release.json');
   const graph = structuredClone(require('../../infrastructure/releases/upgrade-paths.json'));
-  const edge = {...graph.transitions[0], from: '2.0.1', to: '2.1.0',
-    requiredStage: 'public-release-upgrade-2-0-1-to-2-1-0'};
+  const edge = {...graph.transitions[0], from, to,
+    requiredStage: 'public-release-upgrade-' + from.replaceAll('.', '-') + '-to-' + to.replaceAll('.', '-')};
   if (!graph.versions.includes(edge.to)) graph.versions.push(edge.to);
   if (!graph.transitions.some(row => row.from === edge.from && row.to === edge.to)) graph.transitions.push(edge);
   const write = (filename, data) => {
@@ -73,6 +74,8 @@ test('the selected guided transition gates the frozen receipt, publisher and hos
   assert.equal(input.publicUpgrade, undefined, 'private publication fixture must leave candidate evidence untouched');
   host.publicInputs(isolated.metadata, isolated.proof, security);
   requireGuidedPublicUpgradeReceipt(edge.to, proof.evidence);
+  assert.throws(() => requireGuidedPublicUpgradeReceipt(to === '2.1.1' ? '2.1.0' : '2.1.1', proof.evidence),
+    /guided public upgrade candidate proof/);
 
   const contaminated = {...proof.evidence, resources: [],
     evidence: {...proof.evidence.evidence, publicUpgrade: {...facts, secretReceipt: 'private-fixture-receipt'}}};
@@ -106,6 +109,13 @@ test('the selected guided transition gates the frozen receipt, publisher and hos
   assert.throws(() => requireGuidedPublicUpgradeReceipt(edge.to,
     {...proof.evidence, results: proof.evidence.results.filter(row => row.name !== edge.requiredStage)}),
   /guided public upgrade candidate proof/);
+  const reusedStage = JSON.parse(published);
+  const otherStage = to === '2.1.1' ? 'public-release-upgrade-2-0-1-to-2-1-0' : 'unreviewed-guided-stage';
+  reusedStage.graph.transitions.find(row => row.from === from && row.to === to).requiredStage = otherStage;
+  reusedStage.evidence.results.find(row => row.name === edge.requiredStage).name = otherStage;
+  assert.equal(hasGuidedPublicUpgradeRoute(to, reusedStage.graph.transitions), false);
+  assert.throws(() => publicUpgrade(isolated.metadata, reusedStage.release, reusedStage.evidence, reusedStage.graph, jobs),
+    /invalid-or-unimplemented-upgrade-transition/);
   const missingTransition = JSON.parse(published);
   missingTransition.graph.transitions = missingTransition.graph.transitions.filter(row => row.to !== edge.to);
   assert.throws(() => publicUpgrade(isolated.metadata, missingTransition.release, missingTransition.evidence,

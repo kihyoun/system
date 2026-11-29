@@ -1,9 +1,20 @@
 import { semver, type UpgradeEdge } from '../host/upgradeGraph';
-import { imageId, revision } from './sourceIdentity';
+import { imageId, positive, revision } from './sourceIdentity';
 
-const guidedFromVersion = '2.0.1';
-const guidedToVersion = '2.1.0';
-const guidedStage = 'public-release-upgrade-2-0-1-to-2-1-0';
+const guidedRoutes = [
+  {
+    from: '2.0.1',
+    to: '2.1.0',
+    requiredStage: 'public-release-upgrade-2-0-1-to-2-1-0',
+    layoutHandoff: 'releasedLayoutRefused',
+  },
+  {
+    from: '2.1.0',
+    to: '2.1.1',
+    requiredStage: 'public-release-upgrade-2-1-0-to-2-1-1',
+    layoutHandoff: 'releasedLayoutCompatible',
+  },
+] as const;
 export const guidedPublicUpgradeProofs = [
   'guidedPlanVerified',
   'guidedCredentialRevoked',
@@ -17,16 +28,23 @@ const preservationProofs = [
   'rollbackVerified',
 ] as const;
 
+export function guidedPublicUpgradeRoute(target: unknown) {
+  return guidedRoutes.find((route) => route.to === target);
+}
+
 export function isGuidedPublicUpgradeEdge(from: unknown, to: unknown): boolean {
-  return from === guidedFromVersion && to === guidedToVersion;
+  return guidedRoutes.some((route) => route.from === from && route.to === to);
 }
 
 export function hasGuidedPublicUpgradeRoute(target: unknown, edges: UpgradeEdge[]): boolean {
+  const route = guidedPublicUpgradeRoute(target);
   return (
-    target !== guidedToVersion ||
+    !route ||
     edges.some(
       (edge) =>
-        isGuidedPublicUpgradeEdge(edge.from, edge.to) &&
+        edge.from === route.from &&
+        edge.to === route.to &&
+        edge.requiredStage === route.requiredStage &&
         edge.kind === 'controller-wizard' &&
         edge.databaseMigration === false,
     )
@@ -76,6 +94,22 @@ export function sanitizePublicUpgradeEvidence(value: unknown): Record<string, un
     }
   }
 
+  if (
+    guided &&
+    guidedPublicUpgradeRoute(row.toVersion)?.layoutHandoff === 'releasedLayoutCompatible'
+  ) {
+    if (positive(row.fromCandidateJobId)) {
+      safe.fromCandidateJobId = row.fromCandidateJobId;
+    }
+
+    if (
+      typeof row.fromImageCreatedAt === 'string' &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(row.fromImageCreatedAt)
+    ) {
+      safe.fromImageCreatedAt = row.fromImageCreatedAt;
+    }
+  }
+
   if (!guided) {
     if (
       typeof row.gitlabCheckpointSha256 === 'string' &&
@@ -98,17 +132,20 @@ export function requireGuidedPublicUpgradeReceipt(
   target: string,
   receipt: { results: { name: string; status: string }[]; evidence: Record<string, unknown> },
 ): void {
-  if (target !== guidedToVersion) {
+  const route = guidedPublicUpgradeRoute(target);
+
+  if (!route) {
     return;
   }
 
   const evidence = sanitizePublicUpgradeEvidence(receipt.evidence.publicUpgrade);
-  const stages = receipt.results.filter((row) => row.name === guidedStage);
+  const stages = receipt.results.filter((row) => row.name === route.requiredStage);
 
   if (
     stages.length !== 1 ||
     stages[0].status !== 'passed' ||
-    !isGuidedPublicUpgradeEdge(evidence?.fromVersion, evidence?.toVersion) ||
+    evidence?.fromVersion !== route.from ||
+    evidence.toVersion !== route.to ||
     !preservationProofs.every((key) => evidence?.[key] === true) ||
     !hasGuidedPublicUpgradeProofs(evidence)
   ) {

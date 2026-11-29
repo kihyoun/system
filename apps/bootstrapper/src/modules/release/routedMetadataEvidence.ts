@@ -3,13 +3,11 @@ import {
   verifyWizardBuildOutput,
 } from '../../common/runtime/buildMetadata';
 import { originalCandidateProof } from './originalCandidateProof';
-import { sanitizePublicUpgradeEvidence } from './publicUpgradeEvidence';
+import { guidedPublicUpgradeRoute, sanitizePublicUpgradeEvidence } from './publicUpgradeEvidence';
 import { imageId, positive, revision, wizardImageRevision } from './sourceIdentity';
 import type { CandidateProof, PublicationContext, SourceIdentity } from './types';
 
 export const routedBuildStage = 'routed-build-metadata';
-const transitionStage = 'public-release-upgrade-2-0-1-to-2-1-0';
-const version = '2.1.0';
 const format = 'system-routed-metadata-v1';
 const phases = [
   'original',
@@ -51,8 +49,14 @@ function observation(value: unknown) {
 
   const pair = { phase, sourceRevision, controllerImageId, wizardImageId };
 
-  if (['predecessor', 'paired-rollback', 'restarted'].includes(phase)) {
-    if (typeof indexSha256 === 'string' && /^[a-f0-9]{64}$/.test(indexSha256)) {
+  if (indexSha256 !== undefined) {
+    if (
+      ['predecessor', 'paired-rollback', 'restarted'].includes(phase) &&
+      typeof indexSha256 === 'string' &&
+      /^[a-f0-9]{64}$/.test(indexSha256) &&
+      controllerVersion === undefined &&
+      row.wizard === undefined
+    ) {
       return { ...pair, indexSha256 };
     }
 
@@ -63,8 +67,9 @@ function observation(value: unknown) {
   const { version: wizardVersion, revision: wizardRevision, createdAt, buildId } = wizard;
 
   if (
-    controllerVersion === version &&
-    wizardVersion === version &&
+    typeof controllerVersion === 'string' &&
+    guidedPublicUpgradeRoute(controllerVersion) &&
+    wizardVersion === controllerVersion &&
     revision(wizardRevision) &&
     typeof createdAt === 'string' &&
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(createdAt) &&
@@ -162,7 +167,9 @@ export function requireRoutedMetadataEvidence(
   productVersion: string,
   env: NodeJS.ProcessEnv,
 ): { controller: WizardBuild; wizard: WizardBuild } | undefined {
-  if (productVersion !== version) {
+  const route = guidedPublicUpgradeRoute(productVersion);
+
+  if (!route) {
     return;
   }
 
@@ -178,25 +185,42 @@ export function requireRoutedMetadataEvidence(
     original.runId === selected.runId ||
     original.evidence.recovery?.runId !== selected.runId ||
     !oncePassed(original, routedBuildStage) ||
-    !oncePassed(selected, transitionStage) ||
+    !oncePassed(selected, route.requiredStage) ||
     !first ||
     !tiedTo(first, original, source, ci) ||
     first.observations.length !== 1 ||
     !transition ||
     !tiedTo(transition, selected, source, ci) ||
     transition.observations.length !== phases.length - 1 ||
-    previous?.fromVersion !== '2.0.1' ||
-    previous.toVersion !== version
+    previous?.fromVersion !== route.from ||
+    previous.toVersion !== route.to
   ) {
     throw fail();
   }
 
-  const controller = candidateBuildMetadata(version, source.sourceRevision, env);
-  const wizard = candidateBuildMetadata(version, wizardImageRevision(source), env);
+  const controller = candidateBuildMetadata(route.to, source.sourceRevision, env);
+  const wizard = candidateBuildMetadata(route.to, wizardImageRevision(source), env);
   const observations = [...first.observations, ...transition.observations];
   const predecessor = observations[1];
+  const legacyIndex = 'indexSha256' in predecessor ? predecessor.indexSha256 : undefined;
+  let previousBuild: WizardBuild | undefined;
 
-  if (!('indexSha256' in predecessor)) {
+  if (route.layoutHandoff === 'releasedLayoutCompatible') {
+    if (
+      !positive(previous.fromCandidateJobId) ||
+      previous.fromCandidateJobId === ci.candidateJobId ||
+      typeof previous.fromImageCreatedAt !== 'string' ||
+      !revision(previous.fromSourceRevision) ||
+      previous.fromSourceRevision === source.sourceRevision
+    ) {
+      throw fail();
+    }
+
+    previousBuild = candidateBuildMetadata(route.from, previous.fromSourceRevision, {
+      CI_JOB_ID: String(previous.fromCandidateJobId),
+      CI_JOB_STARTED_AT: previous.fromImageCreatedAt,
+    });
+  } else if (!legacyIndex) {
     throw fail();
   }
 
@@ -213,16 +237,16 @@ export function requireRoutedMetadataEvidence(
       throw fail();
     }
 
-    if (historical) {
-      if (!('indexSha256' in item) || item.indexSha256 !== predecessor.indexSha256) {
-        throw fail();
-      }
-    } else {
-      if (!('wizard' in item) || item.controllerVersion !== controller.version) {
+    const expected = historical ? previousBuild : wizard;
+
+    if (expected) {
+      if (!('wizard' in item) || item.controllerVersion !== expected.version) {
         throw fail();
       }
 
-      verifyWizardBuildOutput(item.wizard, wizard);
+      verifyWizardBuildOutput(item.wizard, expected);
+    } else if (!('indexSha256' in item) || item.indexSha256 !== legacyIndex) {
+      throw fail();
     }
   }
 
