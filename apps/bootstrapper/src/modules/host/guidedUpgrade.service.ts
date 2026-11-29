@@ -191,6 +191,7 @@ export class GuidedUpgradeService {
     config: RuntimeConfig,
     operation: PublicUpgradeInput['operation'],
     confirmation?: string,
+    beforeDispatch?: () => void,
   ) {
     const request: PublicUpgradeInput = {
       operation,
@@ -212,12 +213,11 @@ export class GuidedUpgradeService {
       return this.paired.execute(request);
     }
 
-    return this.credentials.use(this.credentialOptions(input, config), (secret) =>
-      this.paired.execute({
-        ...request,
-        gitlabRead: this.api.withCredential(serviceOrigin(config, 'GITLAB'), secret),
-      }),
-    );
+    return this.credentials.use(this.credentialOptions(input, config), (secret) => {
+      const gitlabRead = this.api.withCredential(serviceOrigin(config, 'GITLAB'), secret);
+      beforeDispatch?.();
+      return this.paired.execute({ ...request, gitlabRead });
+    });
   }
 
   private credentialOptions(input: GuidedUpgradeInput, config: RuntimeConfig) {
@@ -809,8 +809,13 @@ export class GuidedUpgradeService {
 
           // Native recovery resumes its exact owned lease or verifies an
           // already completed rollback before closing the public journal.
-          this.save(input, state, 'paired-recovery-started');
-          await this.pairedInput(plan, input, config, 'recover', state.pairedPlanSha256);
+          await this.pairedInput(plan, input, config, 'recover', state.pairedPlanSha256, () => {
+            assertOperationActive(input.signal);
+
+            if (state.phase !== 'paired-recovery-started') {
+              this.save(input, state, 'paired-recovery-started');
+            }
+          });
           native = await this.pairedInput(plan, input, config, 'status');
         }
 

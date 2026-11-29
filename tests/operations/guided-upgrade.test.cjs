@@ -225,6 +225,35 @@ test('interrupted paired recovery resumes the exact native rollback and settles 
   assert.equal(f.trace.filter(value => value === 'paired-recover').length, 2);
 });
 
+test('guided paired recovery distinguishes failed credential acquisition from a native dispatch', async t => {
+  const f = fixture(t, false);
+  const plan = await f.service.execute(f.input);
+  await f.service.execute(apply(f, plan));
+  const recover = { ...apply(f, plan), operation: 'recover-paired' };
+  const status = { ...f.input, operation: 'status' };
+  const credentials = f.service.credentials;
+  const unavailable = Error('gitlab-native-request-incomplete');
+  const denied = t.mock.method(credentials, 'use', async () => { throw unavailable; });
+  await assert.rejects(f.service.execute(recover), error => error === unavailable);
+  assert.equal((await f.service.execute(status)).phase, 'verified');
+  assert.ok(!f.trace.includes('paired-recover'));
+
+  let reconciled = false;
+  t.mock.method(credentials, 'inspect', () => ({ state: reconciled ? 'revoked' : 'requested' }));
+  credentials.reconcile = async () => { reconciled = true; };
+  await assert.rejects(f.service.execute(recover), /upgrade-read-credential-reconciliation-required/);
+  assert.equal(denied.mock.callCount(), 1);
+  assert.ok(!f.trace.includes('paired-recover'));
+  const released = await f.service.execute({ ...recover, operation: 'recover-credential' });
+  assert.equal(released.phase, 'verified');
+  assert.equal(released.credential, 'revoked');
+  denied.mock.restore();
+
+  assert.equal((await f.service.execute(recover)).phase, 'paired-rolled-back');
+  assert.equal((await f.service.execute(recover)).phase, 'paired-rolled-back');
+  assert.equal(f.trace.filter(value => value === 'paired-recover').length, 1);
+});
+
 test('guided recovery delegates completed but unpublished native rollback to the settlement path', async t => {
   const f = fixture(t, false);
   const plan = await f.service.execute(f.input);
