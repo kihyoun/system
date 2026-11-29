@@ -2,6 +2,7 @@ import path from 'node:path';
 import { readPrivateInput } from '../host/privateInput';
 import { boundedResponse, requirePublication as requireValue } from '../release/githubTransport';
 import { positive, record } from '../release/sourceIdentity';
+import { isProtectedRetentionJob, retentionInputs } from './retentionInputs';
 import type { CleanupContext } from './types';
 
 export const gitlabId = (value: unknown): value is string =>
@@ -36,6 +37,8 @@ type Row = Record<string, unknown>;
 
 /** A purpose-bound transport. Endpoints are relative to the configured numeric project. */
 export class GitlabCleanupClient {
+  private static readonly verifiedTokens = new WeakMap<CleanupContext, Promise<void>>();
+
   static connect(
     context: CleanupContext,
     request: typeof fetch,
@@ -43,27 +46,21 @@ export class GitlabCleanupClient {
   ): GitlabCleanupClient | undefined {
     const { env, projectId } = context;
     const ci = env.GITLAB_CI === 'true';
-    const maintenance =
-      ci &&
-      ['push', 'schedule'].includes(env.CI_PIPELINE_SOURCE || '') &&
-      env.CI_JOB_NAME === 'cleanup:retention' &&
-      env.CI_ENVIRONMENT_NAME === 'operational-retention' &&
-      env.CI_COMMIT_REF_PROTECTED === 'true' &&
-      Boolean(env.CI_DEFAULT_BRANCH) &&
-      env.CI_COMMIT_BRANCH === env.CI_DEFAULT_BRANCH &&
-      !env.CI_COMMIT_TAG &&
-      !env.CI_MERGE_REQUEST_IID;
+    const maintenance = isProtectedRetentionJob(env);
     const tokenFile =
       (!ci || maintenance) && !jobTokenOnly ? env.SYSTEM_CLEANUP_GITLAB_TOKEN_FILE : undefined;
+    const protectedToken =
+      maintenance && !jobTokenOnly ? retentionInputs(context)?.token : undefined;
+    const writable = Boolean(tokenFile || protectedToken);
     const jobToken = ci && env.CI_PROJECT_ID === projectId ? env.CI_JOB_TOKEN : undefined;
 
-    if (!tokenFile && !jobToken) {
+    if (!writable && !jobToken) {
       return;
     }
 
     const configuredApi = env.SYSTEM_CLEANUP_GITLAB_API;
-    const api = apiBase((tokenFile ? configuredApi : env.CI_API_V4_URL) || '');
-    const namespace = tokenFile ? env.SYSTEM_CLEANUP_GITLAB_PROJECT_PATH : env.CI_PROJECT_PATH;
+    const api = apiBase((writable ? configuredApi : env.CI_API_V4_URL) || '');
+    const namespace = writable ? env.SYSTEM_CLEANUP_GITLAB_PROJECT_PATH : env.CI_PROJECT_PATH;
     requireValue(
       gitlabId(projectId) &&
         projectPath(namespace) &&
@@ -73,7 +70,7 @@ export class GitlabCleanupClient {
             api === apiBase(env.CI_API_V4_URL || ''))),
       'cleanup-gitlab-project-identity-required',
     );
-    let token = jobToken;
+    let token = protectedToken ?? jobToken;
 
     if (tokenFile) {
       requireValue(
@@ -84,7 +81,7 @@ export class GitlabCleanupClient {
     }
 
     requireValue(token && !/[^\x21-\x7e]/.test(token), 'cleanup-gitlab-credential-invalid');
-    return new GitlabCleanupClient(context, namespace, api, token, Boolean(tokenFile), request);
+    return new GitlabCleanupClient(context, namespace, api, token, writable, request);
   }
 
   private readonly prefix: string;
@@ -177,6 +174,7 @@ export class GitlabCleanupClient {
     const { env, projectId, jobId } = this.context;
 
     if (env.GITLAB_CI !== 'true') {
+      await this.verifyStrictCredential();
       return;
     }
 
@@ -212,6 +210,50 @@ export class GitlabCleanupClient {
         record(job.commit).id === pipeline.sha &&
         job.status === 'running',
       'cleanup-gitlab-protected-maintenance-mismatch',
+    );
+    await this.verifyStrictCredential();
+  }
+
+  private async verifyStrictCredential(): Promise<void> {
+    if (!this.context.requireCompleteRemote) {
+      return;
+    }
+
+    const verified = GitlabCleanupClient.verifiedTokens;
+    let outcome = verified.get(this.context);
+
+    if (!outcome) {
+      outcome = this.verifyProjectAccessToken();
+      verified.set(this.context, outcome);
+    }
+
+    await outcome;
+  }
+
+  private async verifyProjectAccessToken(): Promise<void> {
+    const { bytes } = await this.read(
+      await this.send(new URL(this.api + '/personal_access_tokens/self'), 'GET'),
+    );
+    const self = record(JSON.parse(bytes.toString()));
+    requireValue(
+      positive(self.id) &&
+        positive(self.user_id) &&
+        self.active === true &&
+        self.revoked === false &&
+        Array.isArray(self.scopes) &&
+        self.scopes.includes('api'),
+      'cleanup-gitlab-maintenance-scope-unverified',
+    );
+    const token = record(await this.get('/access_tokens/' + self.id));
+    requireValue(
+      token.id === self.id &&
+        token.user_id === self.user_id &&
+        token.active === true &&
+        token.revoked === false &&
+        token.access_level === 40 &&
+        Array.isArray(token.scopes) &&
+        token.scopes.includes('api'),
+      'cleanup-gitlab-maintenance-role-unverified',
     );
   }
 

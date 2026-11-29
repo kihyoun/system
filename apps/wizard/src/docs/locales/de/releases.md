@@ -161,12 +161,13 @@ GitLab den Status eines früheren Jobs nicht bestätigen kann, bleiben dessen Re
 erhalten.
 
 Richten Sie für die geschützte Wartung von Artefakten und Registry ein Projektzugriffstoken
-mit der Rolle Maintainer und dem Geltungsbereich `api` ein. Stellen Sie es über die private
-Datei `SYSTEM_CLEANUP_GITLAB_TOKEN_FILE` bereit. Wählen Sie das Projekt anhand seiner
-numerischen ID und konfigurieren Sie seine API-URL, den Projektpfad, die Quelle der
-öffentlichen Releases und die private Datei mit Wiederherstellungsabhängigkeiten. Die
-Anleitung im Repository unter `docs/operations/release.md` nennt die genauen Variablen, das
-Format der Abhängigkeitsdatei und die Konfiguration des geschützten Jobs.
+mit der Rolle Maintainer und dem Geltungsbereich `api` ein. Verwenden Sie auf dem
+Host eine private Datei oder im vorgesehenen CI-Job eine geschützte, maskierte und
+verborgene Variable. Wählen Sie das Projekt anhand seiner numerischen ID und
+konfigurieren Sie seine API-URL, den Projektpfad, die Quelle öffentlicher Releases und
+das private Manifest der Wiederherstellungsabhängigkeiten. Die
+[Einrichtung der geschützten Wartung](operations/release.md#protected-maintenance-setup)
+beschreibt die Eingaben und den erforderlichen Probelauf.
 
 ## Upgrade und Rollback
 

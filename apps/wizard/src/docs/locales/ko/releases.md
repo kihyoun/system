@@ -141,10 +141,12 @@ Harvest를 예약하기 전에 `system-bootstrapper cleanup --scope artifacts,re
 일반 CI 작업은 GitLab 작업 토큰으로 작업 상태를 읽습니다. 지원되는 경우 프로젝트의 세분화된 작업 토큰 권한에서 `READ_JOBS` 를 부여하세요.
 GitLab이 이전 작업의 상태를 확인하지 못하면 해당 작업의 리소스를 보존합니다.
 
-아티팩트와 레지스트리의 보호된 유지보수에는 Maintainer 역할과 `api` 범위를 가진 프로젝트 액세스 토큰을 설정하세요. 비공개 파일의 경로를
-`SYSTEM_CLEANUP_GITLAB_TOKEN_FILE` 로 지정하세요. 숫자 ID로 프로젝트를 선택하고 API URL, 프로젝트 경로, 공개 릴리스 게시
-위치와 비공개 복구 종속 항목 파일을 설정하세요. 정확한 변수, 종속 항목 파일 형식 및 보호된 작업 설정은 저장소의
-`docs/operations/release.md` 에 나와 있습니다.
+아티팩트와 레지스트리의 보호된 유지보수에는 Maintainer 역할과 `api` 범위를 가진
+프로젝트 액세스 토큰이 필요합니다. 운영자 호스트에서는 비공개 파일을, 전용 CI
+작업에서는 보호하고 마스킹한 숨김 변수를 사용하세요. 숫자 ID로 프로젝트를
+선택하고 API URL, 프로젝트 경로, 공개 릴리스 게시 위치 및 비공개 복구 종속
+항목 매니페스트를 지정하세요. 입력 설정과 필수 모의 실행 절차는
+[보호된 유지보수 설정](operations/release.md#protected-maintenance-setup)을 참고하세요.
 
 ## 업그레이드와 롤백
 

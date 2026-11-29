@@ -49,6 +49,21 @@ Docker 클라이언트의 대기 시간이 만료된 뒤에도 데몬이 잠금�
 볼륨은 보존되는 리소스로 표시됩니다. CLI가 작업 및 러너 상태를 검증할 수 있도록 GitLab 읽기 권한을 설정하세요.
 [정리를 위한 GitLab 접근 권한](../RELEASES.md#gitlab-cleanup-access) 을 참고하세요.
 
+## 보호된 보존 작업
+
+검토된 원본 프로젝트 체크아웃에서 다음 모의 실행을 수행하세요.
+
+```bash
+system-bootstrapper cleanup --scope artifacts,registry --dry-run --require-complete-remote --json
+```
+
+두 범위의 검증된 목록과 Maintainer 역할 및 `api` 범위를 가진 프로젝트
+액세스 토큰이 필요합니다. 어느 한 범위의 목록이나 보존 종속 관계를 검증할
+수 없으면 명령이 실패합니다. 보호된 CI 작업은 적용 전에 이 모의 실행을
+완료하고 각 결과를 별도 보고서에 저장합니다. 삭제하기 전에 두 범위의
+목록을 다시 확인합니다. 비공개 입력 설정은
+[보호된 유지보수 설정](release.md#protected-maintenance-setup)을 참고하세요.
+
 ## CI 수명 주기
 
 신뢰할 수 있는 작업은 프로젝트 CLI와 네이티브 도구를 먼저 설치합니다. 리소스를 많이 쓰는 단계에 앞서 정리를 실행하고 용량을 점검한 후 비공개 임시 디렉터리를

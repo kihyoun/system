@@ -1,15 +1,22 @@
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { cleanupAuthority } from './authority';
+import {
+  bindRetentionInputs,
+  isProtectedRetentionJob,
+  takeRetentionInputs,
+} from './retentionInputs';
 import { cleanupScopes, type CleanupContext, type CleanupScope } from './types';
 
 export function cleanupOptions(args: string[], env: NodeJS.ProcessEnv, cwd: string, now: number) {
+  const inputs = takeRetentionInputs(env);
   const { values } = parseArgs({
     args,
     strict: true,
     options: {
       apply: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
+      'require-complete-remote': { type: 'boolean' },
       json: { type: 'boolean' },
       scope: { type: 'string', multiple: true },
       checkout: { type: 'string' },
@@ -74,9 +81,29 @@ export function cleanupOptions(args: string[], env: NodeJS.ProcessEnv, cwd: stri
     throw Error('invalid-cleanup-selection');
   }
 
+  const scopes = [...new Set(requested)] as CleanupScope[];
+  const fullRemoteSelection =
+    phase === 'manual' &&
+    scopes.length === 2 &&
+    scopes.includes('artifacts') &&
+    scopes.includes('registry') &&
+    !values['scratch-path'];
+  const strictPreview = values['require-complete-remote'] === true;
+
+  if (strictPreview && (!values['dry-run'] || !fullRemoteSelection)) {
+    throw Error('cleanup-strict-remote-dry-run-required');
+  }
+
+  context.requireCompleteRemote =
+    strictPreview || (values.apply === true && fullRemoteSelection && isProtectedRetentionJob(env));
+
+  if (inputs) {
+    bindRetentionInputs(context, inputs);
+  }
+
   return {
     context,
-    scopes: [...new Set(requested)] as CleanupScope[],
+    scopes,
     apply: values.apply === true,
     json: values.json === true,
     capacity: values['capacity-profile'],

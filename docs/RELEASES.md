@@ -160,12 +160,12 @@ supported. When GitLab cannot confirm a prior job's state, cleanup retains its
 resources.
 
 For protected artifact and registry maintenance, configure a project access
-token with the Maintainer role and `api` scope. Supply it through the private
-`SYSTEM_CLEANUP_GITLAB_TOKEN_FILE`. Select the project by its numeric ID and
-configure its API URL, project path, public release publisher and private
-recovery dependency file. The repository guide at
-`docs/operations/release.md` gives the exact variables, dependency file format
-and protected job configuration.
+token with the Maintainer role and `api` scope. Provide its private file on an
+operator host or a protected, masked and hidden variable in the dedicated CI
+job. Select the project by its numeric ID and configure its API URL, project
+path, public release publisher and private recovery dependency manifest. The
+[protected maintenance setup](operations/release.md#protected-maintenance-setup)
+describes both input transports and the required dry run.
 
 ## Upgrade and rollback
 

@@ -33,6 +33,7 @@ export interface CleanupContext {
   phase: CleanupPhase;
   retentionHours: number;
   now: number;
+  requireCompleteRemote?: boolean;
   signal?: AbortSignal;
 }
 

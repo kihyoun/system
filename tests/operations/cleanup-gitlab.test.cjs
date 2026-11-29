@@ -1,11 +1,14 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { GitlabCleanupBackend } = require('../../apps/bootstrapper/dist/modules/cleanup/gitlabCleanupBackend.js');
 const { ReleaseRetentionAuthority } = require('../../apps/bootstrapper/dist/modules/cleanup/releaseRetention.js');
+const { cleanupOptions } = require('../../apps/bootstrapper/dist/modules/cleanup/options.js');
+const { retentionInputs } = require('../../apps/bootstrapper/dist/modules/cleanup/retentionInputs.js');
 
 const gitlab = 'https://git.example.invalid';
 const prefix = '/api/v4/projects/17';
@@ -44,6 +47,29 @@ function context(t, env = {}) {
       GITHUB_RELEASE_REPOSITORY: publisher,
       ...env,
     },
+  };
+}
+
+const strictDryRun = ['--scope', 'artifacts,registry', '--dry-run', '--require-complete-remote'];
+const cleanupToken = 'private-ci-secret-fixture';
+const cleanupPins = {
+  format: 'system-ci-retention-v1', projectId: 17,
+  revisions: [sha('f')], pipelineIds: [99], jobIds: [101], digests: [digest('f')],
+};
+
+function protectedEnv(root) {
+  return {
+    GITLAB_CI: 'true', CI_API_V4_URL: gitlab + '/api/v4', CI_PROJECT_PATH: project.path_with_namespace,
+    CI_PROJECT_ID: '17', CI_PIPELINE_ID: '8', CI_JOB_ID: '44', CI_COMMIT_SHA: sha('a'),
+    CI_PIPELINE_SOURCE: 'push', CI_JOB_TOKEN: 'job-only-key', CI_DEFAULT_BRANCH: 'main',
+    CI_COMMIT_BRANCH: 'main', CI_COMMIT_REF_PROTECTED: 'true', CI_PROJECT_DIR: root,
+    CI_JOB_NAME: 'cleanup:retention', CI_JOB_STAGE: 'maintenance',
+    CI_ENVIRONMENT_NAME: 'operational-retention', CI_ENVIRONMENT_ACTION: 'verify',
+    SYSTEM_CLEANUP_GITLAB_API: gitlab + '/api/v4',
+    SYSTEM_CLEANUP_GITLAB_PROJECT_PATH: project.path_with_namespace,
+    SYSTEM_CLEANUP_GITLAB_TOKEN: cleanupToken,
+    SYSTEM_CLEANUP_RETAIN_JSON: JSON.stringify(cleanupPins),
+    GITHUB_RELEASE_REPOSITORY: publisher,
   };
 }
 
@@ -483,6 +509,21 @@ test('verifies the live release and predecessor tags before each deletion withou
   assert.equal(current.digests.has(digest('d')), true);
   assert.equal(current.revisions.has(sha('a')), true);
   assert.equal(current.revisions.has(sha('f')), true);
+  const rawEnv = { ...protectedEnv(ctx.root), CI_COMMIT_SHA: next };
+  const rawContext = cleanupOptions(strictDryRun, rawEnv, ctx.root, now).context;
+  const rawSelection = await authority.resolve(rawContext, client, project);
+  assert.equal(rawSelection.externalDependenciesReviewed, true);
+  assert.equal(rawSelection.pipelineIds.has(99), true);
+  assert.equal(rawSelection.jobIds.has(101), true);
+  assert.equal(rawSelection.digests.has(digest('f')), true);
+  assert.equal(rawSelection.revisions.has(sha('f')), true);
+  const malformed = '{private-config-fragment}';
+  const malformedContext = cleanupOptions(
+    strictDryRun, { ...protectedEnv(ctx.root), SYSTEM_CLEANUP_RETAIN_JSON: malformed },
+    ctx.root, now,
+  ).context;
+  await assert.rejects(authority.resolve(malformedContext, client, project), error =>
+    error.message === 'cleanup-retention-dependencies-invalid' && !String(error).includes(malformed));
 });
 
 test('accepts the mutation credential in protected maintenance and checks the real gate at deletion', async (t) => {
@@ -515,6 +556,169 @@ test('accepts the mutation credential in protected maintenance and checks the re
   maintenance.name = 'cleanup:retention';
   await f.backend.remove(artifact, f.selected);
   assert.deepEqual(f.removals, [prefix + '/jobs/19/artifacts']);
+});
+
+test('restricts protected retention values to the exact CI job and refuses ambiguous transports', t => {
+  const { root } = context(t);
+  const options = cleanupOptions(strictDryRun, protectedEnv(root), root, now);
+  assert.equal(options.context.requireCompleteRemote, true);
+  assert.equal(options.context.env.SYSTEM_CLEANUP_GITLAB_TOKEN, undefined);
+  assert.equal(options.context.env.SYSTEM_CLEANUP_RETAIN_JSON, undefined);
+  assert.ok(!JSON.stringify(options).includes(cleanupToken));
+  assert.equal(retentionInputs(options.context).token, cleanupToken);
+  assert.equal(retentionInputs(options.context).manifest, JSON.stringify(cleanupPins));
+  for (const overrides of [
+    { GITLAB_CI: undefined }, { CI_JOB_NAME: 'build' }, { CI_JOB_STAGE: 'test' },
+    { CI_ENVIRONMENT_NAME: 'production' }, { CI_ENVIRONMENT_ACTION: 'start' },
+    { CI_COMMIT_REF_PROTECTED: 'false' }, { CI_COMMIT_BRANCH: 'feature' },
+    { CI_PIPELINE_SOURCE: 'merge_request_event' }, { CI_COMMIT_TAG: 'v2.1.0' },
+    { CI_MERGE_REQUEST_IID: '10' }, { CI_DEBUG_TRACE: 'true' }, { CI_DEBUG_SERVICES: 'true' },
+    { CI_JOB_ID: '0' }, { CI_PIPELINE_ID: 'broken' }, { CI_COMMIT_SHA: '1234' },
+  ]) {
+    const env = { ...protectedEnv(root), ...overrides };
+    assert.throws(() => cleanupOptions(strictDryRun, env, root, now), /cleanup-protected-retention-job-required/);
+    assert.equal(env.SYSTEM_CLEANUP_GITLAB_TOKEN, undefined);
+    assert.equal(env.SYSTEM_CLEANUP_RETAIN_JSON, undefined);
+  }
+  for (const key of ['SYSTEM_CLEANUP_GITLAB_TOKEN_FILE', 'SYSTEM_CLEANUP_RETAIN_FILE']) {
+    assert.throws(() => cleanupOptions(strictDryRun, { ...protectedEnv(root), [key]: '/unverified' }, root, now),
+      /cleanup-retention-input-transport-conflict/);
+  }
+  assert.throws(() => cleanupOptions(strictDryRun, { ...protectedEnv(root), SYSTEM_CLEANUP_RETAIN_JSON: undefined }, root, now),
+    /cleanup-protected-retention-inputs-invalid/);
+  assert.throws(() => cleanupOptions(strictDryRun, { ...protectedEnv(root), SYSTEM_CLEANUP_GITLAB_TOKEN: '' }, root, now),
+    /cleanup-protected-retention-inputs-invalid/);
+  assert.throws(() => cleanupOptions([...strictDryRun, '--scope', 'files'], protectedEnv(root), root, now),
+    /cleanup-strict-remote-dry-run-required/);
+  assert.throws(() => cleanupOptions(['--dry-run', '--require-complete-remote'], protectedEnv(root), root, now),
+    /cleanup-strict-remote-dry-run-required/);
+  assert.throws(() => cleanupOptions(['--scope', 'registry', '--dry-run'], protectedEnv(root), root, now),
+    /cleanup-protected-retention-job-required/);
+  const { context: protectedApply } = cleanupOptions(['--scope', 'registry,artifacts', '--apply'], protectedEnv(root), root, now);
+  assert.equal(protectedApply.requireCompleteRemote, true);
+  assert.equal(retentionInputs(protectedApply).token, cleanupToken);
+  const { env: fileEnv } = context(t);
+  fs.chmodSync(fileEnv.SYSTEM_CLEANUP_GITLAB_TOKEN_FILE, 0o644);
+  const { context: fileContext } = cleanupOptions(strictDryRun, { ...fileEnv, SYSTEM_CLEANUP_PROJECT_ID: '17' }, root, now);
+  const backend = new GitlabCleanupBackend();
+  backend.request = async () => { throw Error('insecure file reached network'); };
+  return backend.inventory(fileContext).then(resources => {
+    assert.deepEqual(resources, []);
+    assert.ok(backend.scopeStatus(fileContext).every(({ state }) => state === 'unknown'));
+    assert.equal(fs.statSync(fileEnv.SYSTEM_CLEANUP_GITLAB_TOKEN_FILE).mode & 0o777, 0o644);
+  });
+});
+
+test('strict native dry run authenticates both scopes without mutation or credential inheritance', t => {
+  const { root } = context(t);
+  const runtime = path.resolve(__dirname, '../../apps/bootstrapper');
+  const script = `
+    const assert = require('node:assert/strict');
+    const { spawnSync } = require('node:child_process');
+    const { NestFactory } = require(${JSON.stringify(path.join(runtime, 'node_modules/@nestjs/core'))});
+    const { GitlabCleanupBackend } = require(${JSON.stringify(path.join(runtime, 'dist/modules/cleanup/gitlabCleanupBackend.js'))});
+    const { CleanupService } = require(${JSON.stringify(path.join(runtime, 'dist/modules/cleanup/cleanup.service.js'))});
+    const { retentionInputs } = require(${JSON.stringify(path.join(runtime, 'dist/modules/cleanup/retentionInputs.js'))});
+    const { cleanupMain } = require(${JSON.stringify(path.join(runtime, 'dist/modules/cleanup/entry.js'))});
+    const token = process.env.SYSTEM_CLEANUP_GITLAB_TOKEN;
+    const manifest = process.env.SYSTEM_CLEANUP_RETAIN_JSON;
+    const expectedSource = process.env.CI_COMMIT_SHA;
+    const mode = process.env.CLEANUP_TEST_MODE;
+    const backend = new GitlabCleanupBackend();
+    let authorityCalls = 0;
+    backend.authority = { resolve: async context => {
+      assert.deepEqual(retentionInputs(context), {token, manifest});
+      assert.equal(process.env.SYSTEM_CLEANUP_GITLAB_TOKEN, undefined);
+      assert.equal(process.env.SYSTEM_CLEANUP_RETAIN_JSON, undefined);
+      assert(!JSON.stringify(context).includes(token));
+      const probe = "const e = process.env; if (e.SYSTEM_CLEANUP_GITLAB_TOKEN || e.SYSTEM_CLEANUP_RETAIN_JSON) process.exit(91)";
+      for (const env of [undefined, context.env]) assert.equal(spawnSync(process.execPath, ['-e', probe], {env}).status, 0);
+      return {
+        versions: new Set(), revisions: new Set(), pipelineIds: new Set(), jobIds: new Set(), digests: new Set(),
+        nextMatchesDefault: true, externalDependenciesReviewed: true,
+      };
+    } };
+    const id = 55, user_id = 91;
+    const tokenInfo = {id,user_id,active:true,revoked:false,scopes:[mode === 'scope' ? 'read_api' : 'api']};
+    const pipeline = {id:8,project_id:17,source:'push',tag:false,ref:'main',sha:expectedSource};
+    const protectedProject = {id:17,path_with_namespace:'demo/system',default_branch:'main',container_registry_image_prefix:'registry.example.invalid/demo/system'};
+    const wanted = (o) => new Response(JSON.stringify(o));
+    backend.request = async (address, init) => {
+      const url = new URL(address);
+      assert.equal(init.method, 'GET');
+      assert.equal(url.origin, 'https://git.example.invalid');
+      assert.equal(init.headers['PRIVATE-TOKEN'], token);
+      if (mode === 'permission') return new Response(null, {status:403});
+      if (url.pathname === '/api/v4/personal_access_tokens/self') {
+        authorityCalls++;
+        return wanted(tokenInfo);
+      }
+      const route = url.pathname.slice('/api/v4/projects/17'.length);
+      switch (route) {
+        case '': return wanted(protectedProject);
+        case '/pipelines/8': return wanted(pipeline);
+        case '/repository/branches/main': return wanted({name:'main',protected:true,commit:{id:expectedSource}});
+        case '/jobs/44': return wanted({id:44,status:'running',name:'cleanup:retention',pipeline,commit:{id:expectedSource}});
+        case '/access_tokens/55': return wanted({...tokenInfo,access_level:mode === 'role' ? 30 : 40});
+        case '/jobs': return mode === 'artifacts' ? new Response(null, {status:500}) : wanted(mode === 'registry' ? [{
+          id:19, status:'success', name:'test:codeql', tag:false, ref:'feature',
+          commit:{id:expectedSource}, pipeline:{...pipeline,id:7,ref:'feature',status:'success'},
+          artifacts:[{file_type:'archive',filename:'system-operational-19.zip',size:128}],
+          artifacts_file:{filename:'system-operational-19.zip',size:128}, finished_at:'2020-01-01T00:00:00.000Z',
+        }] : []);
+        case '/pipelines/7': return wanted({...pipeline,id:7,ref:'feature',status:'success',source:'push'});
+        case '/pipelines/7/jobs': return wanted([]);
+        case '/repository/branches/feature': return new Response(null, {status:404});
+        case '/registry/repositories': return mode === 'registry' ? new Response(null, {status:404}) : wanted([]);
+        default: throw Error('unexpected fixture route');
+      }
+    };
+    const noMutation = () => { throw Error('strict dry run unexpectedly attempted mutation'); };
+    const service = new CleanupService({
+      backends: {artifacts:backend,registry:backend}, acquire:noMutation, currentJob:noMutation,
+      jobState:noMutation, usage:noMutation,
+    });
+    NestFactory.createApplicationContext = async () => ({
+      get: klass => klass === CleanupService ? service : backend,
+      close: async () => assert.equal(authorityCalls, mode === 'permission' ? 0 : 1),
+    });
+    cleanupMain(process.argv.slice(1)).catch(error => { process.stderr.write(error.message); process.exitCode=1; });
+  `;
+  for (const mode of ['available', 'scope', 'role', 'permission', 'artifacts', 'registry']) {
+    const run = spawnSync(process.execPath, ['-e', script, '--', ...strictDryRun, '--json', '--report'], {
+      cwd: root, env: { ...protectedEnv(root), CLEANUP_TEST_MODE: mode }, encoding: 'utf8',
+    });
+    assert.equal(run.status, mode === 'available' ? 0 : 1, run.stderr);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.complete, mode === 'available');
+    assert.equal(report.dryRun, true);
+    assert.deepEqual(report.remoteScopes.map(({scope}) => scope), ['artifacts', 'registry']);
+    assert.equal(report.remoteScopes.every(({state}) => state === 'available'), mode === 'available');
+    const filenames = fs.readdirSync(path.join(root, 'test-results/cleanup'));
+    assert.deepEqual(filenames, ['manual-dry-run-44.json']);
+    const saved = fs.readFileSync(path.join(root, 'test-results/cleanup', filenames[0]), 'utf8');
+    assert.deepEqual(JSON.parse(saved), report);
+    for (const output of [run.stdout, run.stderr, saved]) {
+      assert.ok(!output.includes(cleanupToken));
+      assert.ok(!output.includes(JSON.stringify(cleanupPins)));
+    }
+  }
+  for (const mode of ['available', 'registry']) {
+    const run = spawnSync(process.execPath, ['-e', script, '--', '--scope', 'artifacts,registry', '--apply', '--json', '--report'], {
+      cwd: root, env: { ...protectedEnv(root), CLEANUP_TEST_MODE: mode }, encoding: 'utf8',
+    });
+    assert.equal(run.status, mode === 'available' ? 0 : 1, run.stderr);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.complete, mode === 'available');
+    assert.equal(report.dryRun, false);
+    if (mode === 'registry') {
+      assert.equal(report.items.length, 1);
+      assert.equal(report.items[0].action, 'retained');
+      assert.equal(report.items[0].reason, 'cleanup-remote-scope-unverified');
+    }
+    assert.deepEqual(fs.readdirSync(path.join(root, 'test-results/cleanup')).sort(),
+      ['manual-44.json', 'manual-dry-run-44.json']);
+  }
 });
 
 test('confirms removal of an exact archive after lost responses and rejects an acknowledged deletion with reports remaining', async (t) => {

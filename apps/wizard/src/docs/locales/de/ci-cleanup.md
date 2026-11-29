@@ -67,6 +67,23 @@ zuordenbare Volumes werden als aufbewahrt angezeigt. Richten Sie die nötigen
 GitLab-Leserechte ein, damit die CLI den Zustand von Jobs und Runnern prüfen kann. Siehe
 [GitLab-Zugriff für die Bereinigung](../RELEASES.md#gitlab-cleanup-access) .
 
+## Geschützte Aufbewahrung
+
+Führen Sie die vollständige Vorschau im geprüften Checkout des Quellprojekts aus.
+
+```bash
+system-bootstrapper cleanup --scope artifacts,registry --dry-run --require-complete-remote --json
+```
+
+Die Vorschau erfordert bestätigte Bestandsaufnahmen für beide Bereiche und ein
+Projektzugriffstoken mit der Rolle Maintainer und dem Geltungsbereich `api`.
+Kann der Befehl einen Bereich oder die Aufbewahrungsabhängigkeiten nicht
+bestätigen, endet er mit einem Fehlerstatus. Der geschützte CI-Job führt diese
+Vorschau vor dem Anwenden aus und bewahrt beide Berichte getrennt auf. Vor dem
+Löschen prüft der Job beide Bestandsaufnahmen erneut. Die
+[Einrichtung der geschützten Wartung](release.md#protected-maintenance-setup)
+beschreibt die Konfiguration der privaten Eingaben.
+
 ## CI-Lebenszyklus
 
 Der vertrauenswürdige Job installiert zuerst die Projekt-CLI und die nativen Werkzeuge. Vor

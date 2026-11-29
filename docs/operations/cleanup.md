@@ -33,6 +33,22 @@ Docker can create the lease after its client times out. Cleanup then watches for
 
 For an explicitly retired runner cache, set `SYSTEM_CLEANUP_RETIRED_RUNNER_CACHES` to a comma-separated list of `runner-id:manager-system-id:exact-cache-volume-name` entries after checking the retired manager. Legacy or unidentifiable volumes remain visible as retained resources. To let the CLI verify job and runner state, configure appropriate GitLab read access as described in the [GitLab cleanup access guide](../RELEASES.md#gitlab-cleanup-access).
 
+## Protected retention
+
+Run the strict preview from the reviewed source project checkout.
+
+```bash
+system-bootstrapper cleanup --scope artifacts,registry --dry-run --require-complete-remote --json
+```
+
+This preview requires verified inventories for both scopes and a project
+access token with the Maintainer role and `api` scope. It exits unsuccessfully
+if either inventory or the retention dependencies cannot be verified. The
+protected CI job runs this preview before apply and keeps separate reports.
+Apply inventories both scopes again before deleting resources. See
+[protected maintenance setup](release.md#protected-maintenance-setup) for
+private input configuration.
+
 ## CI lifecycle
 
 The trusted job installs the project CLI and native tools first. It runs cleanup, checks capacity and prepares a private temporary directory before the expensive work. A successful script must complete its post-cleanup. GitLab's independent after-script finalizes failed or canceled jobs. If the runner disappears first, the next sweep uses the durable resource and job identities. GitLab's ability to look up earlier jobs depends on its job-token permissions.

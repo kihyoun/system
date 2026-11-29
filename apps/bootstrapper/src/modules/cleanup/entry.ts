@@ -21,10 +21,12 @@ const help = `Usage: system-bootstrapper cleanup [--dry-run | --apply] [--json]
   --phase pre|post       Run the corresponding GitLab job lifecycle operation.
   --capacity-profile P   Check required capacity after pre-cleanup.
   --report               Write a sanitized job report in test-results/cleanup.
+  --require-complete-remote
+                         Require verified artifacts and registry coverage in a dry run.
 Inventory is the default. Configure the GitLab server URL and project identity for host use.
 `;
 
-function saveReport(context: CleanupContext, value: unknown) {
+function saveReport(context: CleanupContext, qualifier: string, value: unknown) {
   const directory = path.join(context.root, 'test-results', 'cleanup');
 
   if (fs.realpathSync(context.root) !== context.root) {
@@ -44,7 +46,10 @@ function saveReport(context: CleanupContext, value: unknown) {
     flag: 'wx',
     flush: true,
   });
-  fs.renameSync(temporary, path.join(directory, context.phase + '-' + context.jobId + '.json'));
+  fs.renameSync(
+    temporary,
+    path.join(directory, context.phase + qualifier + '-' + context.jobId + '.json'),
+  );
 }
 
 export async function cleanupMain(args: string[]) {
@@ -98,14 +103,16 @@ export async function cleanupMain(args: string[]) {
       result.complete && options.apply && profile
         ? await checkCapacity(context, profile)
         : undefined;
-    const statuses = app
-      .get(GitlabCleanupBackend)
+    const remote = app.get(GitlabCleanupBackend);
+    const statuses = remote
       .scopeStatus(context)
       .filter((scope) => options.scopes.includes(scope.scope));
     const remoteRequired =
       options.apply &&
       options.scopes.every((scope) => scope === 'registry' || scope === 'artifacts');
-    const remoteUnverified = remoteRequired && statuses.some((item) => item.state !== 'available');
+    const remoteUnverified = context.requireCompleteRemote
+      ? !result.complete || !remote.completeRemoteInventory(context)
+      : remoteRequired && statuses.some((item) => item.state !== 'available');
     const report = {
       ...result,
       complete: result.complete && !remoteUnverified && capacity?.ready !== false,
@@ -116,7 +123,8 @@ export async function cleanupMain(args: string[]) {
     };
 
     if (options.writeReport) {
-      saveReport(context, report);
+      const qualifier = context.requireCompleteRemote && !options.apply ? '-dry-run' : '';
+      saveReport(context, qualifier, report);
     }
 
     if (options.json) {

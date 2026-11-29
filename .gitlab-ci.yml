@@ -549,7 +549,21 @@ deploy:npm:
 # Reevaluate operational dependencies after all selected release jobs succeed.
 cleanup:retention:
   stage: maintenance
-  before_script: *runtime-tools
+  before_script:
+    - |
+      set +x
+      set +a
+      if [ "${CI_DEBUG_TRACE:-false}" != false ] || [ "${CI_DEBUG_SERVICES:-false}" != false ]; then
+        echo 'cleanup-retention-debug-logging-disabled' >&2
+        exit 1
+      fi
+      unset retention_token retention_manifest
+      if [ -n "${SYSTEM_CLEANUP_GITLAB_TOKEN+x}${SYSTEM_CLEANUP_RETAIN_JSON+x}" ]; then
+        retention_token=${SYSTEM_CLEANUP_GITLAB_TOKEN-}
+        retention_manifest=${SYSTEM_CLEANUP_RETAIN_JSON-}
+      fi
+      unset SYSTEM_CLEANUP_GITLAB_TOKEN SYSTEM_CLEANUP_RETAIN_JSON
+    - *runtime-tools
   image: node:24.22.0-alpine3.24@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f
   services: []
   tags: [docker]
@@ -558,6 +572,8 @@ cleanup:retention:
   variables:
     GIT_SUBMODULE_STRATEGY: none
     DOCKER_HOST: unix:///var/run/docker.sock
+    CI_DEBUG_TRACE: "false"
+    CI_DEBUG_SERVICES: "false"
   resource_group: 'operational-retention-$CI_PROJECT_ID'
   environment:
     name: operational-retention
@@ -565,13 +581,20 @@ cleanup:retention:
   timeout: 60m
   allow_failure: false
   script:
-    - system-bootstrapper cleanup --scope artifacts --scope registry --apply --json --report
+    - |
+      if [ -n "${retention_token+x}" ]; then
+        export SYSTEM_CLEANUP_GITLAB_TOKEN="$retention_token"
+        export SYSTEM_CLEANUP_RETAIN_JSON="$retention_manifest"
+      fi
+      unset retention_token retention_manifest
+      system-bootstrapper cleanup --scope artifacts --scope registry --dry-run --require-complete-remote --json --report || exit $?
+      system-bootstrapper cleanup --scope artifacts --scope registry --apply --json --report
   artifacts:
     when: always
     expire_in: 7 days
     paths: [test-results/cleanup/]
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule" && $SYSTEM_CLEANUP_MAINTENANCE == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $SYSTEM_CLEANUP_MAINTENANCE == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG == null'
     - if: '$GITHUB_RELEASE_PUBLISH_ENABLED == "true" && $DOCKERHUB_PUBLISH_ENABLED == "true" && $GITHUB_BACKUP_ENABLED == "true" && $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG == null'
       changes: *runtime-changes
     - when: never

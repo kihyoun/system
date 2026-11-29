@@ -13,6 +13,7 @@ import {
 import { imageId, positive, readSourceIdentity, record, revision } from '../release/sourceIdentity';
 import { gitlabId, type GitlabCleanupClient } from './gitlabCleanupClient';
 import type { CleanupContext } from './types';
+import { retentionInputs } from './retentionInputs';
 
 type Row = Record<string, unknown>;
 const stableTag = /^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/;
@@ -47,13 +48,24 @@ interface PublicTag {
 
 function addPins(retention: ReleaseRetention, context: CleanupContext): void {
   const filename = context.env.SYSTEM_CLEANUP_RETAIN_FILE;
+  let manifest = retentionInputs(context)?.manifest;
 
-  if (!filename) {
+  if (filename) {
+    requireValue(!manifest && path.isAbsolute(filename), 'cleanup-retention-file-must-be-absolute');
+    manifest = readPrivateInput(filename, 1024 * 1024).toString();
+  }
+
+  if (!manifest) {
     return;
   }
 
-  requireValue(path.isAbsolute(filename), 'cleanup-retention-file-must-be-absolute');
-  const pins = record(JSON.parse(readPrivateInput(filename, 1024 * 1024).toString()));
+  let pins: Row;
+  try {
+    pins = record(JSON.parse(manifest));
+  } catch {
+    throw Error('cleanup-retention-dependencies-invalid');
+  }
+
   requireValue(
     pins.format === 'system-ci-retention-v1' &&
       pins.projectId === Number(context.projectId) &&

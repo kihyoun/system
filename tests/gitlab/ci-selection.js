@@ -1,8 +1,10 @@
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const {spawnSync} = require('node:child_process');
 const YAML = require('../../apps/bootstrapper/node_modules/yaml');
 const root = path.resolve(__dirname, '../..');
 const text = fs.readFileSync(path.join(root, '.gitlab-ci.yml'));
@@ -115,6 +117,7 @@ cases.push(
   ['tag without publishing selector', ['README.md'], runtime, {...push, CI_COMMIT_BRANCH: null, CI_COMMIT_TAG: 'v1.2.3'}],
   ['unprotected release tag', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], [], {...hub, CI_COMMIT_BRANCH: null, CI_COMMIT_TAG: 'v1.2.3', CI_COMMIT_REF_PROTECTED: 'false'}],
   ['protected cleanup schedule', ['README.md'], ['cleanup:retention'], {...push, CI_PIPELINE_SOURCE:'schedule', SYSTEM_CLEANUP_MAINTENANCE:'true'}, false],
+  ['tag cleanup schedule', ['README.md'], [], {...push, CI_PIPELINE_SOURCE:'schedule', CI_COMMIT_BRANCH:null, CI_COMMIT_TAG:'v1.2.3', SYSTEM_CLEANUP_MAINTENANCE:'true'}, false],
   ['unprotected cleanup schedule', ['README.md'], [], {...push, CI_PIPELINE_SOURCE:'schedule', SYSTEM_CLEANUP_MAINTENANCE:'true',CI_COMMIT_REF_PROTECTED:'false'}, false],
   ['Renovate discovery alone', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], ['renovate:discover'], renovate, false],
   ['unprotected schedule', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], [], {...renovate, CI_COMMIT_REF_PROTECTED: 'false'}, false],
@@ -210,3 +213,53 @@ for (const name of ['test:npm-package','test:platform-candidate','deploy:dockerh
   assert.equal(jobs[name].artifacts.expire_in,'never');
 }
 equal('cleanup:retention',{stage:'maintenance',environment:{name:'operational-retention',action:'verify'},dependencies:[],allow_failure:false});
+const retention = jobs['cleanup:retention'];
+assert.deepEqual(retention.before_script[1], native);
+assert.equal(retention.variables.CI_DEBUG_TRACE, 'false');
+assert.equal(retention.variables.CI_DEBUG_SERVICES, 'false');
+assert.deepEqual(retention.artifacts.paths, ['test-results/cleanup/']);
+assert.equal(retention.artifacts.when, 'always');
+const preview = 'system-bootstrapper cleanup --scope artifacts --scope registry --dry-run --require-complete-remote --json --report || exit $?';
+const apply = 'system-bootstrapper cleanup --scope artifacts --scope registry --apply --json --report';
+assert.deepEqual(retention.script[0].trim().split('\n').slice(-2), [preview, apply]);
+
+const noRetentionInputs = 'test -z "${SYSTEM_CLEANUP_GITLAB_TOKEN+x}${SYSTEM_CLEANUP_RETAIN_JSON+x}${retention_token+x}${retention_manifest+x}"';
+const retentionShell = [
+  'set -x',
+  retention.before_script[0],
+  "sh -c '" + noRetentionInputs + "' || exit 99",
+  retention.script[0],
+].join('\n');
+const credential = 'ci-token-fixture-do-not-log';
+const manifest = '{"private":"ci-retained-fixture-do-not-log"}';
+const fakeCli = [
+  '#!/bin/sh',
+  'test "$SYSTEM_CLEANUP_GITLAB_TOKEN" = "$CLEANUP_TOKEN_FIXTURE" || exit 98',
+  'test "$SYSTEM_CLEANUP_RETAIN_JSON" = "$CLEANUP_MANIFEST_FIXTURE" || exit 98',
+  'case "$*" in',
+  '  *--dry-run*) echo preview; exit "$CLEANUP_PREVIEW_EXIT";;',
+  '  *--apply*) echo apply;;',
+  '  *) exit 97;;',
+  'esac',
+].join('\n');
+const fixtureDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'retention-ci-selection-'));
+try {
+  fs.writeFileSync(path.join(fixtureDirectory, 'system-bootstrapper'), fakeCli, {mode: 0o700});
+  for (const [previewExit, debugTrace, status, stdout] of [
+    ['0', 'false', 0, 'preview\napply\n'],
+    ['7', 'false', 7, 'preview\n'],
+    ['0', 'true', 1, ''],
+  ]) {
+    const result = spawnSync('sh', ['-c', retentionShell], {encoding: 'utf8', env: {
+      PATH: fixtureDirectory + path.delimiter + process.env.PATH,
+      SYSTEM_CLEANUP_GITLAB_TOKEN: credential, SYSTEM_CLEANUP_RETAIN_JSON: manifest,
+      CI_DEBUG_TRACE: debugTrace, CLEANUP_TOKEN_FIXTURE: credential, CLEANUP_MANIFEST_FIXTURE: manifest,
+      CLEANUP_PREVIEW_EXIT: previewExit,
+    }});
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(result.stdout, stdout);
+    assert(!result.stderr.includes(credential) && !result.stderr.includes(manifest));
+  }
+} finally {
+  fs.rmSync(fixtureDirectory, {recursive: true, force: true});
+}

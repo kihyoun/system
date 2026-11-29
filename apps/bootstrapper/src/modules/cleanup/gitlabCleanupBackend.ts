@@ -130,6 +130,13 @@ export class GitlabCleanupBackend {
     );
   }
 
+  completeRemoteInventory(context: CleanupContext): boolean {
+    const statuses = this.scopeStatus(context);
+    return remoteScopes.every((scope) =>
+      statuses.some((status) => status.scope === scope && status.state === 'available'),
+    );
+  }
+
   async readProject(context: CleanupContext, route: string): Promise<unknown> {
     const client = this.connect(context);
     const job = /^\/jobs\/([1-9][0-9]*)$/.exec(route);
@@ -249,7 +256,16 @@ export class GitlabCleanupBackend {
         }
       }),
     );
-    return inventories.flat();
+    const resources = inventories.flat();
+
+    if (context.requireCompleteRemote && !this.completeRemoteInventory(context)) {
+      return resources.map((resource) => ({
+        ...resource,
+        protectedReason: resource.protectedReason ?? 'cleanup-remote-scope-unverified',
+      }));
+    }
+
+    return resources;
   }
 
   async remove(resource: CleanupResource, context: CleanupContext): Promise<void> {
