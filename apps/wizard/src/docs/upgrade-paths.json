@@ -9,7 +9,8 @@
     "1.2.0",
     "2.0.0",
     "2.0.1",
-    "2.1.0"
+    "2.1.0",
+    "2.1.1"
   ],
   "transitions": [
     {
@@ -105,6 +106,27 @@
       "databaseMigration": false,
       "minimumFreeGiB": 8,
       "requiredStage": "public-release-upgrade-2-0-1-to-2-1-0",
+      "steps": [
+        "prerequisites",
+        "backup",
+        "preflight",
+        "apply",
+        "verify",
+        "recovery"
+      ]
+    },
+    {
+      "from": "2.1.0",
+      "to": "2.1.1",
+      "kind": "controller-wizard",
+      "services": [
+        "controller",
+        "Wizard"
+      ],
+      "serviceImagesPreserved": true,
+      "databaseMigration": false,
+      "minimumFreeGiB": 8,
+      "requiredStage": "public-release-upgrade-2-1-0-to-2-1-1",
       "steps": [
         "prerequisites",
         "backup",
