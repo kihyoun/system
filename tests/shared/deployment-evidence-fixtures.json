@@ -109,7 +109,8 @@
       "projects/4/pipelines/10": {
         "id": 10,
         "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "source": "merge_request_event",
+        "source": "push",
+        "ref": "main",
         "status": "running",
         "project_id": 4
       },

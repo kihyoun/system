@@ -40,7 +40,7 @@ const {
   candidateBuildMetadata, candidateBuildLabels, installWizardBuildInput,
 } = require('../../apps/bootstrapper/dist/common/runtime/buildMetadata');
 const {
-  embeddedControllerVersion, runningControllerVersion,
+  embeddedControllerVersion, runningControllerIdentity, runningControllerVersion,
 } = require('../../apps/bootstrapper/dist/common/runtime/controllerVersion');
 const {
   listenForControllerMetadata,
@@ -55,7 +55,11 @@ function directory(t) {
   return dir;
 }
 
-for (const [fromVersion, version] of [['2.0.1', '2.1.0'], ['2.1.0', '2.1.1']])
+for (const [fromVersion, version, sameLayout] of [
+  ['2.0.1', '2.1.0', false],
+  ['2.1.0', '2.1.1', true],
+  ['2.1.1', '2.2.0', true],
+])
 test(version + ' binds ordered routed metadata observations to both runs, native images and exact source build', async t => {
   const root = directory(t);
   const image = character => 'sha256:' + character.repeat(64);
@@ -78,7 +82,6 @@ test(version + ' binds ordered routed metadata observations to both runs, native
   const originalObservation = {phase:'original', sourceRevision:source.sourceRevision,
     controllerImageId:imageIds.candidate, wizardImageId:imageIds.wizard, ...build};
   const initial = receipt(originalCandidate, [originalObservation]);
-  const sameLayout = version === '2.1.1';
   await verifyOriginal(originalCandidate);
   assert.deepEqual(originalCandidate.evidence.routedMetadata, initial);
   await assert.rejects(verifyOriginal({...originalCandidate, inner:async()=>image('9')+'\n'+imageIds.wizard}),
@@ -184,7 +187,7 @@ test('candidate OCI labels and embedded bytes must match independently selected 
   assert.throws(() => verifyPreparedBuildMetadata(tags, controller, wizard, [], imageExecute({ secret: true })), /output-mismatch/);
 });
 
-test('native diagnostic reads the running Controller image and rejects a replaced or unlabeled image', () => {
+test('native diagnostic reads the running Controller image and rejects a replaced or unlabeled image', async () => {
   const container = 'a'.repeat(64), image = 'sha256:' + 'b'.repeat(64);
   const identity = container + ' ' + image;
   for (const [started, id, label, readback, version] of [
@@ -198,19 +201,22 @@ test('native diagnostic reads the running Controller image and rejects a replace
     ['', image, '', '', null],
   ]) {
     let observations = 0;
-    assert.equal(runningControllerVersion(args => {
+    const inspect = async args => {
       if (args[0] === 'image') {
         assert.deepEqual(args.slice(0, 3), ['image', 'inspect', '--format']);
         assert.equal(args.at(-1), image);
         return JSON.stringify({ id, version: label }) + '\n';
       }
       assert.deepEqual(args.slice(0, 3), ['container', 'inspect', '--format']);
-      assert.match(args[3], /\.State\.Running.*com\.docker\.compose\.service.*bootstrapper/);
+      assert.match(args[3], /\.State\.Running.*\/system_bootstrapper_1.*com\.docker\.compose\.project.*system.*com\.docker\.compose\.service.*bootstrapper.*com\.docker\.compose\.container-number.*1/);
       assert.equal(args.at(-1), 'system_bootstrapper_1');
       return (observations++ === 0 ? started : readback) + '\n';
-    }), version);
+    };
+    assert.deepEqual(await runningControllerIdentity(inspect), version === null ? null : {containerId: container, imageId: image, version});
+    observations = 0;
+    assert.equal(await runningControllerVersion(inspect), version);
   }
-  assert.equal(runningControllerVersion(() => { throw Error('offline'); }), null);
+  assert.equal(await runningControllerVersion(async () => { throw Error('offline'); }), null);
 });
 
 function request(socketPath, url, method = 'GET') {

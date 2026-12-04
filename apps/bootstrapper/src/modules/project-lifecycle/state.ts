@@ -1,6 +1,33 @@
 import crypto from 'node:crypto';
-import { DeploymentRequest, DeploymentRecord, DeploymentSlot, EnvironmentSetting } from './types';
+import {
+  DeploymentRequest,
+  DeploymentRecord,
+  DeploymentSlot,
+  EnvironmentSetting,
+  MergeRequestJobOrder,
+} from './types';
 export const hash = (text: string) => crypto.createHash('sha256').update(text).digest('hex');
+export function isMergeRequestBeta(
+  request: DeploymentRequest,
+): request is DeploymentRequest & MergeRequestJobOrder {
+  return request.kind === 'beta' && request.delivery === 'system' && request.mrIid > 0;
+}
+
+export function validMergeRequestJobOrder(value: unknown): value is MergeRequestJobOrder {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    'startedAt' in value &&
+    typeof value.startedAt === 'number' &&
+    Number.isSafeInteger(value.startedAt) &&
+    value.startedAt > 0 &&
+    'jobId' in value &&
+    typeof value.jobId === 'number' &&
+    Number.isSafeInteger(value.jobId) &&
+    value.jobId > 0
+  );
+}
+
 export function validRequest(request: unknown): DeploymentRequest {
   if (!request || typeof request !== 'object' || Array.isArray(request)) {
     throw new Error('Invalid environment job identity.');
@@ -24,11 +51,16 @@ export function validRequest(request: unknown): DeploymentRequest {
     ) ||
     !/^[a-f0-9]{40}$/.test(String(value.sourceCommit || '')) ||
     !/^[a-f0-9]{48}$/.test(String(value.operation || '')) ||
-    (value.kind === 'review' &&
-      (!Number.isSafeInteger(value.mrIid) ||
-        typeof value.mrIid !== 'number' ||
-        value.mrIid <= 0)) ||
-    (value.kind === 'beta' && value.mrIid !== 0)
+    typeof value.mrIid !== 'number' ||
+    !Number.isSafeInteger(value.mrIid) ||
+    value.mrIid < 0 ||
+    (value.kind === 'review' && value.mrIid === 0) ||
+    (value.kind === 'beta' &&
+      value.mrIid > 0 &&
+      (value.delivery !== 'system' ||
+        typeof value.startedAt !== 'number' ||
+        !Number.isSafeInteger(value.startedAt) ||
+        value.startedAt <= 0))
   ) {
     throw new Error('Invalid environment job identity.');
   }
@@ -47,7 +79,10 @@ export function record(
   }
 
   const identity =
-    'p' + request.projectId + (request.kind === 'review' ? '-mr' + request.mrIid : '-beta');
+    'p' +
+    request.projectId +
+    (request.kind === 'review' ? '-mr' + request.mrIid : '-beta') +
+    (isMergeRequestBeta(request) ? '-mr' + request.mrIid : '');
   const generation = 'p' + request.pipelineId + '-j' + request.jobId;
   return {
     ...request,
@@ -61,44 +96,101 @@ export function record(
       request.kind === 'review' ? 'review/' + request.projectId + '/mr-' + request.mrIid : 'beta',
   };
 }
-export function sameGeneration(
-  a: DeploymentRecord | null | undefined,
-  b: DeploymentRecord | null | undefined,
+export function sameCandidate(
+  a: DeploymentRequest | null | undefined,
+  b: DeploymentRequest | null | undefined,
 ) {
   return (
     !!a &&
     !!b &&
     a.projectId === b.projectId &&
     a.pipelineId === b.pipelineId &&
-    a.jobId === b.jobId &&
     a.sourceCommit === b.sourceCommit &&
     a.mrIid === b.mrIid &&
     a.operation === b.operation
   );
 }
+
+export function sameGeneration(
+  a: DeploymentRecord | null | undefined,
+  b: DeploymentRecord | null | undefined,
+) {
+  return sameCandidate(a, b) && a?.jobId === b?.jobId;
+}
+
+function earlierJob(a: MergeRequestJobOrder, b: MergeRequestJobOrder) {
+  return a.startedAt < b.startedAt || (a.startedAt === b.startedAt && a.jobId < b.jobId);
+}
+
 export function before(a: DeploymentRequest, b: DeploymentRequest) {
+  if (isMergeRequestBeta(a) && isMergeRequestBeta(b)) {
+    if (!validMergeRequestJobOrder(a) || !validMergeRequestJobOrder(b)) {
+      throw new Error('Merge request job order is unavailable.');
+    }
+
+    return earlierJob(a, b);
+  }
+
   return a.pipelineId < b.pipelineId || (a.pipelineId === b.pipelineId && a.jobId < b.jobId);
 }
+
+function checkDeployOrder(slot: DeploymentSlot, request: DeploymentRequest) {
+  if (isMergeRequestBeta(request)) {
+    const last = slot.lastMergeRequestJob;
+
+    if (last && (!validMergeRequestJobOrder(last) || earlierJob(request, last))) {
+      throw new Error('Stale deployment cannot replace or revive a newer Beta generation.');
+    }
+
+    return;
+  }
+
+  if (
+    (slot.lastPipelineId || 0) > request.pipelineId ||
+    (slot.stoppedThroughPipelineId || 0) >= request.pipelineId
+  ) {
+    throw new Error('Stale deployment cannot replace or revive a newer generation.');
+  }
+}
+
+function rememberMergeRequestJob(slot: DeploymentSlot, request: DeploymentRequest) {
+  const last = slot.lastMergeRequestJob;
+
+  if (last !== undefined && !validMergeRequestJobOrder(last)) {
+    throw new Error('Invalid retained merge request job order.');
+  }
+
+  if (isMergeRequestBeta(request) && (!last || earlierJob(last, request))) {
+    return { ...slot, lastMergeRequestJob: { startedAt: request.startedAt, jobId: request.jobId } };
+  }
+
+  return slot;
+}
+
+function distinctLease(existing: DeploymentRequest, request: DeploymentRequest) {
+  return (
+    existing.projectId !== request.projectId ||
+    existing.operation !== request.operation ||
+    (existing.mrIid !== request.mrIid &&
+      !(isMergeRequestBeta(existing) && isMergeRequestBeta(request)))
+  );
+}
+
 export function deployPlan(
   slot: DeploymentSlot = {},
   next: DeploymentRecord,
 ): { noop: boolean; slot: DeploymentSlot } {
-  const occupied = slot.pending || slot.active;
+  validRequest(next);
 
-  if (occupied && occupied.projectId !== next.projectId) {
+  if ([slot.active, slot.pending].some((value) => value && value.projectId !== next.projectId)) {
     throw new Error('Environment host belongs to another project.');
   }
 
-  if (occupied && next.kind === 'review' && occupied.mrIid !== next.mrIid) {
-    throw new Error('Review host is leased by another merge request. Stop that review first.');
+  if ([slot.active, slot.pending].some((value) => value && distinctLease(value, next))) {
+    throw new Error('Environment host is leased by another candidate. Stop that deployment first.');
   }
 
-  if (
-    (slot.lastPipelineId || 0) > next.pipelineId ||
-    (slot.stoppedThroughPipelineId || 0) >= next.pipelineId
-  ) {
-    throw new Error('Stale deployment cannot replace or revive a newer generation.');
-  }
+  checkDeployOrder(slot, next);
 
   if (slot.active && before(next, slot.active)) {
     throw new Error('Stale deployment job.');
@@ -108,21 +200,18 @@ export function deployPlan(
     throw new Error('Pending deployment requires reconciliation.');
   }
 
-  if (
-    slot.active &&
-    slot.active.pipelineId === next.pipelineId &&
-    slot.active.sourceCommit === next.sourceCommit &&
-    slot.active.imageRef === next.imageRef
-  ) {
-    return { noop: true, slot };
+  if (slot.active && sameCandidate(slot.active, next) && slot.active.imageRef === next.imageRef) {
+    return { noop: true, slot: rememberMergeRequestJob(slot, next) };
   }
 
   return {
     noop: false,
     slot: {
-      ...slot,
+      ...rememberMergeRequestJob(slot, next),
       pending: next,
-      lastPipelineId: Math.max(slot.lastPipelineId || 0, next.pipelineId),
+      ...(!isMergeRequestBeta(next) && {
+        lastPipelineId: Math.max(slot.lastPipelineId || 0, next.pipelineId),
+      }),
     },
   };
 }
@@ -143,14 +232,7 @@ export function stopPlan(slot: DeploymentSlot = {}, request: DeploymentRequest):
   if (!slot.active) {
     const stopped = slot.tombstone;
 
-    if (
-      stopped &&
-      (stopped.projectId !== request.projectId ||
-        stopped.mrIid !== request.mrIid ||
-        stopped.pipelineId !== request.pipelineId ||
-        stopped.sourceCommit !== request.sourceCommit ||
-        stopped.operation !== request.operation)
-    ) {
+    if (stopped && !sameCandidate(stopped, request)) {
       throw new Error('Stale stop cannot clean another tombstone.');
     }
 
@@ -159,13 +241,7 @@ export function stopPlan(slot: DeploymentSlot = {}, request: DeploymentRequest):
 
   const active = slot.active;
 
-  if (
-    active.projectId !== request.projectId ||
-    active.mrIid !== request.mrIid ||
-    active.pipelineId !== request.pipelineId ||
-    active.sourceCommit !== request.sourceCommit ||
-    active.operation !== request.operation
-  ) {
+  if (!sameCandidate(active, request) || (isMergeRequestBeta(request) && before(request, active))) {
     throw new Error('Stale stop cannot remove another generation.');
   }
 
@@ -173,10 +249,12 @@ export function stopPlan(slot: DeploymentSlot = {}, request: DeploymentRequest):
     noop: false,
     active,
     slot: {
-      ...slot,
+      ...rememberMergeRequestJob(slot, request),
       active: null,
       tombstone: { ...active, state: 'stopped' },
-      stoppedThroughPipelineId: Math.max(slot.stoppedThroughPipelineId || 0, active.pipelineId),
+      ...(!isMergeRequestBeta(request) && {
+        stoppedThroughPipelineId: Math.max(slot.stoppedThroughPipelineId || 0, active.pipelineId),
+      }),
     },
   };
 }
@@ -187,11 +265,7 @@ export function recoveryAllowed(slot: DeploymentSlot, request: DeploymentRequest
       continue;
     }
 
-    if (
-      value.projectId !== request.projectId ||
-      value.mrIid !== request.mrIid ||
-      value.operation !== request.operation
-    ) {
+    if (distinctLease(value, request)) {
       throw new Error('Environment lease belongs to another job or merge request.');
     }
 
@@ -201,14 +275,13 @@ export function recoveryAllowed(slot: DeploymentSlot, request: DeploymentRequest
     ) {
       throw new Error('Stale job cannot reconcile a newer generation.');
     }
+
+    if (value === slot.pending && isMergeRequestBeta(request) && value.mrIid !== request.mrIid) {
+      throw new Error('Pending Beta deployment requires reconciliation.');
+    }
   }
 
-  if (
-    (slot.lastPipelineId || 0) > request.pipelineId ||
-    (slot.stoppedThroughPipelineId || 0) >= request.pipelineId
-  ) {
-    throw new Error('Stale job cannot reconcile or revive another generation.');
-  }
+  checkDeployOrder(slot, request);
 }
 export function marker(value: DeploymentRecord) {
   return (

@@ -4,6 +4,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const logo = require('../../apps/bootstrapper/dist/common/configurationSignature').default.textLogo;
 const {CanonicalSession} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/canonicalSession');
+const {environmentHash} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/systemBetaBinding');
 const file = '/system/config/system/.projects.env/.wizard.env', lock = file + '.environments.lock';
 const prefix = '# BOOTSTRAPPER_PROJECT=';
 const operation = 'a'.repeat(48), token = 'b'.repeat(48);
@@ -76,13 +77,29 @@ const run = session.run.bind(session);
   assert.strictEqual(nativeRead.receipt.repository.namespaceId, 3);
   assert.deepStrictEqual(JSON.parse(JSON.stringify(nativeRead.receipt.sourcePrimary)), current.sourcePrimary);
   await run('unlock', {operation: current.wizardWorkflow.environments.operation, token: foreign});
-  const bindingToken = '3'.repeat(48), boundOperation = current.wizardWorkflow.environments.operation;
+  const environment = current.wizardWorkflow.environments;
+  const bindingToken = '3'.repeat(48), boundOperation = environment.operation;
+  Object.assign(environment, {
+    managementMode: 'system-monorepo', phase: 'ready', sourceLayout: 'system-monorepo-v2',
+    systemSource: {id: 4, path: 'example/system', namespaceId: 7, defaultBranch: 'master'},
+  });
+  environment.settings.beta.enabled = true;
+  files.set(file, encode());
   await run('lock', {operation: boundOperation, token: bindingToken, helper: 'operator-binding'});
   const bindingFile = file + '.system-beta.json';
-  const selected = {version: 1, projectId: 4, mrIid: 12, pipelineId: 100};
+  const selected = {
+    version: 2, sourceLayout: 'system-monorepo-v2', operation: boundOperation, environmentHash: environmentHash(environment),
+    projectId: 4, projectPath: 'example/system', namespaceId: 7, defaultBranch: 'master', mrIid: 0, pipelineId: 100,
+    wizardProjectId: 5, wizardProjectPath: 'group/wizard', wizardDefaultBranch: 'main', candidateJobId: 80,
+    sourceCommit: 'a'.repeat(40), wizardSourceTree: 'b'.repeat(40), helperImage: 'sha256:' + 'c'.repeat(64),
+    wizardImageId: 'sha256:' + 'd'.repeat(64),
+    wizardImageRef: 'registry.example.test/example/system/successor-wizard@sha256:' + 'e'.repeat(64),
+  };
   const originalConfig = files.get(file), firstRead = await run('read', {});
   const bind = (binding, selectedRead = firstRead) => run('bind-system-beta', {operation: boundOperation, token: bindingToken,
     expectedHash: selectedRead.contentHash, previousBindingHash: selectedRead.systemBetaBindingHash, binding});
+  await assert.rejects(() => bind({...selected, namespaceId: 3}), /differs from.*configured/);
+  await assert.rejects(() => bind({...selected, mrIid: 12}), /manual GitLab deployment job/);
   await bind(selected);
   assert.strictEqual(files.get(file), originalConfig, 'Binding changed the Wizard receipt or signed configuration bytes.');
   const boundRead = await run('read', {});
@@ -93,8 +110,10 @@ const run = session.run.bind(session);
   assert.strictEqual(files.get(bindingFile + '.history/' + crypto.createHash('sha256').update(priorBinding).digest('hex') + '.json'), priorBinding);
   current.wizardWorkflow.environments.deployments.beta ||= {};
   current.wizardWorkflow.environments.deployments.beta.active = {projectId: 5}; files.set(file, encode());
-  await assert.rejects(async () => bind(selected, await run('read', {})), /review-must-be-stopped/);
+  await assert.rejects(async () => bind(selected, await run('read', {})), /Stop and reconcile/);
   delete current.wizardWorkflow.environments.deployments.beta.active; files.set(file, encode());
+  current.wizardWorkflow.environments.deployments.beta.stoppedThroughPipelineId = 101; files.set(file, encode());
+  await assert.rejects(async () => bind({...selected, pipelineId: 101}, await run('read', {})), /stale System Beta candidate/);
   await run('unlock', {operation: boundOperation, token: bindingToken});
   current.repository.managementMode = 'unknown'; files.set(file, encode());
   await assert.rejects(() => run('read', {}), /ownership/);

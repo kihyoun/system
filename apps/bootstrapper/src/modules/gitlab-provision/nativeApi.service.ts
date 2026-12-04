@@ -113,6 +113,46 @@ export class GitlabNativeApiService {
     return this.exchange(value, token, 'GET', route, undefined, 8 * 1024 * 1024);
   }
 
+  async currentJob(value: GitlabNativeContext, token: string): Promise<unknown> {
+    const response = await this.exchange(value, token, 'GET', 'job', undefined, 65536, 'job');
+
+    if (response.status !== 200) {
+      throw new GitlabProvisionError('gitlab-job-token-rejected');
+    }
+
+    return JSON.parse(response.bytes.toString('utf8'));
+  }
+
+  /** REST omits the manual flag once the job is running. */
+  async manualJob(value: GitlabNativeContext, token: string, project: string, jobId: number) {
+    const id = 'gid://gitlab/Ci::Build/' + jobId;
+    const query =
+      'query($path: ID!, $id: JobID!) { project(fullPath: $path) { job(id: $id) { id manualJob } } }';
+    const response = await this.exchange(
+      value,
+      token,
+      'POST',
+      'graphql',
+      {
+        query,
+        variables: { path: project, id },
+      },
+      65536,
+      'graphql',
+    );
+
+    if (response.status !== 200) {
+      return false;
+    }
+
+    const result = JSON.parse(response.bytes.toString('utf8'));
+    return (
+      !result.errors &&
+      result.data?.project?.job?.id === id &&
+      result.data.project.job.manualJob === true
+    );
+  }
+
   private async exchange(
     value: GitlabNativeContext,
     token: string,
@@ -120,6 +160,7 @@ export class GitlabNativeApiService {
     route: string,
     body?: unknown,
     maxBytes = 2 * 1024 * 1024,
+    endpoint: 'rest' | 'job' | 'graphql' = 'rest',
   ): Promise<{ status: number; bytes: Buffer }> {
     context(value);
 
@@ -135,7 +176,7 @@ export class GitlabNativeApiService {
     }
 
     const configuration =
-      `header = ${JSON.stringify('PRIVATE-TOKEN: ' + token)}\nheader = "Content-Type: application/json"\n` +
+      `header = ${JSON.stringify((endpoint === 'job' ? 'JOB-TOKEN: ' : 'PRIVATE-TOKEN: ') + token)}\nheader = "Content-Type: application/json"\n` +
       (body === undefined ? '' : `data-binary = ${JSON.stringify(JSON.stringify(body))}\n`);
     let output: string;
     try {
@@ -161,7 +202,9 @@ export class GitlabNativeApiService {
           '--write-out',
           '\nBOOTSTRAPPER_HTTP_STATUS:%{http_code}',
           '--url',
-          'http://127.0.0.1/api/v4/' + route,
+          endpoint === 'graphql'
+            ? 'http://127.0.0.1/api/graphql'
+            : 'http://127.0.0.1/api/v4/' + route,
         ],
         configuration,
         65000,

@@ -111,6 +111,8 @@ node tests/firewall/namespace.js
 
 `tests/firewall/systemd-guest.js`는 오프라인 x86-64 QEMU 게스트에서 별도로 호스트 수명 주기를 검사합니다. Linux 검증 호스트에 QEMU와 BIOS, libarchive를 지원하는 `e2fsprogs`, XZ를 지원하는 GNU tar, Node 및 CPU 슬롯 두 개를 준비하세요. 한 번에 하나의 VM을 실행하며 메모리 896 MiB와 게스트 전용 2 GiB 희소 디스크를 사용합니다. 두 번의 부팅에 사용할 수 있는 시간은 총 13분입니다. 다음 검증 단계를 완료할 때까지 첫 부팅에서는 4분, 두 번째 부팅에서는 3분을 허용합니다. 새 검증 단계의 완료가 확인될 때만 비활성 타이머를 다시 시작합니다. 전체 시간 제한은 고정되어 있습니다. 실패 보고서에는 몇 번째 부팅인지, 실패 유형과 마지막으로 확인된 단계가 표시됩니다. 세 검증 구간에서는 오류 코드에 `-during-<operation>` 접미사가 `-after-<milestone>` 뒤에 붙을 수 있습니다. 해당 구간은 `offline-packages-installed`(기존 방화벽 마이그레이션 롤백), `initial-runtime-ready`(차단 검증), `reboot-services-ready`(재부팅 후 검증)입니다. 이 접미사는 구간별 고정 목록에서 마지막으로 보고된 작업을 나타냅니다. 재부팅 후의 `probe-traffic-counter` 또는 `check-ban-deadlines`가 그 예입니다. 작업 메시지는 진단용이며, 확인된 검증 단계와 두 시간 제한은 그대로 유지됩니다. 두 번째 부팅의 첫 검증 단계에 도달하기 전에 전용 업링크 설정이 실패하면 `-after-no-milestone` 뒤에 작업 이름이 붙을 수 있습니다. 예를 들어 테스트 링크 생성 중에는 `-during-uplink-create-veth`가 붙습니다.
 
+두 번의 QEMU 부팅이 모두 정상적으로 종료되면 검증 호스트는 `debugfs`(`e2fsprogs`에 포함)를 사용해 전용 ext4 테스트 디스크를 읽기 전용으로 엽니다. 완료 검증 기록의 첫 번째 부팅 ID와 실행마다 생성한 일회용 값이 각각 일치하는지 확인합니다. 또한 두 번째 부팅 ID가 첫 번째와 다른지, 필수 검증 필드가 모두 스키마에 맞는지 검사합니다. 검증 기록이 없거나 읽을 수 없으면 `firewall-native-host-disk-receipt-unavailable`을 보고합니다. 검증 기록이 유효하지 않으면 `firewall-native-host-disk-receipt-invalid`를 보고합니다.
+
 같은 호스트에서 다른 게스트 검사에 쓰는 Runner 임대를 확보하세요. 게스트에는 가상 NIC, 공유 호스트 파일시스템, Docker 소켓이 없습니다. 자체 veth 링크에서 문서용 주소만 사용해 허용된 TCP 상태 확인 연결을 검사합니다.
 
 Ubuntu 26.04 Minimal Cloud의 `amd64-root.tar.xz` 이미지를 선택하고 서명된 SHA256 목록을 검증하세요. [Ubuntu 클라우드 이미지 릴리스](https://cloud-images.ubuntu.com/minimal/releases/resolute/)

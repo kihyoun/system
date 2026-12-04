@@ -7,16 +7,55 @@ separate, deliberate operation. Ordinary application projects retain Review,
 Beta and Production; an isolated platform test is a disposable verification
 installation, not a permanent Beta platform.
 
-## Configure and bind
+## Configure Beta
 
-Import or fork the complete System repository into your private GitLab namespace
-using GitLab's normal repository workflow. Keep the default branch protected,
-required pipeline and discussion gates enabled, and the root CI configuration.
-Configure a permitted Docker runner. In the Wizard choose Configure System Beta,
-select that existing shared source project and an optional exact HTTPS Beta host
-with certificate and key paths under /ssl. No Review host is required. Preflight
-checks the source tree, DNS and certificate; confirmation reserves settings only.
-It does not create projects, start pipelines or modify Production.
+Use the existing private System project with the root CI configuration, a
+protected default branch, and the required pipeline and discussion gates.
+Configure a permitted Docker runner for the System candidate tests.
+
+In the Wizard choose **Configure System Beta**. Select the existing System source
+project and its namespace. The source project and the registered Wizard can
+belong to different GitLab namespaces. Set the exact HTTPS Beta hostname and the
+certificate and key paths under `/ssl`. Preflight checks the source tree, DNS and
+certificate. Confirm to reserve the chosen project and route.
+
+For merge request jobs, run a reviewed controller version that supports MR Beta.
+In the System project's CI/CD variables set `SYSTEM_BETA_SYNC_URL` to that
+controller's HTTPS Sync origin, such as `https://sync.example.com`. This public
+address must be available to MR jobs. Assign a project runner with the
+`wizard-beta-client` tag, the Docker executor in unprivileged mode, and no host
+mounts or Docker socket. Allow it to reach the Sync HTTPS endpoint. The job
+authenticates with the short-lived GitLab job token. The controller checks the
+job and its maintainer permissions through GitLab.
+
+## Accept a merge request on Beta
+
+1. Open a same-project MR targeting the default branch. Wait for the required
+   jobs on the pipeline for its current source commit.
+2. As a project Maintainer or Owner, start `deploy:wizard-beta` in that MR
+   pipeline. The controller automatically selects the MR's verified candidate
+   and deploys its immutable Wizard image.
+3. Open GitLab's environment link. The job log reports the MR and commit that
+   the job deployed. Review the change while the MR is still open.
+4. To test a different MR or a revised commit, start Deploy in the corresponding
+   current MR pipeline after its required checks succeed. The shared Beta switches
+   to the latest successful manual deployment and removes the preceding candidate.
+   A failed update keeps the preceding candidate serving Beta.
+5. Use `stop:wizard-beta` from the pipeline serving Beta when acceptance finishes.
+   A superseded pipeline cannot stop a later deployment.
+
+GitLab records each MR under `wizard-beta/<project-id>/mr-<iid>`. This keeps
+GitLab's deployment ordering independent across MRs. Every entry links to the
+same Beta host, which serves the currently deployed candidate. To take that
+candidate offline after closing its MR, run its pipeline's Stop job explicitly.
+
+The MR jobs require a pipeline for the MR's source head (`detached` in GitLab).
+They reuse the existing build and leave public release and live Production
+promotion to their own workflows. The controller verifies the current MR head
+and the required candidate jobs before deployment. The pipeline serving Beta
+can stop its deployment even if its MR advances or closes.
+
+## Deploy a protected default-branch candidate
 
 After the System candidate has passed all required checks, use the repository
 operator tool with a private JSON input file. The input supplies operation,

@@ -677,7 +677,7 @@ Ziel-Checkout mit den Git-Objekten beider Releases und dem jeweils deklarierten 
 
 Beim Wechsel von 2.0.1 auf 2.1.0 muss der Layout-Leser des laufenden bisherigen Controllers seinen eigenen Checkout erkennen und das neue verschachtelte Layout zurückweisen. Der Kandidat übernimmt CLI-Archiv und Beleg aus dem Job `test:npm-package` derselben Pipeline. Er prüft Quell-Commit, Wurzelbaum, Paketjob und Prüfsummen, verifiziert das installierte Archiv mit der gemeinsamen CLI-Prüfung und führt den mitgelieferten Befehl `prepare-checkout-runtime` im sauberen Ziel-Checkout aus. Container-Identitäten und Startzeiten des bisherigen Controllers und Wizards müssen während der Übergabe gleich bleiben. Die anschließenden geführten Schritte nutzen den kompilierten Code aus dem verifizierten Paket.
 
-Beim Übergang von 2.1.0 auf 2.1.1 muss die laufende Vorgängerversion das
+Bei den Übergängen von 2.1.0 auf 2.1.1 und von 2.1.1 auf 2.2.0 muss die laufende Vorgängerversion das
 verschachtelte Quellpaket erkennen und dessen Infrastrukturpfade auflösen.
 Der Kandidat prüft die öffentlichen Image-Labels des Vorgängers und liest
 die gerouteten Metadaten von Controller und Wizard vor dem Anwenden, nach

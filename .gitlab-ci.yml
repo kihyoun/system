@@ -25,10 +25,23 @@ services:
   - docker:29.9.2-dind@sha256:9e79b879b177fbd72c34376a3dd3d91747da5db49e1f560f76aea59561471977
 variables:
   IMAGE_TAG: $CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG
+  SYSTEM_BETA_RUNNER_TAG: wizard-beta-client
+  SYSTEM_BETA_ENVIRONMENT: 'wizard-beta/$CI_PROJECT_ID'
   NODE_OPTIONS: --use-openssl-ca
   SSL_CERT_FILE: "$CI_PROJECT_DIR/infrastructure/ca/cacert-2026-10-20.crt"
   SSL_CERT_DIR: "$CI_PROJECT_DIR/.empty-ca-directory"
   npm_config_cafile: "$CI_PROJECT_DIR/infrastructure/ca/cacert-2026-10-20.crt"
+
+# Assign the runner and GitLab environment before jobs are scheduled.
+workflow:
+  rules:
+    - if: &wizard-beta-mr '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_EVENT_TYPE == "detached" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID && $CI_MERGE_REQUEST_PROJECT_ID == $CI_PROJECT_ID && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH'
+      variables:
+        SYSTEM_BETA_ENVIRONMENT: 'wizard-beta/$CI_PROJECT_ID/mr-$CI_MERGE_REQUEST_IID'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG == null'
+      variables:
+        SYSTEM_BETA_RUNNER_TAG: docker
+    - when: always
 
 default:
   before_script: &cli-bootstrap
@@ -379,20 +392,19 @@ build:
     paths: [test-results/cleanup/]
   rules: *runtime-rules
 
-# Optional Wizard-only acceptance on the configured fixed HTTPS Beta host.
-# The complete candidate is reused; no second Wizard pipeline/build is started.
+# Reuse the complete candidate for manual Wizard acceptance.
+# MR jobs send their GitLab job token to the installed controller.
 .wizard-beta:
   stage: deploy
   image: node:24.22.0-alpine3.24@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f
   services: []
-  tags: [docker]
+  tags: [$SYSTEM_BETA_RUNNER_TAG]
   variables:
-    DOCKER_HOST: unix:///var/run/docker.sock
     GIT_SUBMODULE_STRATEGY: none
     RUNNER_SCRIPT_TIMEOUT: 12m
     RUNNER_AFTER_SCRIPT_TIMEOUT: 1m
   cache: []
-  before_script: *runtime-tools
+  before_script: []
   timeout: 14m
   interruptible: false
   resource_group: wizard-beta
@@ -401,28 +413,47 @@ build:
       dotenv: test-results/system-beta/environment.env
   allow_failure: true
   rules:
+    - if: *wizard-beta-mr
+      changes: *runtime-changes
+      needs:
+        - job: build
+          artifacts: false
+      when: manual
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG == null'
       changes: *runtime-changes
       when: manual
     - when: never
+  script:
+    - |
+      if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ]; then
+        exec node apps/bootstrapper/src/modules/project-lifecycle/wizardBetaClient.mts "$SYSTEM_BETA_ACTION"
+      fi
+      export DOCKER_HOST=unix:///var/run/docker.sock
+    - *runtime-tools
+    - system-bootstrapper system-beta run "$SYSTEM_BETA_ACTION"
 
 deploy:wizard-beta:
   extends: .wizard-beta
-  dependencies: [test:platform-candidate]
-  script:
-    - system-bootstrapper system-beta run deploy
+  variables:
+    SYSTEM_BETA_ACTION: deploy
+  needs:
+    - job: build
+      artifacts: false
+    - job: test:platform-candidate
+      artifacts: true
   environment:
-    name: 'wizard-beta/$CI_PROJECT_ID'
+    name: '$SYSTEM_BETA_ENVIRONMENT'
     url: '$SYSTEM_BETA_URL'
-    on_stop: stop:wizard-beta
 
 stop:wizard-beta:
   extends: .wizard-beta
-  dependencies: []
-  script:
-    - system-bootstrapper system-beta run stop
+  variables:
+    SYSTEM_BETA_ACTION: stop
+  needs:
+    - job: build
+      artifacts: false
   environment:
-    name: 'wizard-beta/$CI_PROJECT_ID'
+    name: '$SYSTEM_BETA_ENVIRONMENT'
     action: stop
 
 # Publish the exact complete controller and Wizard from the mandatory candidate.

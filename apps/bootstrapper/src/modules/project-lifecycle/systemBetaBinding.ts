@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import type { CanonicalReceipt } from './canonicalWizardReceipt';
 import { DeploymentRequest } from './types';
 import { EnvironmentReservation } from './upgradeTypes';
+import { isMergeRequestBeta, sameCandidate } from './state';
 export interface BetaBinding extends Record<string, unknown> {
   version: number;
   sourceLayout: MonorepoSourceLayout;
@@ -45,6 +46,28 @@ export function environmentHash(environment: EnvironmentReservation) {
   delete value.historicalDeployments;
   return sha(JSON.stringify(value));
 }
+
+export function requireAvailableBeta(environment: EnvironmentReservation, binding: BetaBinding) {
+  const legacy = environment.deployments?.review;
+
+  if (legacy?.active || legacy?.pending || legacy?.retired?.length) {
+    throw new Error('Stop and clean owned legacy System Review resources before Beta migration.');
+  }
+
+  const slot = environment.deployments?.beta;
+
+  if (slot?.active || slot?.pending || slot?.retired?.length) {
+    throw new Error('Stop and reconcile the active Beta before binding another candidate.');
+  }
+
+  if (
+    (slot?.lastPipelineId || 0) > binding.pipelineId ||
+    (slot?.stoppedThroughPipelineId || 0) >= binding.pipelineId
+  ) {
+    throw new Error('Cannot bind a stale System Beta candidate.');
+  }
+}
+
 export function validate(
   input: unknown,
   context: BindingContext,
@@ -58,7 +81,8 @@ export function validate(
     !value ||
     value.version !== 2 ||
     !isMonorepoSourceLayout(value.sourceLayout) ||
-    value.mrIid !== 0 ||
+    !Number.isSafeInteger(value.mrIid) ||
+    value.mrIid < 0 ||
     !environment ||
     environment.phase !== 'ready' ||
     !environment.settings?.beta?.enabled ||
@@ -68,7 +92,6 @@ export function validate(
     value.wizardProjectId !== repository.id ||
     value.wizardProjectPath !== repository.path ||
     value.wizardDefaultBranch !== repository.defaultBranch ||
-    value.namespaceId !== repository.namespaceId ||
     !['projectId', 'namespaceId', 'pipelineId', 'candidateJobId', 'wizardProjectId'].every(
       (key) => Number.isSafeInteger(value[key]) && typeof value[key] === 'number' && value[key] > 0,
     ) ||
@@ -102,6 +125,13 @@ export function validate(
   }
 
   if (
+    environment.managementMode !== 'system-monorepo' &&
+    (value.mrIid !== 0 || value.namespaceId !== repository.namespaceId)
+  ) {
+    throw Error('A merge request requires an explicitly configured shared System project.');
+  }
+
+  if (
     environment.managementMode === 'system-monorepo' &&
     (!environment.systemSource ||
       ['id', 'path', 'namespaceId', 'defaultBranch'].some(
@@ -114,4 +144,33 @@ export function validate(
   }
 
   return value;
+}
+
+export function validateDefaultBranchBinding(input: unknown, context: BindingContext): BetaBinding {
+  const binding = validate(input, context);
+
+  if (binding.mrIid !== 0) {
+    throw new Error('Merge request Beta binds through its manual GitLab deployment job.');
+  }
+
+  return binding;
+}
+
+export function betaBindingForRequest(
+  context: BindingContext,
+  request: DeploymentRequest,
+): BetaBinding {
+  const slot = context.receipt.wizardWorkflow?.environments?.deployments?.beta;
+  const owned = slot?.active || slot?.tombstone;
+
+  if (
+    request.action !== 'stop' ||
+    !isMergeRequestBeta(request) ||
+    !owned?.systemBetaBinding ||
+    !sameCandidate(owned, request)
+  ) {
+    throw new Error('Stop must match the owned merge request Beta deployment.');
+  }
+
+  return validate(owned.systemBetaBinding, context, request);
 }

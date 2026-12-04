@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { DeploymentSlot, EnvironmentKind } from './types';
+import { validMergeRequestJobOrder } from './state';
 export interface CiFile {
   path: string;
   sha256: string;
@@ -132,6 +133,14 @@ export function sourcePrimaryEnvironment(
       if (slot[key] !== undefined) {
         deployments[kind][key] = slot[key];
       }
+    }
+
+    if (slot.lastMergeRequestJob !== undefined) {
+      if (!validMergeRequestJobOrder(slot.lastMergeRequestJob)) {
+        throw new Error('Invalid retained merge request job order.');
+      }
+
+      deployments[kind].lastMergeRequestJob = copy(slot.lastMergeRequestJob);
     }
   }
   const result = {

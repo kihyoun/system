@@ -435,13 +435,7 @@ export class Runtime extends EnvironmentProcess {
     }
 
     if (this.request.delivery === 'system') {
-      const binding = (this.request.kind === 'beta' ? betaBinding : reviewBinding).validate(
-        this.request.kind === 'beta'
-          ? this.context.systemBetaBinding
-          : this.context.systemReviewBinding,
-        this.context,
-        this.request,
-      );
+      const binding = this.selectedSystemBinding();
       const result = await this.verifyInput({
         binding,
         request: this.request,
@@ -454,19 +448,16 @@ export class Runtime extends EnvironmentProcess {
       });
 
       if (this.request.action === 'deploy') {
-        const images = await this.json<ImageRow[]>([
-          'image',
-          'inspect',
-          binding.helperImage,
-          binding.wizardImageRef,
-        ]);
-        const [helper, wizard] = images;
+        const images = await this.candidateImages(binding);
+        const wizard = images.at(-1);
+        const helper = images.length === 2 ? images[0] : undefined;
         const labels = (item: ImageRow | undefined) => item?.Config?.Labels || {};
 
         if (
-          helper?.Id !== binding.helperImage ||
+          (helper &&
+            (helper.Id !== binding.helperImage ||
+              labels(helper)['org.opencontainers.image.revision'] !== binding.sourceCommit)) ||
           wizard?.Id !== binding.wizardImageId ||
-          labels(helper)['org.opencontainers.image.revision'] !== binding.sourceCommit ||
           labels(wizard)['org.opencontainers.image.revision'] !==
             (this.request.kind === 'beta' ? binding.sourceCommit : binding.wizardRevision) ||
           labels(wizard)['org.system-bootstrapper.source-revision'] !== binding.sourceCommit ||
@@ -579,6 +570,44 @@ export class Runtime extends EnvironmentProcess {
     return lifecycle.execute(this, 'stop', slot);
   }
 
+  protected selectedSystemBinding(): SystemBinding {
+    return (this.request.kind === 'beta' ? betaBinding : reviewBinding).validate(
+      this.request.kind === 'beta'
+        ? this.context.systemBetaBinding
+        : this.context.systemReviewBinding,
+      this.context,
+      this.request,
+    );
+  }
+
+  protected async candidateImages(binding: SystemBinding) {
+    const images = await this.json<ImageRow[]>([
+      'image',
+      'inspect',
+      binding.helperImage,
+      binding.wizardImageRef,
+    ]);
+
+    if (images.length !== 2) {
+      throw Error('Both accepted System images are required.');
+    }
+
+    return images;
+  }
+
+  protected async verifyExecutor(binding: SystemBinding | undefined) {
+    const own = await this.inspected(this.helperName);
+
+    if (
+      (this.request.kind === 'beta' && this.request.mrIid > 0) ||
+      !own ||
+      own.image !== (binding ? binding.helperImage : this.environment.helperImage) ||
+      own.labels?.['system.wizard.environments.helper'] !== this.request.operation
+    ) {
+      throw new Error('Immutable clean helper image does not match the reservation.');
+    }
+  }
+
   async run() {
     if (
       this.request.action === 'deploy' &&
@@ -599,15 +628,6 @@ export class Runtime extends EnvironmentProcess {
       this.environment = this.context.receipt.wizardWorkflow
         ?.environments as typeof this.environment;
       const system = this.request.delivery === 'system';
-      const binding = system
-        ? (this.request.kind === 'beta' ? betaBinding : reviewBinding).validate(
-            this.request.kind === 'beta'
-              ? this.context.systemBetaBinding
-              : this.context.systemReviewBinding,
-            this.context,
-            this.request,
-          )
-        : null;
 
       if (
         !this.environment ||
@@ -619,15 +639,7 @@ export class Runtime extends EnvironmentProcess {
         throw new Error('Managed environment reservation is not ready.');
       }
 
-      const own = await this.inspected(this.helperName);
-
-      if (
-        !own ||
-        own.image !== (system ? binding!.helperImage : this.environment.helperImage) ||
-        own.labels?.['system.wizard.environments.helper'] !== this.request.operation
-      ) {
-        throw new Error('Immutable clean helper image does not match the reservation.');
-      }
+      await this.verifyExecutor(system ? this.selectedSystemBinding() : undefined);
 
       this.environment.deployments ||= {};
       this.setting = this.environment.settings[this.request.kind];

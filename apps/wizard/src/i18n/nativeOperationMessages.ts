@@ -149,6 +149,16 @@ const messages: [string, string, string][] = [
     '공유 소스 식별자 또는 정식 네임스페이스가 변경되었습니다.',
   ],
   [
+    'Beta is reserved. Start the manual job in the merge request pipeline. For a default-branch candidate, bind it before starting the job.',
+    'Beta ist reserviert. Starte den manuellen Job in der Merge-Request-Pipeline. Binde einen Kandidaten aus dem Standardbranch vor dem Jobstart.',
+    'Beta가 예약되었습니다. 병합 요청 파이프라인에서 수동 작업을 시작하세요. 기본 브랜치의 후보는 작업을 시작하기 전에 연결하세요.',
+  ],
+  [
+    'Shared source identity or selected namespace changed.',
+    'Die Identität der gemeinsamen Quelle oder der ausgewählte Namensraum hat sich geändert.',
+    '공유 소스의 식별자 또는 선택한 네임스페이스가 변경되었습니다.',
+  ],
+  [
     'Configuration changed; refresh preflight.',
     'Konfiguration geändert; erneuere die Vorprüfung.',
     '설정이 변경되었습니다. 사전 검사를 새로 실행하세요.',

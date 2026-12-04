@@ -223,26 +223,27 @@ erhalten.
 
 ### Geführtes natives Upgrade
 
-Der direkte Vorgänger von 2.1.1 ist das veröffentlichte Release 2.1.0.
+Der direkte Vorgänger von 2.2.0 ist das veröffentlichte Release 2.1.1.
 Prüfen Sie die Ziel-CLI und den Checkout mit der
-[Vorbereitung für 2.1.1](../Prepare-Host.md#stage-211-while-210-is-running),
+[Vorbereitung für 2.2.0](../Prepare-Host.md#stage-220-while-211-is-running),
 während Controller und Wizard weiterlaufen. Der geplante Übergang tauscht
 beide Images gemeinsam aus und behält die ausgewählten GitLab- und
 Runner-Images bei. Das Ziel muss vor der Planung die akzeptierten Nachweise
 für den Vorgänger bereitstellen.
 
-Für den früheren Übergang von 2.0.1 auf 2.1.0 verwenden Sie die
-[Vorbereitung für 2.1.0](../Prepare-Host.md#stage-210-while-201-is-running).
-Verwenden Sie für beide Übergänge die vorbereiteten Variablen `A_NODE`,
-`TARGET_CLI` und `TARGET_CHECKOUT`. Setzen Sie für den früheren Pfad in den
-folgenden Beispielen `TARGET_VERSION` auf 2.1.0. Installationen auf 1.2.0
-müssen zuerst den veröffentlichten Übergang auf 2.0.1 abschließen. Für 2.0.0
-ist kein Pfad zu 2.1.0 definiert.
+Verwenden Sie für frühere Übergänge die jeweilige Vorbereitung für
+[2.1.1](../Prepare-Host.md#stage-211-while-210-is-running) oder
+[2.1.0](../Prepare-Host.md#stage-210-while-201-is-running).
+Verwenden Sie für jeden Schritt die vorbereiteten Variablen `A_NODE`,
+`TARGET_CLI` und `TARGET_CHECKOUT`. Setzen Sie `TARGET_VERSION` auf die
+Zielversion des jeweiligen Schritts. Installationen auf 1.2.0 müssen zuerst
+den veröffentlichten Übergang auf 2.0.1 abschließen. Für 2.0.0 ist kein
+Pfad zu diesen Releases definiert.
 
 Der Assistent prüft die veröffentlichten Release- und Wiederherstellungsnachweise, plant die gegebenenfalls vorgeschriebene GitLab-Migration und zeichnet die genauen Eingaben in einem privaten Verzeichnis unter `PERSISTENT_DIR/recovery/guided-upgrades` auf. Wählen Sie neue ZIP-Dateinamen auf dem konfigurierten Seed-Dateisystem und reservieren Sie ein Wartungsfenster.
 
 ```sh
-TARGET_VERSION=2.1.1
+TARGET_VERSION=2.2.0
 "$A_NODE" "$TARGET_CLI" upgrade guided \
   --checkout "$TARGET_CHECKOUT" --persistence-env /etc/system-bootstrapper/persistence.env \
   --plan-dir "/var/lib/system-bootstrapper/platform/recovery/guided-upgrades/to-$TARGET_VERSION" \
@@ -271,8 +272,8 @@ Der Assistent verwendet die von `gitlab-credentials` eingerichtete GitLab-Automa
 Verwenden Sie nach einer Unterbrechung dieselbe bereitgestellte CLI, denselben Checkout, Persistenzselektor und dasselbe Planverzeichnis mit `--operation status`. Die Angaben zur GitLab-Wiederherstellung enthalten die SHA-256-Prüfsumme des aufbewahrten Prüfpunktes, sobald sie vorliegt. Steht ein Berechtigungsnachweis noch auf angefordert oder ausgestellt, verwenden Sie `--operation recover-credential` und nach abgeschlossener Planung den genehmigten Plan-Hash. Bei einer verlorenen Antwort müssen Eigentum und Widerruf in GitLab eindeutig bestätigt sein, bevor eine weitere temporäre Berechtigung ausgestellt wird. Endet die Ausführung vor Erstellung des Plans, prüfen Sie das erhaltene Verzeichnis und wählen Sie für einen neuen Plan ein neues Verzeichnis.
 
 Stellen Sie mit `--operation recover-paired` und dem genehmigten Plan-Hash
-den vorherigen Controller und Wizard wieder her. Für den Übergang von 2.1.0
-auf 2.1.1 ist dies der Rollback der Plattform. Wenn der Pfad eine gesonderte
+den vorherigen Controller und Wizard wieder her. Für den Übergang von 2.1.1
+auf 2.2.0 ist dies der Rollback der Plattform. Wenn der Pfad eine gesonderte
 GitLab-Migration ausgeführt hat, schließen Sie zuerst die paarweise
 Wiederherstellung ab. Verwenden Sie anschließend `--operation recover-gitlab`
 mit dem genehmigten Plan-Hash und `--confirm-checkpoint CHECKPOINT_SHA256` für

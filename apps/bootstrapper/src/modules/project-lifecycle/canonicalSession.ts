@@ -8,6 +8,7 @@ import {
   canonicalWizardReceipt,
   systemBetaBindingEntry,
 } from './canonicalWizardReceipt';
+import { requireAvailableBeta, validateDefaultBranchBinding } from './systemBetaBinding';
 const prefix = '# BOOTSTRAPPER_PROJECT=';
 const sha = (text: string) => crypto.createHash('sha256').update(text).digest('hex');
 export interface CanonicalPayload {
@@ -263,7 +264,6 @@ export class CanonicalSession {
     }
 
     if (action === 'bind-system-beta') {
-      const reviewBinding = betaBinding;
       const owner = JSON.parse(this.files.readFileSync(lock + '/owner', 'utf8'));
 
       if (
@@ -275,15 +275,12 @@ export class CanonicalSession {
         throw new Error('binding-raced');
       }
 
-      const slot = environment.deployments?.beta || {};
-
-      if (slot.active || slot.pending || slot.retired?.length) {
-        throw new Error('review-must-be-stopped');
-      }
+      const selected = validateDefaultBranchBinding(payload.binding, current);
+      requireAvailableBeta(environment, selected);
 
       let previous = '';
       try {
-        previous = this.files.readFileSync(reviewBinding, 'utf8');
+        previous = this.files.readFileSync(betaBinding, 'utf8');
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
           throw error;
@@ -294,14 +291,14 @@ export class CanonicalSession {
         throw new Error('binding-raced');
       }
 
-      const bytes = JSON.stringify(payload.binding, null, 2) + '\n';
+      const bytes = JSON.stringify(selected, null, 2) + '\n';
 
       if (previous === bytes) {
         return { ok: true, unchanged: true };
       }
 
       if (previous) {
-        const archive = reviewBinding + '.history';
+        const archive = betaBinding + '.history';
         this.files.mkdirSync(archive, { recursive: true, mode: 0o700 });
         const saved = path.join(archive, sha(previous) + '.json');
 
@@ -310,10 +307,10 @@ export class CanonicalSession {
         }
       }
 
-      const temporary = reviewBinding + '.' + payload.token;
+      const temporary = betaBinding + '.' + payload.token;
       this.files.writeFileSync(temporary, bytes, { flag: 'wx', mode: 0o600 });
       try {
-        this.files.renameSync(temporary, reviewBinding);
+        this.files.renameSync(temporary, betaBinding);
       } catch (error) {
         this.files.unlinkSync(temporary);
         throw error;

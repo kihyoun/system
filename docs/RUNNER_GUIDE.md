@@ -106,3 +106,89 @@ result is recovered, the command fails closed and retains the receipt. Restore a
 matching Harvest/Seed snapshot before retrying; deleting the pending journal or
 blindly issuing another reset is not recovery. Conflicting or unreadable manager
 configuration is also refused rather than adopted or overwritten.
+
+## Wizard Beta project runner
+
+Create a runner in the System project's **Settings → CI/CD → Runners**. Assign
+only the `wizard-beta-client` tag, turn off untagged jobs, lock it to the project,
+and leave **Protected** off so it can accept jobs from unprotected MR branches.
+Keep its runner authentication token private. Pause this runner while setting
+it up. Start the isolated manager from an administrative Bash shell on the
+existing x86-64 System host with its selected live storage mounted. Substitute
+the three HTTPS hostnames for your installation. The image pins below are the
+manager and helper pair in the current GitLab security release and the Node
+image selected by the Beta CI job.
+
+```bash
+GITLAB_HOST=gitlab.example.com
+GITLAB_REGISTRY_HOST=registry.example.com
+SYNC_HOST=sync.example.com
+POOL=wizard-beta-client
+MANAGER="${POOL}_docker_1"
+RUNNER_IMAGE='gitlab/gitlab-runner:v19.6.0@sha256:fb454a097fd26ea329b0234d6d82b53ae25f672bd625c278eaaee683a00f2507'
+HELPER_IMAGE='registry.gitlab.com/gitlab-org/gitlab-runner/gitlab-runner-helper:x86_64-v19.6.0@sha256:41cd8d2b71d8bd25bb4e3ecd05d866da987cd2c969107a18b48538d697e6356a'
+JOB_IMAGE='node:24.22.0-alpine3.24@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f'
+
+docker exec \
+  --env GITLAB_RUNNER_SCALE=1 \
+  --env "GITLAB_HOST=$GITLAB_HOST" \
+  --env "GITLAB_REGISTRY_HOST=$GITLAB_REGISTRY_HOST" \
+  --env "GITLAB_RUNNER_IMAGE=$RUNNER_IMAGE" \
+  system_bootstrapper_1 system-bootstrapper lifecycle runner-pool /system up "$POOL"
+```
+
+This starts only the named pool. Its manager configuration and system ID are
+saved under `PERSISTENT_DIR/runners/wizard-beta-client/1/config`. On a fresh
+manager, register once using its project token. The registration flags affect
+only the manager's Docker executor. The executor receives no host bind mounts,
+Docker socket, or services. Docker supplies a temporary workspace volume shared
+with the helper, which clones the repository and uploads the dotenv artifact.
+
+```bash
+(
+  set +x
+  read -rsp 'Project runner token: ' CI_SERVER_TOKEN
+  printf '\n'
+  export CI_SERVER_TOKEN
+  docker exec --env CI_SERVER_TOKEN "$MANAGER" gitlab-runner register \
+    --non-interactive --description "$POOL" --limit 1 \
+    --url "https://$GITLAB_HOST/" --clone-url "https://$GITLAB_HOST/" \
+    --executor docker --docker-image "$JOB_IMAGE" \
+    --docker-helper-image "$HELPER_IMAGE" --docker-allowed-images "$JOB_IMAGE" \
+    --docker-privileged=false --docker-disable-cache=true --docker-services-limit=0 \
+    --docker-memory=512m --docker-cpus=1 \
+    --docker-extra-hosts "$GITLAB_HOST:host-gateway" \
+    --docker-extra-hosts "$SYNC_HOST:host-gateway"
+)
+docker exec "$MANAGER" gitlab-runner verify
+```
+
+The manager connects to the configured GitLab hostname over HTTPS. The helper
+needs the same hostname and trusted certificate for checkout and artifacts.
+The job uses `SYSTEM_BETA_SYNC_URL` to reach Sync. The two job DNS overrides
+resolve the platform hostnames to the local Docker host gateway, preserving
+the configured TLS names. Use these overrides when the entry proxy is reachable
+at the gateway on port 443. If your installation uses a different reachable
+address, use your working DNS or explicit mappings for the same HTTPS names.
+
+Resume the runner and confirm that GitLab lists its manager online. Start a
+tested MR's manual Beta job. Check that the job picked this project runner,
+checked out the MR commit, and uploaded the dotenv artifact. During execution,
+substitute its numeric job ID and inspect the runner-created containers:
+
+```bash
+JOB_ID=123
+docker ps -aq --filter "label=com.gitlab.gitlab-runner.job.id=$JOB_ID" |
+  xargs -r docker inspect --format '{{.Name}} privileged={{.HostConfig.Privileged}}{{range .Mounts}} {{.Type}}:{{.Destination}}{{end}}'
+```
+
+Check that the job and helper report `privileged=false` and that no mount is
+of type `bind`. Verify that the GitLab environment link opens the Beta URL.
+
+The same live storage preserves the manager on restart. After a restore to
+fresh live storage, use the same pool start and registration procedure with
+the restored project runner's private token, or reset the token of that exact
+runner ID if its prior manager is no longer in use. Keep the token with your
+private recovery inputs. Runner workspaces are disposable. Before planned
+GitLab maintenance, pause this runner in GitLab and wait for its active job
+to finish. Resume it after GitLab and Sync are ready and verify it again.

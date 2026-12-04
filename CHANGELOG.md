@@ -3,6 +3,19 @@
 Versions follow [Semantic Versioning](https://semver.org/). A version belongs to
 one accepted System source revision and tested controller/Wizard image attempt.
 
+## 2.2.0
+
+The direct upgrade path from 2.1.1 updates the Controller and Wizard together
+and retains the selected GitLab and Runner images. Use the verified 2.2.0 CLI
+and checkout for planning, apply and paired recovery.
+
+### Features
+
+- Deploy a tested Wizard candidate to the configured Beta host from an open
+  same-project merge request. The manual GitLab job selects the verified
+  candidate image and the most recently started eligible deployment takes
+  precedence on the shared Beta host.
+
 ## 2.1.1
 
 The supported direct predecessor is 2.1.0. The Controller and Wizard update

@@ -1,5 +1,6 @@
 import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
 import { readGitlabWizardSource } from '../release/sourceIdentity';
+import { verifyManualBetaJob } from './systemBetaJobPolicy';
 import {
   accepted,
   row,
@@ -32,6 +33,7 @@ export const systemEvidenceJobs = [
   'build',
   ...components.map((name) => `test:isolated: [${name}]`),
 ];
+const mergeRequestEvidenceJobs = [...systemEvidenceJobs, 'test:codeql', 'test:npm-package'];
 export const systemEvidenceStages = [
   'gitlab-upgrade-migrated-data',
   'gitlab-upgrade-registry-ci',
@@ -118,12 +120,14 @@ export async function verifySystemEvidence(
     request = row(input.request),
     environment = row(input.environments),
     repository = row(input.repository),
-    beta = kind === 'beta';
+    beta = kind === 'beta',
+    betaMergeRequest = beta && positive(binding.mrIid),
+    monorepo = beta && environment.managementMode === 'system-monorepo';
   accepted(
     beta
       ? binding.version === 2 &&
           isMonorepoSourceLayout(binding.sourceLayout) &&
-          binding.mrIid === 0 &&
+          (binding.mrIid === 0 || (betaMergeRequest && monorepo)) &&
           request.kind === 'beta' &&
           ['deploy', 'stop'].includes(text(request.action))
       : binding.version === 1 &&
@@ -166,9 +170,21 @@ export async function verifySystemEvidence(
   accepted(
     repository.id === binding.wizardProjectId &&
       repository.path === binding.wizardProjectPath &&
-      repository.namespaceId === binding.namespaceId &&
+      positive(repository.namespaceId) &&
+      (monorepo || repository.namespaceId === binding.namespaceId) &&
       repository.defaultBranch === binding.wizardDefaultBranch,
   );
+
+  if (monorepo) {
+    const source = row(environment.systemSource);
+    accepted(
+      source.id === binding.projectId &&
+        source.path === binding.projectPath &&
+        source.namespaceId === binding.namespaceId &&
+        source.defaultBranch === binding.defaultBranch,
+    );
+  }
+
   const id = binding.projectId,
     prefix = `projects/${id}/`,
     project = row(await reader.get(`projects/${id}`));
@@ -199,9 +215,13 @@ export async function verifySystemEvidence(
   accepted(
     pipeline.id === binding.pipelineId &&
       pipeline.sha === binding.sourceCommit &&
-      (beta
-        ? ['merge_request_event', 'push', 'web'].includes(text(pipeline.source))
-        : pipeline.source === 'merge_request_event') &&
+      (betaMergeRequest
+        ? pipeline.source === 'merge_request_event' &&
+          pipeline.ref === `refs/merge-requests/${binding.mrIid}/head`
+        : beta
+          ? ['push', 'web'].includes(text(pipeline.source)) &&
+            pipeline.ref === binding.defaultBranch
+          : pipeline.source === 'merge_request_event') &&
       (pipeline.project_id === undefined || pipeline.project_id === id),
   );
   accepted(
@@ -212,14 +232,50 @@ export async function verifySystemEvidence(
       job.allow_failure === true,
   );
 
-  if (!beta) {
+  if (betaMergeRequest) {
+    accepted(
+      positive(request.startedAt) &&
+        Date.parse(text(job.started_at)) === request.startedAt &&
+        Array.isArray(job.tag_list) &&
+        job.tag_list.length === 1 &&
+        job.tag_list[0] === 'wizard-beta-client' &&
+        (job.source === undefined || job.source === 'merge_request_event'),
+    );
+    await verifyManualBetaJob(reader, prefix, text(binding.sourceCommit), text(job.name));
+  }
+
+  if (!beta || betaMergeRequest) {
     const mr = row(await reader.get(prefix + 'merge_requests/' + binding.mrIid));
     accepted(
       mr.iid === binding.mrIid &&
         mr.source_project_id === id &&
         mr.target_project_id === id &&
-        mr.target_branch === binding.defaultBranch,
+        (betaMergeRequest || mr.target_branch === binding.defaultBranch),
     );
+
+    if (betaMergeRequest) {
+      const user = row(job.user);
+      accepted(positive(user.id) && user.state === 'active');
+      const member = row(await reader.get(prefix + 'members/all/' + user.id));
+      accepted(
+        member.id === user.id &&
+          member.state === 'active' &&
+          (member.access_level === 40 || member.access_level === 50),
+      );
+
+      if (request.action === 'deploy') {
+        const head = row(mr.head_pipeline);
+        accepted(
+          mr.state === 'opened' &&
+            mr.target_branch === binding.defaultBranch &&
+            mr.sha === binding.sourceCommit &&
+            head.id === pipeline.id &&
+            head.sha === pipeline.sha &&
+            head.ref === pipeline.ref &&
+            head.project_id === id,
+        );
+      }
+    }
   }
 
   // Cleanup must work after artifacts expire or a historical MR advances/closes.
@@ -233,7 +289,7 @@ export async function verifySystemEvidence(
     prefix + 'pipelines/' + binding.pipelineId + '/jobs?per_page=100&include_retried=false',
   );
   accepted(new Set(jobs.map((value) => value.id)).size === jobs.length);
-  for (const name of systemEvidenceJobs) {
+  for (const name of betaMergeRequest ? mergeRequestEvidenceJobs : systemEvidenceJobs) {
     const selected = jobs.filter((value) => value.name === name);
     accepted(
       selected.length === 1 &&

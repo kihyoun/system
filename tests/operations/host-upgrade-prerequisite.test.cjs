@@ -13,7 +13,7 @@ test('database transition declares native prerequisite without preservation clai
 test('current release has one explicitly tested direct predecessor and preserves historical edges',()=>{
  const graph=require('../../infrastructure/releases/upgrade-paths.json');validateUpgradeGraph(graph);
  const current=fs.readFileSync(path.join(__dirname,'../../VERSION'),'utf8').trim();
- assert.equal(current,'2.1.1');
+ assert.equal(current,'2.2.0');
  assert.equal(require('../../apps/bootstrapper/package.json').version,current);
  assert.equal(require('../../apps/bootstrapper/package-lock.json').version,current);
  assert.equal(require('../../apps/bootstrapper/package-lock.json').packages[''].version,current);
@@ -22,11 +22,14 @@ test('current release has one explicitly tested direct predecessor and preserves
  assert.equal(historical.databaseMigration,true);assert.equal(historical.requiredStage,'public-release-upgrade-1-2-0-to-2-0-1');
  const firstGuided=graph.transitions.find(e=>e.from==='2.0.1'&&e.to==='2.1.0');
  assert.deepEqual(firstGuided,{...graph.transitions[0],from:'2.0.1',to:'2.1.0',requiredStage:'public-release-upgrade-2-0-1-to-2-1-0'});
- assert.deepEqual(incoming[0],{...firstGuided,from:'2.1.0',to:current,requiredStage:'public-release-upgrade-2-1-0-to-2-1-1'});
- assert.deepEqual(upgradePath(graph,'1.2.0',current).transitions,[historical,firstGuided,...incoming]);
- assert.deepEqual(upgradePath(graph,'2.0.1',current).transitions,[firstGuided,...incoming]);
- assert.deepEqual(upgradePath(graph,'2.1.0',current).transitions,incoming);
- assert.deepEqual(upgradePath(graph,'1.1.3',current).transitions.map(e=>e.to),['1.2.0','2.0.1','2.1.0',current]);
+ const patchGuided=graph.transitions.find(e=>e.from==='2.1.0'&&e.to==='2.1.1');
+ assert.deepEqual(patchGuided,{...firstGuided,from:'2.1.0',to:'2.1.1',requiredStage:'public-release-upgrade-2-1-0-to-2-1-1'});
+ assert.deepEqual(incoming[0],{...patchGuided,from:'2.1.1',to:current,requiredStage:'public-release-upgrade-2-1-1-to-2-2-0'});
+ assert.deepEqual(upgradePath(graph,'1.2.0',current).transitions,[historical,firstGuided,patchGuided,...incoming]);
+ assert.deepEqual(upgradePath(graph,'2.0.1',current).transitions,[firstGuided,patchGuided,...incoming]);
+ assert.deepEqual(upgradePath(graph,'2.1.0',current).transitions,[patchGuided,...incoming]);
+ assert.deepEqual(upgradePath(graph,'2.1.1',current).transitions,incoming);
+ assert.deepEqual(upgradePath(graph,'1.1.3',current).transitions.map(e=>e.to),['1.2.0','2.0.1','2.1.0','2.1.1',current]);
  assert.equal(upgradePath(graph,'2.0.0',current).status,'unsupported');
  assert.equal(releaseLayout('1.2.0'),'historical');assert.equal(releaseLayout('2.0.0'),'native');
  assert.equal(releaseLayout(current),'native');assert.equal(releaseLayout('2.0.2'),undefined);

@@ -75,7 +75,7 @@ describe('Offline migration guide', () => {
   it('distinguishes same release, unsupported downgrade and unknown source', () => {
     render(<MigrationGuide />);
     const source = screen.getByRole('combobox', { name: 'Installed version' });
-    fireEvent.change(source, { target: { value: '2.1.1' } });
+    fireEvent.change(source, { target: { value: '2.2.0' } });
     expect(screen.getAllByRole('status')[0]).toHaveTextContent('No release upgrade is necessary');
     fireEvent.change(screen.getByRole('combobox', { name: 'Target version' }), {
       target: { value: '1.1.3' },
@@ -105,8 +105,9 @@ describe('Offline migration guide', () => {
       '1.2.0 → 2.0.1',
       '2.0.1 → 2.1.0',
       '2.1.0 → 2.1.1',
+      '2.1.1 → 2.2.0',
     ]);
-    expect(screen.getAllByRole('heading', { level: 4 })).toHaveLength(24);
+    expect(screen.getAllByRole('heading', { level: 4 })).toHaveLength(30);
     const examples = document.querySelectorAll('pre');
     expect(examples[0]).toHaveTextContent('python3 bootstrapper/upgrade-release.py');
     expect(examples[0]).toHaveTextContent('--target 1.2.0');
@@ -130,6 +131,30 @@ describe('Offline migration guide', () => {
     expect(screen.getAllByRole('checkbox')).toHaveLength(6);
   });
 
+  it('displays the guided paired upgrade and recovery for 2.1.1 → 2.2.0', () => {
+    render(<MigrationGuide />);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Installed version' }), {
+      target: { value: '2.1.1' },
+    });
+    expect(screen.getAllByRole('status')[0]).toHaveTextContent('Supported transition');
+    expect(screen.getByRole('heading', { level: 3, name: '2.1.1 → 2.2.0' })).toBeVisible();
+    expect(
+      screen.getByText('This transition preserves the selected service and database images.'),
+    ).toBeVisible();
+    const [preflight, apply, status, recover] = document.querySelectorAll('pre');
+    expect(preflight).toHaveTextContent('system-bootstrapper upgrade guided');
+    expect(preflight).toHaveTextContent('--target 2.2.0');
+    expect(preflight).toHaveTextContent('/guided-upgrades/to-2-2-0');
+    expect(preflight).toHaveTextContent('--backup-file /mnt/backup/configuration-before-2.2.0.zip');
+    expect(preflight).toHaveTextContent(
+      '--post-backup-file /mnt/backup/configuration-after-2.2.0.zip',
+    );
+    expect(preflight).not.toHaveTextContent('--gitlab-checkpoint');
+    expect(apply).toHaveTextContent('--operation apply');
+    expect(status).toHaveTextContent('--operation status');
+    expect(recover).toHaveTextContent('--operation recover-paired');
+  });
+
   for (const [locale, source, target, supported] of [
     ['de', 'Installierte Version', 'Zielversion', 'Unterstützter Übergang'],
     ['ko', '설치된 버전', '대상 버전', '지원되는 전환'],
@@ -144,7 +169,7 @@ describe('Offline migration guide', () => {
       fireEvent.change(screen.getByRole('combobox', { name: source }), {
         target: { value: '1.2.0' },
       });
-      expect(screen.getByRole('combobox', { name: target })).toHaveValue('2.1.1');
+      expect(screen.getByRole('combobox', { name: target })).toHaveValue('2.2.0');
       expect(screen.getAllByRole('status')[0]).toHaveTextContent(supported);
       expect(screen.getByRole('alert')).toHaveTextContent('GitLab 19.5.3 → 19.6.1');
       expect(document.querySelector('pre')).toHaveTextContent('--gitlab-checkpoint');

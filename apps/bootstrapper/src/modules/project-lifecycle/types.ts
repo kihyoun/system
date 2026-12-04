@@ -1,3 +1,5 @@
+import type { BetaBinding } from './systemBetaBinding';
+
 export type EnvironmentKind = 'review' | 'beta';
 export interface DeploymentRequest {
   action: 'deploy' | 'stop';
@@ -9,6 +11,7 @@ export interface DeploymentRequest {
   mrIid: number;
   operation: string;
   delivery?: 'system';
+  startedAt?: number;
 }
 export interface DeploymentRecord extends DeploymentRequest {
   host: string;
@@ -21,6 +24,11 @@ export interface DeploymentRecord extends DeploymentRequest {
   routeHash?: string;
   cleanupComplete?: boolean;
   routeRemoved?: boolean;
+  systemBetaBinding?: BetaBinding;
+}
+export interface MergeRequestJobOrder {
+  startedAt: number;
+  jobId: number;
 }
 export interface DeploymentSlot {
   pending?: DeploymentRecord | null;
@@ -29,6 +37,7 @@ export interface DeploymentSlot {
   retired?: DeploymentRecord[];
   lastPipelineId?: number;
   stoppedThroughPipelineId?: number;
+  lastMergeRequestJob?: MergeRequestJobOrder;
 }
 export interface EnvironmentSetting {
   host: string;
@@ -44,6 +53,7 @@ export interface DeploymentPort {
   request: DeploymentRequest;
   setting: EnvironmentSetting;
   environment: { deployments: Partial<Record<EnvironmentKind, DeploymentSlot>> };
+  systemBetaBinding?: BetaBinding;
   cleanupDeadline?: number;
   save(
     deployments: Partial<Record<EnvironmentKind, DeploymentSlot>>,
@@ -53,6 +63,7 @@ export interface DeploymentPort {
   writeFragment(kind: EnvironmentKind, value: string | null): void;
   reload(cleanup?: boolean): Promise<void>;
   health(value: DeploymentRecord, options?: { once?: boolean }): Promise<boolean>;
+  verify?(): Promise<unknown>;
   owned(value: DeploymentRecord): Promise<Inspection | null>;
   inspected(name: string, type: 'network'): Promise<unknown>;
   remove(value: DeploymentRecord, cleanup?: boolean): Promise<void>;

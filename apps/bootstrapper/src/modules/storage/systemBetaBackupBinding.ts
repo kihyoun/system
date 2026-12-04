@@ -5,7 +5,7 @@ import {
   canonicalWizardReceipt,
   systemBetaBindingEntry,
 } from '../project-lifecycle/canonicalWizardReceipt';
-import { validate } from '../project-lifecycle/systemBetaBinding';
+import { validateDefaultBranchBinding } from '../project-lifecycle/systemBetaBinding';
 import { readRecordFile, sha256, validDigest } from './backupRecord';
 import { requireValue, StorageError } from './types';
 
@@ -91,7 +91,7 @@ export function verifySystemBetaBackupBinding(value: unknown, wizard: Buffer | u
       invalidBinding,
     );
     const receipt = canonicalWizardReceipt(wizard.toString('utf8'));
-    const selected = validate(binding, { receipt });
+    const selected = validateDefaultBranchBinding(binding, { receipt });
     requireValue(
       /^[a-f0-9]{48}$/.test(selected.operation) &&
         /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/.test(selected.wizardProjectPath) &&

@@ -26,7 +26,7 @@ export async function applicationCommand(command: string, args: string[]): Promi
       }
 
       const { runningControllerVersion } = await import('../common/runtime/controllerVersion.js');
-      process.stdout.write(JSON.stringify({ version: runningControllerVersion() }) + '\n');
+      process.stdout.write(JSON.stringify({ version: await runningControllerVersion() }) + '\n');
       return true;
     }
     case 'cleanup': {

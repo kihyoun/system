@@ -221,19 +221,20 @@ resources.
 
 ### Guided native upgrade
 
-The direct predecessor for 2.1.1 is the published 2.1.0 release. Use the
-[2.1.1 staging procedure](../Prepare-Host.md#stage-211-while-210-is-running)
+The direct predecessor for 2.2.0 is the published 2.1.1 release. Use the
+[2.2.0 staging procedure](../Prepare-Host.md#stage-220-while-211-is-running)
 to verify the target CLI and checkout while the installed Controller and
 Wizard continue to run. The planned transition replaces the two images
 together and preserves the selected GitLab and Runner images. The target
 must supply its accepted predecessor evidence before planning.
 
-For the historical 2.0.1 to 2.1.0 transition, follow the
-[2.1.0 staging procedure](../Prepare-Host.md#stage-210-while-201-is-running).
-Use the staged `A_NODE`, `TARGET_CLI`, and `TARGET_CHECKOUT` for either
-transition. Set `TARGET_VERSION` to 2.1.0 in the examples below for the
-historical path. Installations on 1.2.0 must complete the published 2.0.1
-transition first. An installation on 2.0.0 has no declared path to 2.1.0.
+For earlier transitions, use the corresponding staging procedure for
+[2.1.1](../Prepare-Host.md#stage-211-while-210-is-running) or
+[2.1.0](../Prepare-Host.md#stage-210-while-201-is-running).
+Use the staged `A_NODE`, `TARGET_CLI` and `TARGET_CHECKOUT` for each step.
+Set `TARGET_VERSION` to the target of that step. Installations on 1.2.0 must
+complete the published 2.0.1 transition first. An installation on 2.0.0 has no
+declared path to these releases.
 
 The guide resolves the published release and recovery evidence, plans any
 declared GitLab prerequisite, and records the exact inputs in a private directory under
@@ -241,7 +242,7 @@ declared GitLab prerequisite, and records the exact inputs in a private director
 configured Seed filesystem and reserve a maintenance window.
 
 ```sh
-TARGET_VERSION=2.1.1
+TARGET_VERSION=2.2.0
 "$A_NODE" "$TARGET_CLI" upgrade guided \
   --checkout "$TARGET_CHECKOUT" --persistence-env /etc/system-bootstrapper/persistence.env \
   --plan-dir "/var/lib/system-bootstrapper/platform/recovery/guided-upgrades/to-$TARGET_VERSION" \
@@ -281,7 +282,7 @@ credential can be issued. If the guide stopped before producing a plan, inspect
 its retained directory and select a new directory for a fresh plan.
 
 Use `--operation recover-paired` with the approved plan hash to restore the
-previous Controller and Wizard. For 2.1.0 to 2.1.1 this is the platform rollback.
+previous Controller and Wizard. For 2.1.1 to 2.2.0 this is the platform rollback.
 For a path that separately migrated GitLab, settle the paired boundary first.
 Then use `--operation recover-gitlab` with the approved plan hash and
 `--confirm-checkpoint CHECKPOINT_SHA256` to apply the independently verified

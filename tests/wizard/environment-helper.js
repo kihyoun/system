@@ -11,17 +11,19 @@ const request = (pipelineId = 10, jobId = 20, mrIid = 1, action = 'deploy', kind
 const setting = {enabled: true, host: 'review.example.test', domainMode: 2,
   ssl: '/ssl/live/reviews/fullchain.pem', sslKey: '/ssl/live/reviews/privkey.pem'};
 class Fixture extends Runtime {
-  constructor() {
-    super(request(), {root: fs.mkdtempSync(path.join(os.tmpdir(), 'wizard-environment-fixture-'))});
+  constructor(initial = request()) {
+    super(initial, {root: fs.mkdtempSync(path.join(os.tmpdir(), 'wizard-environment-fixture-'))});
     this.context = {contentHash: 'fixture'};
     this.environment = {deployments: {}}; this.setting = setting;
     this.containers = new Map(); this.networks = new Map(); this.events = []; this.reloads = 0; this.saves = 0;
     this.unhealthy = false;
+    this.served = {};
   }
   async save(deployments) {
     this.saves++;
     if (this.saves === this.failSave) throw new Error('simulated CAS conflict');
-    this.events.push('save:' + (deployments.review?.active?.generation || '-') + ':' + !!deployments.review?.pending);
+    const slot = deployments[this.request.kind];
+    this.events.push('save:' + (slot?.active?.generation || '-') + ':' + !!slot?.pending);
     this.environment.deployments = JSON.parse(JSON.stringify(deployments));
   }
   async inspected(name, type = 'container') { return (type === 'network' ? this.networks : this.containers).get(name) || null; }
@@ -29,9 +31,12 @@ class Fixture extends Runtime {
     this.events.push(args[0] + ':' + args.join(' '));
     if (args[0] === 'image') return 'local-image';
     if (args[0] === 'run') {
-      const value = this.environment.deployments.review.pending;
-      this.containers.set(value.containerName, {labels: state.labels(value), running: true,
-        networks: {[value.networkName]: {IPAddress: '172.28.0.2'}}});
+      const value = this.slot().pending;
+      assert.equal(args[args.indexOf('--name') + 1], value.containerName);
+      assert.equal(args[args.indexOf('--network') + 1], value.networkName);
+      assert.equal(args.at(-1), value.imageRef);
+      this.containers.set(value.containerName, {labels: this.commandLabels(args), running: true,
+        networks: {[value.networkName]: {IPAddress: this.nextAddress || '172.28.0.2'}}});
       this.networks.get(value.networkName).containers[value.containerName] = {};
       return 'owned-id';
     }
@@ -42,23 +47,129 @@ class Fixture extends Runtime {
       return '';
     }
     if (args[0] === 'network' && args[1] === 'create') {
-      const value = this.environment.deployments.review.pending;
-      const labels = {...state.labels(value)}; delete labels['system.wizard.environments.generation'];
-      this.networks.set(value.networkName, {labels, containers: {}}); return '';
+      const value = this.slot().pending;
+      assert.equal(args.at(-1), value.networkName);
+      this.networks.set(value.networkName, {labels: this.commandLabels(args), containers: {}}); return '';
     }
     if (args[0] === 'network' && args[1] === 'rm') { this.networks.delete(args[2]); return ''; }
     throw new Error('Unexpected simulated command');
   }
-  async health() { return !this.unhealthy; }
+  commandLabels(args) {
+    return Object.fromEntries(args.flatMap((arg, index) => arg === '--label' ? [args[index + 1].split('=')] : []));
+  }
+  async health(value) {
+    assert(await this.owned(value), 'Readiness must inspect the owned candidate');
+    this.events.push('health:' + value.generation);
+    return !this.unhealthy;
+  }
   async reload() {
     this.events.push('reload'); this.reloads++;
     if (this.reloads === this.failReload) throw new Error('simulated nginx error');
+    this.served[this.request.kind] = this.readFragment(this.request.kind);
   }
-  slot() { return this.environment.deployments.review || {}; }
+  slot() { return this.environment.deployments[this.request.kind] || {}; }
   destroy() { fs.rmSync(this.root, {recursive: true, force: true}); }
 }
 async function rejects(fn, pattern) { await assert.rejects(fn, pattern); }
+
+async function checkMergeRequestBetaLifecycle() {
+  const betaRequest = (pipelineId, jobId, mrIid, startedAt, commit, action = 'deploy') => ({
+    ...request(pipelineId, jobId, mrIid, action, 'beta'),
+    delivery: 'system',
+    startedAt,
+    sourceCommit: commit.repeat(40),
+  });
+  const betaImage = digit => 'registry.example.test/team/system/successor-wizard@sha256:' + digit.repeat(64);
+  const first = betaRequest(33, 38, 9, 1000, 'd');
+  const second = betaRequest(24, 28, 8, 2000, 'e');
+  const failed = betaRequest(43, 48, 10, 3000, 'f');
+  const superseded = betaRequest(53, 58, 11, 3500, 'c');
+  const fixture = new Fixture(first);
+  fixture.setting = {...setting, host: 'beta.example.test'};
+  fixture.verify = async () => {
+    fixture.events.push('verify:' + fixture.request.jobId);
+    if (fixture.request === superseded) {
+      throw new Error('Merge request head advanced during candidate startup.');
+    }
+  };
+  const deploy = (selected, imageRef, address) => {
+    fixture.request = selected;
+    fixture.systemBetaBinding = {wizardImageRef: imageRef, mrIid: selected.mrIid, pipelineId: selected.pipelineId};
+    fixture.nextAddress = address;
+    return fixture.deploy(fixture.slot(), imageRef);
+  };
+
+  try {
+    await deploy(first, betaImage('1'), '172.28.0.2');
+    const firstOwner = fixture.slot().active;
+    assert(fixture.served.beta.includes('http://172.28.0.2:80'));
+    assert.equal(firstOwner.systemBetaBinding.wizardImageRef, betaImage('1'));
+    fixture.events.length = 0;
+
+    await deploy(second, betaImage('2'), '172.28.1.2');
+    const secondOwner = fixture.slot().active;
+    const ordered = [
+      'health:' + secondOwner.generation,
+      'verify:' + second.jobId,
+      'reload',
+      'save:' + secondOwner.generation + ':false',
+      'rm:rm -f ' + firstOwner.containerName,
+      'network:network rm ' + firstOwner.networkName,
+    ];
+    for (const [step, event] of ordered.entries()) {
+      const currentIndex = fixture.events.indexOf(event);
+      assert(currentIndex >= 0, `Expected ${event}`);
+      if (step > 0) {
+        assert(currentIndex > fixture.events.indexOf(ordered[step - 1]), `Expected ${event} after ${ordered[step - 1]}`);
+      }
+    }
+    assert.equal(secondOwner.pipelineId, 24, 'A later Play uses the approved candidate even from an older pipeline');
+    assert.equal(secondOwner.mrIid, 8);
+    assert.deepEqual([...fixture.containers.keys()], [secondOwner.containerName]);
+    assert.deepEqual([...fixture.networks.keys()], [secondOwner.networkName]);
+    const secondRoute = fixture.served.beta;
+    assert(secondRoute.includes('http://172.28.1.2:80'));
+
+    fixture.request = {...first, action: 'stop', startedAt: 2500};
+    fixture.events.length = 0;
+    await rejects(() => fixture.stop(fixture.slot()), /Stale stop/);
+    assert.deepEqual(fixture.events, []);
+    assert.equal(fixture.served.beta, secondRoute);
+
+    fixture.unhealthy = true;
+    await rejects(() => deploy(failed, betaImage('3'), '172.28.2.2'), /Candidate did not become healthy/);
+    assert(!fixture.events.includes('reload'), 'Failed readiness must not switch the live route');
+    assert.equal(fixture.served.beta, secondRoute);
+    assert.deepEqual(fixture.slot().active, secondOwner);
+    assert.equal(fixture.slot().pending, null);
+    assert.deepEqual([...fixture.containers.keys()], [secondOwner.containerName]);
+    assert.deepEqual([...fixture.networks.keys()], [secondOwner.networkName]);
+
+    fixture.unhealthy = false;
+    fixture.events.length = 0;
+    await rejects(() => deploy(superseded, betaImage('4'), '172.28.3.2'), /head advanced/);
+    assert(fixture.events.includes('health:p53-j58'));
+    assert(fixture.events.includes('verify:' + superseded.jobId));
+    assert(!fixture.events.includes('reload'), 'A changed MR head must not switch the live route');
+    assert.equal(fixture.served.beta, secondRoute);
+    assert.deepEqual([...fixture.containers.keys()], [secondOwner.containerName]);
+    assert.deepEqual([...fixture.networks.keys()], [secondOwner.networkName]);
+
+    fixture.request = {...second, action: 'stop', startedAt: 4000};
+    await fixture.stop(fixture.slot());
+    assert.equal(fixture.slot().active, null);
+    assert.equal(fixture.slot().tombstone.mrIid, second.mrIid);
+    assert(fixture.served.beta.includes('return 410;'));
+    assert.equal(fixture.containers.size, 0);
+    assert.equal(fixture.networks.size, 0);
+    console.log('MR Beta lifecycle: readiness, cross-MR replacement, ordered cleanup, stale Stop and failed candidate rollback passed.');
+  } finally {
+    fixture.destroy();
+  }
+}
+
 (async () => {
+  await checkMergeRequestBetaLifecycle();
   const {EnvironmentProcess} = require('../../apps/bootstrapper/dist/modules/project-lifecycle/environmentProcess');
   const calls=[];
   const transport=new EnvironmentProcess({run:async(binary,args,options)=>{

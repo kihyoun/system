@@ -37,7 +37,7 @@ export function decoded(value: unknown): Buffer {
   accepted(bytes.toString('base64') === source);
   return bytes;
 }
-export async function pages(reader: EvidenceReader, route: string) {
+export async function pages(reader: Pick<EvidenceReader, 'get'>, route: string) {
   const result: EvidenceRow[] = [];
   for (let page = 1; page <= 100; page++) {
     const values = rows(await reader.get(route + (page === 1 ? '' : '&page=' + page)));

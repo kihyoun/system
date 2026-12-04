@@ -79,6 +79,7 @@ export function installMiddleware(app: NestExpressApplication, runtime: RuntimeS
     const localProjectRead =
       req.method === 'GET' &&
       (req.path === '/projects/wizard/preview-setup' ||
+        /^\/projects\/wizard\/beta-jobs\/(?:deploy|stop)$/.test(req.path) ||
         /^\/projects\/jobs\/[a-zA-Z0-9_-]{1,128}$/.test(req.path));
     // Only the same running job can reach its existing settings/preview dedup.
     const ownEnvironmentRequest =
