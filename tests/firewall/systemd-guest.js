@@ -56,6 +56,11 @@ const milestones = {
   second: ['second-boot-started', 'reboot-services-ready', 'reboot-history-and-native-unban-verified'],
 };
 const proofFormat = 'system-firewall-host-reboot-v1';
+const diskReceiptUnavailable = 'firewall-native-host-disk-receipt-unavailable';
+const diskReceiptInvalid = 'firewall-native-host-disk-receipt-invalid';
+const validatorUnavailable = 'firewall-native-host-receipt-validator-unavailable';
+const finalSecondMilestone = milestones.second.at(-1);
+const processOutcomes = ['nonzero-exit', 'signal', 'output-limit', 'process-error'];
 
 const failureCode = (phase, outcome, milestone, operation) =>
   'firewall-native-host-' + phase + '-boot-' + outcome + '-after-' + milestone + (operation ? '-during-' + operation : '');
@@ -67,7 +72,9 @@ const bootFailureCodes = Object.freeze(Object.fromEntries(
       ...(operationsByMilestone[phase][marker]?.operations ?? [])
         .map(operation => failureCode(phase, outcome, marker, operation)),
     ])),
-  ).map(code => [failureLine(code), code]),
+  ).concat(diskReceiptUnavailable, diskReceiptInvalid, validatorUnavailable,
+    processOutcomes.map(outcome => failureCode('second', outcome, finalSecondMilestone)))
+    .map(code => [failureLine(code), code]),
 ));
 
 function selected(name, kind = 'file') {
@@ -81,6 +88,58 @@ function selected(name, kind = 'file') {
 
 function native(binary, args, options = {}) {
   return execFileSync(binary, args, { encoding: 'utf8', timeout: 120_000, maxBuffer: 1024 ** 2, ...options });
+}
+
+class DiskReceiptFailure extends Error {
+  constructor(code) {
+    super(code);
+    this.exitCode = 1;
+  }
+}
+
+function readGuestFile(disk, guestFile) {
+  // debugfs opens the private, stopped VM's filesystem read-only. Keep its diagnostics private.
+  return native('debugfs', ['-R', 'cat ' + guestFile, disk], {
+    timeout: 5000, maxBuffer: 128 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function receiptValidator() {
+  try {
+    const { firewallHostReceipt } = require('../../apps/bootstrapper/dist/modules/firewall/proof');
+    if (typeof firewallHostReceipt === 'function') return firewallHostReceipt;
+  } catch {
+    // Missing verifier dependencies are reported without a private stack trace.
+  }
+  throw new DiskReceiptFailure(validatorUnavailable);
+}
+
+function readDiskBootProof(disk, guestToken, readFile = readGuestFile) {
+  function record(filename) {
+    let bytes;
+    try {
+      bytes = readFile(disk, guestState + '/' + filename);
+    } catch {
+      throw new DiskReceiptFailure(diskReceiptUnavailable);
+    }
+    if (typeof bytes !== 'string' || !bytes.trim()) throw new DiskReceiptFailure(diskReceiptUnavailable);
+    try {
+      return JSON.parse(bytes);
+    } catch {
+      throw new DiskReceiptFailure(diskReceiptInvalid);
+    }
+  }
+  const before = record('verified-before-reboot.json');
+  const after = record('verified-after-reboot.json');
+  const bootId = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+  if (typeof guestToken !== 'string' || !/^system-firewall-[a-f0-9]{32}$/.test(guestToken) ||
+    after?.guestToken !== guestToken || !bootId(before?.bootId) || after.firstBootId !== before.bootId ||
+    !bootId(after.secondBootId) || after.secondBootId === before.bootId) {
+    throw new DiskReceiptFailure(diskReceiptInvalid);
+  }
+  const verified = receiptValidator()(after.proof);
+  if (!verified) throw new DiskReceiptFailure(diskReceiptInvalid);
+  return JSON.stringify(verified);
 }
 
 function guestPath(rootfs, filename) {
@@ -225,7 +284,7 @@ function bootProof(phase, result) {
   throw new BootFailure(phase, result, progress);
 }
 
-async function runBootProcess(phase, binary, args, { cwd, env, deadline, idleMs, signal, onProgress }) {
+async function runBootProcess(phase, binary, args, { cwd, env, deadline, idleMs, signal, onProgress, completedProof }) {
   const { ManagedChildProcess } = require('../../apps/bootstrapper/dist/common/runtime/managedChild');
   const remaining = Math.ceil(deadline - performance.now());
   const progress = { index: -1 };
@@ -261,13 +320,17 @@ async function runBootProcess(phase, binary, args, { cwd, env, deadline, idleMs,
     if (cause.failureKind === 'timeout') outcome = 'budget-exhausted';
     if (cause.failureKind === 'cancelled') outcome = cancellation.reason === idleReason ? 'timeout' : 'canceled';
     if (typeof cause.terminationConfirmed === 'function' && !cause.terminationConfirmed()) outcome = 'termination-unconfirmed';
+    if (completedProof && outcome === 'failed' && milestones.second[progress.index] === finalSecondMilestone) {
+      outcome = processOutcomes.includes(cause.failureKind) ? cause.failureKind : 'process-error';
+    }
     const result = { outcome, status: cause.status, signal: cause.signal };
-    if (outcome !== 'failed') result.error = cause;
+    if (outcome !== 'failed' && !processOutcomes.includes(outcome)) result.error = cause;
     throw new BootFailure(phase, result, progress);
   } finally {
     clearTimeout(timer);
   }
-  return bootProof(phase, { status: 0, stdout: output });
+  // Read durable evidence only after the native process has exited successfully and drained.
+  return completedProof ? completedProof() : bootProof(phase, { status: 0, stdout: output });
 }
 
 function boot(input, disk, nonce, phase, deadline, signal) {
@@ -282,6 +345,7 @@ function boot(input, disk, nonce, phase, deadline, signal) {
     '-drive', 'file=' + disk + ',format=raw,if=virtio',
   ], {
     cwd: path.dirname(disk), signal, deadline, idleMs: bootIdleMs[phase],
+    ...(phase === 'second' && { completedProof: () => readDiskBootProof(disk, nonce) }),
     onProgress: marker => console.error('firewall-guest verified ' + phase + ' ' + marker +
       ' after ' + Math.round(performance.now() - started) + 'ms'),
     env: {
@@ -293,6 +357,7 @@ function boot(input, disk, nonce, phase, deadline, signal) {
 
 async function run() {
   assert.equal(process.env.SYSTEM_TEST_ISOLATED, '1', 'Select isolated guest verification explicitly');
+  receiptValidator();
   const accelerator = process.env.SYSTEM_TEST_GUEST_ACCELERATOR || 'tcg';
   assert(['tcg', 'kvm'].includes(accelerator), 'Select either TCG or KVM for the verifier');
   const input = {
@@ -352,10 +417,10 @@ async function run() {
 
 if (require.main === module) {
   run().catch(error => {
-    if (!(error instanceof BootFailure)) throw error;
+    if (!(error instanceof BootFailure || error instanceof DiskReceiptFailure)) throw error;
     console.error(failureLine(error.message));
     process.exitCode = error.exitCode;
   });
 }
 
-module.exports = { bootProof, bootFailureCodes, runBootProcess };
+module.exports = { bootProof, bootFailureCodes, readDiskBootProof, runBootProcess };

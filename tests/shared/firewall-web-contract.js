@@ -719,6 +719,76 @@ const guestBootReceipt = { format: 'system-firewall-host-reboot-v1', freshSshGua
   successorRuntime: true, rejectedRuntimeRolledBack: true, restarted: true, rebooted: true, originalBanExpiry: true,
   whitelistPreserved: true, permittedHealth: true, timerContention: true };
 
+test('guest disk reboot proof binds the receipt to both boots and returns only verified fields', () => {
+  const { readDiskBootProof } = require('../firewall/systemd-guest');
+  const disk = '/private-fixture/guest.ext4';
+  const guestToken = 'system-firewall-' + 'a'.repeat(32);
+  const firstBootId = 'c5fb260f-354c-4c36-ab52-b7fcfdb2e846';
+  const secondBootId = '1caeff64-35c0-40cf-9cf1-1dc32df6635c';
+  const state = '/var/lib/system-bootstrapper/firewall-fixture/';
+  const files = new Map([
+    [state + 'verified-before-reboot.json', { bootId: firstBootId, private: 'prior guest state' }],
+    [state + 'verified-after-reboot.json', {
+      guestToken, firstBootId, secondBootId, private: 'later guest state',
+      proof: { ...guestBootReceipt, private: 'untrusted receipt extension' },
+    }],
+  ]);
+  const reads = [];
+  const result = readDiskBootProof(disk, guestToken, (source, absoluteGuestPath) => {
+    assert.equal(source, disk);
+    assert(files.has(absoluteGuestPath));
+    reads.push(absoluteGuestPath);
+    return JSON.stringify(files.get(absoluteGuestPath)) + '\n';
+  });
+  assert.deepEqual(reads.sort(), [...files.keys()].sort());
+  assert.equal(result, JSON.stringify(guestBootReceipt));
+});
+
+test('guest disk reboot proof rejects missing, stale and invalid evidence without leaking guest data', () => {
+  const { inspect } = require('node:util');
+  const { readDiskBootProof } = require('../firewall/systemd-guest');
+  const privateText = 'private-guest-disk-transcript';
+  const disk = '/private-fixture/' + privateText + '.ext4';
+  const guestToken = 'system-firewall-' + 'b'.repeat(32);
+  const firstBootId = '6a06fb31-182d-470e-bfa5-e23f09d2624b';
+  const secondBootId = '7349a689-9cbc-4cce-b595-386acf9f60b0';
+  const beforePath = '/var/lib/system-bootstrapper/firewall-fixture/verified-before-reboot.json';
+  const valid = { guestToken, firstBootId, secondBootId, proof: guestBootReceipt };
+  const before = JSON.stringify({ bootId: firstBootId, private: privateText });
+  const after = JSON.stringify(valid);
+  for (const [label, beforeFile, afterFile, expected] of [
+    ['missing first boot', undefined, after, 'unavailable'],
+    ['missing second boot', before, undefined, 'unavailable'],
+    ['malformed first boot', '{"private":"' + privateText, after, 'invalid'],
+    ['malformed second boot', before, '{"private":"' + privateText, 'invalid'],
+    ['missing original boot identity', JSON.stringify({ private: privateText }), after, 'invalid'],
+    ['receipt from a different guest', before, JSON.stringify({ ...valid, guestToken: 'system-firewall-' + 'c'.repeat(32) }), 'invalid'],
+    ['missing guest token', before, JSON.stringify({ ...valid, guestToken: undefined }), 'invalid'],
+    ['first boot mismatch', JSON.stringify({ bootId: secondBootId }), after, 'invalid'],
+    ['first boot is not a UUID', JSON.stringify({ bootId: privateText }), JSON.stringify({ ...valid, firstBootId: privateText }), 'invalid'],
+    ['second boot is not a UUID', before, JSON.stringify({ ...valid, secondBootId: privateText }), 'invalid'],
+    ['replayed first boot identity', before, JSON.stringify({ ...valid, secondBootId: firstBootId }), 'invalid'],
+    ['missing receipt', before, JSON.stringify({ ...valid, proof: undefined }), 'invalid'],
+    ['unverified receipt', before, JSON.stringify({ ...valid, proof: { ...guestBootReceipt, rebooted: false, privateText } }), 'invalid'],
+  ]) {
+    const readFile = (_source, absoluteGuestPath) => {
+      const file = absoluteGuestPath === beforePath ? beforeFile : afterFile;
+      if (file === undefined) {
+        throw Object.assign(new Error('missing ' + privateText), { code: 'ENOENT', path: disk });
+      }
+      return file;
+    };
+    assert.throws(() => readDiskBootProof(disk, guestToken, readFile), error => {
+      const diagnostics = inspect(error, { depth: null, showHidden: true });
+      for (const forbidden of [privateText, disk, guestToken, firstBootId, secondBootId]) {
+        assert(!diagnostics.includes(forbidden), label + ' leaked private guest data');
+      }
+      assert.equal(error.message, 'firewall-native-host-disk-receipt-' + expected);
+      return true;
+    }, label);
+  }
+});
+
 test('guest boot result requires a completed QEMU process and fully verified receipt', () => {
   const { bootProof } = require('../firewall/systemd-guest');
   const proof = guestBootReceipt;
@@ -867,6 +937,36 @@ function runBootFixture(phase, program, options, args = []) {
     cwd: __dirname, env: process.env, ...options,
   });
 }
+
+test('second boot reads durable proof only after its child exits successfully', async () => {
+  const milestone = 'reboot-history-and-native-unban-verified';
+  const receipt = JSON.stringify(guestBootReceipt);
+  const program = String.raw`
+    process.stdout.write('firewall-guest reboot-history-and-native-unban-verified at 21.00s\r\n');
+    process.exitCode = Number(process.argv[1]);
+  `;
+  const readAfterExit = exit => {
+    const calls = [];
+    const result = runBootFixture('second', program, {
+      deadline: performance.now() + 5000,
+      idleMs: 2000,
+      onProgress: marker => calls.push(marker),
+      completedProof: () => { calls.push('read-disk'); return receipt; },
+    }, [String(exit)]);
+    return { calls, result };
+  };
+
+  const failed = readAfterExit(23);
+  await assert.rejects(failed.result, {
+    message: 'firewall-native-host-second-boot-nonzero-exit-after-' + milestone,
+    exitCode: 23,
+  });
+  assert.deepEqual(failed.calls, [milestone]);
+
+  const succeeded = readAfterExit(0);
+  assert.equal(await succeeded.result, receipt);
+  assert.deepEqual(succeeded.calls, [milestone, 'read-disk']);
+});
 
 test('forward guest milestones sustain a slow boot across serial chunks', async () => {
   const idleMs = 2000;

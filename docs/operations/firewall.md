@@ -272,6 +272,14 @@ If the private uplink fails before the second boot reaches its first milestone,
 the code can append an operation to `-after-no-milestone`, for example
 `-during-uplink-create-veth` when creating the test link.
 
+After both QEMU boots exit successfully, the verifier uses `debugfs` from
+`e2fsprogs` to read the private ext4 test disk in read-only mode. It checks
+that the completion receipt matches the first boot ID and the per-run nonce,
+that the second boot ID is distinct, and that all required proof fields match
+the receipt schema. A missing or unreadable receipt reports
+`firewall-native-host-disk-receipt-unavailable`. An invalid receipt reports
+`firewall-native-host-disk-receipt-invalid`.
+
 Allocate the same runner lease used for other guest checks on that verifier. The guest has no virtual NIC,
 shared host filesystems or Docker socket. It creates its own veth link and uses
 only documentation addresses for the permitted TCP health connections.

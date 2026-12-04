@@ -13,6 +13,7 @@ const successor = '/opt/firewall-successor';
 const live = '/var/lib/system-bootstrapper/firewall-fixture';
 const state = live + '/configuration';
 const persisted = live + '/verified-before-reboot.json';
+const completed = live + '/verified-after-reboot.json';
 const persistence = live + '/persistence.env';
 const base = 'system-bootstrapper-firewall';
 const nativeSocket = '/run/system-bootstrapper-firewall/fail2ban.sock';
@@ -51,6 +52,7 @@ function requireGuest() {
   assert.equal(fs.readFileSync('/proc/1/comm', 'utf8').trim(), 'systemd');
   assert.equal(run('findmnt', ['--noheadings', '--output', 'SOURCE', '--target', '/']), '/dev/vda');
   assert.equal(fs.existsSync('/run/docker.sock'), false);
+  return nonce;
 }
 
 async function until(check, name) {
@@ -598,9 +600,14 @@ async function firstBoot() {
   systemctl('--no-block', 'reboot');
 }
 
-async function secondBoot() {
+async function secondBoot(guestToken) {
   const proof = JSON.parse(fs.readFileSync(persisted));
-  assert.notEqual(fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(), proof.bootId);
+  const firstBootId = proof.bootId;
+  const secondBootId = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  const bootId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  assert.match(firstBootId, bootId);
+  assert.match(secondBootId, bootId);
+  assert.notEqual(secondBootId, firstBootId);
   assert.equal(fs.existsSync(previous), false);
   assert.equal(proof.timerContention, true);
   assert.equal(property('sockets.target', 'ActiveState'), 'active');
@@ -641,10 +648,29 @@ async function secondBoot() {
   await control(successor);
   await verifyUnban(proof);
   milestone('reboot-history-and-native-unban-verified');
-  console.log('\n' + JSON.stringify({ format: 'system-firewall-host-reboot-v1', freshSshGuard: true,
+  const receipt = { format: 'system-firewall-host-reboot-v1', freshSshGuard: true,
     nativeUfw: true, nativeFail2Ban: true, successorRuntime: true, rejectedRuntimeRolledBack: true,
     restarted: true, rebooted: true, originalBanExpiry: true, whitelistPreserved: true,
-    permittedHealth: true, timerContention: true }));
+    permittedHealth: true, timerContention: true };
+  const directory = fs.openSync(live, 'r');
+  try {
+    const file = fs.openSync(completed, 'wx', 0o600);
+    try {
+      try {
+        fs.writeFileSync(file, JSON.stringify({ guestToken, firstBootId, secondBootId, proof: receipt }));
+        fs.fsyncSync(file);
+      } finally {
+        fs.closeSync(file);
+      }
+      fs.fsyncSync(directory);
+    } catch (error) {
+      fs.unlinkSync(completed);
+      throw error;
+    }
+  } finally {
+    fs.closeSync(directory);
+  }
+  console.log('\n' + JSON.stringify(receipt));
   systemctl('--no-block', 'poweroff');
 }
 
@@ -653,7 +679,7 @@ const interfaces = () => JSON.parse(run('ip', ['-j', 'link'])).map(row => row.if
 async function main() {
   const uplink = process.argv[2] === '--uplink';
   if (uplink) uplinkOperation('uplink-verify-guest');
-  requireGuest();
+  const guestToken = requireGuest();
   if (process.argv[2] === '--hold-state') {
     process.stdin.resume();
     console.log('state-lock-held');
@@ -676,13 +702,14 @@ async function main() {
   try {
     if (fs.existsSync(persisted)) {
       milestone('second-boot-started');
-      await secondBoot();
+      await secondBoot(guestToken);
     } else {
       milestone('first-boot-started');
       assert.deepEqual(interfaces(), ['lo']);
       await firstBoot();
     }
   } catch (error) {
+    process.exitCode = 1;
     console.error(error.stack ?? String(error));
     console.error(run('journalctl', ['-u', base + '.service', '-u', base + '-control.service', '-u', base + '-fail2ban.service',
       '-u', base + '-refresh.service', '-u', 'portguard.service', '-u', 'fail2ban.service', '--no-pager', '-n', '50']));
