@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { sourceCheckoutRoot } from './installationPaths';
-import { nativeProcess } from './process';
+import { ManagedChildProcess } from './managedChild';
 import { productVersion } from './productVersion';
 
 export function embeddedControllerVersion(root = sourceCheckoutRoot()): string | null {
@@ -34,51 +34,61 @@ const controllerIdentity =
   '(eq (index .Config.Labels "com.docker.compose.service") "bootstrapper") ' +
   '(eq (index .Config.Labels "com.docker.compose.container-number") "1")}}' +
   '{{.Id}} {{.Image}}{{end}}';
-type DockerInspect = (args: string[]) => string;
+type DockerInspect = (args: string[]) => string | Promise<string>;
+const docker = new ManagedChildProcess();
 const inspectDocker: DockerInspect = (args) => {
   const env = { ...process.env };
   for (const key of ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH']) {
     delete env[key];
   }
-  return nativeProcess.run('docker', ['--host=unix:///var/run/docker.sock', ...args], {
+  return docker.run('docker', ['--host=unix:///var/run/docker.sock', ...args], {
+    cwd: process.cwd(),
     env,
     timeout: 3000,
     maxBuffer: 4096,
-  }).stdout;
+  });
 };
 
-export function runningControllerVersion(inspect = inspectDocker): string | null {
+export async function runningControllerIdentity(
+  inspect = inspectDocker,
+): Promise<{ containerId: string; imageId: string; version: string } | null> {
   try {
-    const identify = () =>
-      inspect(['container', 'inspect', '--format', controllerIdentity, controllerName]).trim();
-    const identity = identify();
-    const ids = /^[a-f0-9]{64} (sha256:[a-f0-9]{64})$/.exec(identity);
+    const identify = async () =>
+      (
+        await inspect(['container', 'inspect', '--format', controllerIdentity, controllerName])
+      ).trim();
+    const identity = await identify();
+    const ids = /^([a-f0-9]{64}) (sha256:[a-f0-9]{64})$/.exec(identity);
 
     if (!ids) {
       return null;
     }
 
     const details = JSON.parse(
-      inspect([
+      await inspect([
         'image',
         'inspect',
         '--format',
         '{"id":{{json .Id}},"version":{{json (index .Config.Labels "org.opencontainers.image.version")}}}',
-        ids[1],
+        ids[2],
       ]),
     ) as { id?: unknown; version?: unknown } | null;
 
     if (
-      details?.id !== ids[1] ||
+      details?.id !== ids[2] ||
       typeof details.version !== 'string' ||
       productVersion(details.version) !== details.version ||
-      identify() !== identity
+      (await identify()) !== identity
     ) {
       return null;
     }
 
-    return details.version;
+    return { containerId: ids[1], imageId: ids[2], version: details.version };
   } catch {
     return null;
   }
+}
+
+export async function runningControllerVersion(inspect = inspectDocker): Promise<string | null> {
+  return (await runningControllerIdentity(inspect))?.version ?? null;
 }

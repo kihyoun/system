@@ -1,4 +1,5 @@
 import { isMonorepoSourceLayout } from '../../common/runtime/sourceLayout';
+import { runningControllerIdentity } from '../../common/runtime/controllerVersion';
 import fs from 'fs';
 import crypto from 'crypto';
 import path from 'path';
@@ -35,7 +36,7 @@ export interface SystemBetaPreflight {
 const hash = (value: unknown) =>
   crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const disabled = { enabled: false, host: '', domainMode: 2, ssl: '', sslKey: '' };
-function context(input: unknown) {
+function readContext(input: unknown) {
   const request = inputRecord(input);
 
   if (!request || Object.keys(request).some((key) => !['settings', 'previewHash'].includes(key))) {
@@ -88,14 +89,16 @@ function context(input: unknown) {
     );
   }
 
-  const repository = receipt.repository;
-  const helperImage = process.env.SYSTEM_WIZARD_ENVIRONMENT_IMAGE || '';
-
   if (
-    !/^sha256:[a-f0-9]{64}$/.test(helperImage || '') ||
     (process.env.SYSTEM_WIZARD_CANONICAL_CONTROLLER || 'system_bootstrapper_1') !==
-      'system_bootstrapper_1'
+    'system_bootstrapper_1'
   ) {
+    throw Error('Provision an immutable System helper and canonical controller.');
+  }
+
+  const override = process.env.SYSTEM_WIZARD_ENVIRONMENT_IMAGE;
+
+  if (override && !/^sha256:[a-f0-9]{64}$/.test(override)) {
     throw Error('Provision an immutable System helper and canonical controller.');
   }
 
@@ -104,11 +107,31 @@ function context(input: unknown) {
     content,
     main,
     receipt,
-    repository,
     current,
-    helperImage,
+    override,
     requestedHash: request.previewHash,
-    previewHash: hash({ settings, content, main, helperImage }),
+  };
+}
+
+async function identifyContext(value: ReturnType<typeof readContext>) {
+  const { settings, content, main, override } = value;
+  const controller = override ? undefined : await runningControllerIdentity();
+  const helperImage = override || controller?.imageId;
+
+  if (!helperImage || !/^sha256:[a-f0-9]{64}$/.test(helperImage)) {
+    throw Error('Provision an immutable System helper and canonical controller.');
+  }
+
+  return {
+    ...value,
+    helperImage,
+    previewHash: hash({
+      settings,
+      content,
+      main,
+      helperImage,
+      ...(controller && { controllerId: controller.containerId }),
+    }),
   };
 }
 export function systemBetaStatus(): SystemBetaStatus | undefined {
@@ -139,14 +162,14 @@ export function systemBetaStatus(): SystemBetaStatus | undefined {
     productionChanged: false,
     manualDeployment: true,
     message:
-      'Optional Beta is reserved. Explicitly bind one accepted System candidate, then deploy or stop its existing image. No extra build is started.',
+      'Beta is reserved. Start the manual job in the merge request pipeline. For a default-branch candidate, bind it before starting the job.',
   };
 }
 export async function preflightSystemBeta(
   input: unknown,
   preflightEnvironment: (settings: unknown) => Promise<EnvironmentSettings>,
 ): Promise<SystemBetaPreflight> {
-  const value = context(input);
+  const value = await identifyContext(readContext(input));
   const settings = await preflightEnvironment({
     review: disabled,
     beta: { ...value.settings.beta, domainMode: 2 },
@@ -168,17 +191,20 @@ export async function preflightSystemBeta(
     !source ||
     result.projects?.length !== 1 ||
     !Number.isSafeInteger(source.id) ||
-    source.namespaceId !== value.repository.namespaceId ||
+    source.id < 1 ||
+    !Number.isSafeInteger(source.namespaceId) ||
+    source.namespaceId < 1 ||
+    source.namespaceId !== result.namespaceId ||
     source.path !== value.settings.namespace + '/' + value.settings.wizard.project ||
     !source.defaultBranch ||
     !isMonorepoSourceLayout(source.sourceLayout) ||
     !/^[a-f0-9]{40}$/.test(source.sourceRevision || '') ||
     !/^[a-f0-9]{40}$/.test(source.wizardSourceTree || '')
   ) {
-    throw Error('Shared source identity or canonical namespace changed.');
+    throw Error('Shared source identity or selected namespace changed.');
   }
 
-  if (context(input).previewHash !== value.previewHash) {
+  if ((await identifyContext(readContext(input))).previewHash !== value.previewHash) {
     throw Error('Configuration changed; refresh preflight.');
   }
 
@@ -198,9 +224,8 @@ export function applySystemBeta(
   input: unknown,
   preflightEnvironment: (settings: unknown) => Promise<EnvironmentSettings>,
 ) {
-  const value = context(input);
-
-  const confirmedHash = value.requestedHash;
+  const snapshot = readContext(input);
+  const confirmedHash = snapshot.requestedHash;
 
   if (typeof confirmedHash !== 'string' || !/^[a-f0-9]{64}$/.test(confirmedHash)) {
     throw Error('Refresh Beta preflight before confirmation.');
@@ -209,6 +234,7 @@ export function applySystemBeta(
   const operation = crypto.randomBytes(24).toString('hex');
   return withProjectLock(operation, () =>
     startJob(operation, async () => {
+      const value = await identifyContext(snapshot);
       const lease = new StorageLease(configDirectory(), {
         helperName: 'wizard-beta-setup',
         imageId: value.helperImage,
@@ -226,7 +252,7 @@ export function applySystemBeta(
         fs.mkdirSync(lock, { mode: 0o700 });
         acquired = true;
 
-        if (context(input).previewHash !== value.previewHash) {
+        if ((await identifyContext(readContext(input))).previewHash !== value.previewHash) {
           throw Error('Configuration changed before reservation.');
         }
 

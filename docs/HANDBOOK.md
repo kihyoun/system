@@ -1668,9 +1668,10 @@ Choose **Configure System Beta** to select an existing private System source
 project, a protected default branch, a suitable runner and an optional fixed
 HTTPS Beta address with valid certificates. Preflight is read-only; confirmation
 reserves settings without creating projects, starting builds or deploying.
-Follow the [System Beta guide](SYSTEM_CANDIDATE_REVIEW.md) to bind the already
-accepted System candidate and deliberately run its manual Deploy or Stop job.
-The Beta uses that candidate's exact Wizard image and creates no additional build.
+Follow the [System Beta guide](SYSTEM_CANDIDATE_REVIEW.md) to review a Wizard
+change on Beta before merge. Run the manual Deploy job in the tested MR pipeline,
+then open its GitLab environment link. Beta uses the candidate's exact Wizard
+image. Use the owning pipeline's Stop job to take that deployment offline.
 
 Old JSON/ZIP configuration and fetched settings remain readable. Explicitly
 migrate version 1 preview settings through Configure System Beta; a saved Review

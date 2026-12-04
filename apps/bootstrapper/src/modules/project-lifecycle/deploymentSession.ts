@@ -3,6 +3,16 @@ import { DeploymentPort, DeploymentRecord, DeploymentSlot } from './types';
 export class DeploymentSession {
   constructor(private readonly io: DeploymentPort) {}
 
+  private async verifyMergeRequest() {
+    if (state.isMergeRequestBeta(this.io.request)) {
+      if (!this.io.verify) {
+        throw new Error('Trusted merge request candidate verification is required.');
+      }
+
+      await this.io.verify();
+    }
+  }
+
   checkFragment(text: string | null, allowed: (DeploymentRecord | null | undefined)[]) {
     if (
       text !== null &&
@@ -30,10 +40,15 @@ export class DeploymentSession {
       fragment?.startsWith(state.marker(pending) + '\n') &&
       state.hash(fragment) === pending.routeHash
     ) {
+      if (state.isMergeRequestBeta(pending) && !state.sameCandidate(pending, this.io.request)) {
+        throw new Error('Pending routed Beta candidate requires reconciliation by its owner.');
+      }
+
       if (!(await this.io.health(pending, { once: true }))) {
         throw new Error('Pending routed candidate is unhealthy; explicit recovery is required.');
       }
 
+      await this.verifyMergeRequest();
       await this.io.reload();
       const next = {
         ...slot,
@@ -155,6 +170,7 @@ export class DeploymentSession {
       return { state: 'active' as const, unchanged: true };
     }
 
+    await this.verifyMergeRequest();
     const pending = { ...active, state: 'pending' as const, routeHash: state.hash(route) };
     await this.io.save({ ...this.io.environment.deployments, [active.kind]: { ...slot, pending } });
     try {
@@ -179,10 +195,26 @@ export class DeploymentSession {
 
   async deploy(slot: DeploymentSlot, imageRef: string) {
     const value = state.record(this.io.request, this.io.setting.host, imageRef);
+
+    if (state.isMergeRequestBeta(this.io.request)) {
+      if (!this.io.systemBetaBinding || this.io.systemBetaBinding.wizardImageRef !== imageRef) {
+        throw new Error('A verified System Beta binding is required for the merge request.');
+      }
+
+      value.systemBetaBinding = this.io.systemBetaBinding;
+    }
+
     let plan = state.deployPlan(slot, value);
 
     if (plan.noop) {
-      return this.refreshActive(slot);
+      if (plan.slot !== slot) {
+        await this.io.save({
+          ...this.io.environment.deployments,
+          [this.io.request.kind]: plan.slot,
+        });
+      }
+
+      return this.refreshActive(plan.slot);
     }
 
     const previous = this.io.readFragment(this.io.request.kind);
@@ -197,8 +229,8 @@ export class DeploymentSession {
       const existing = await this.io.owned(value);
 
       if (!existing) {
-        // CI preloads using its ordinary job-scoped registry credential. No
-        // credential crosses into the helper or canonical controller.
+        // The runtime has already verified the image. Start the isolated
+        // Wizard by digest without passing registry credentials to it.
         await this.io.command(['image', 'inspect', '--format', '{{.Id}}', imageRef]);
         const args = [
           'run',
@@ -241,6 +273,7 @@ export class DeploymentSession {
         ...this.io.environment.deployments,
         [this.io.request.kind]: { ...plan.slot, pending: value },
       });
+      await this.verifyMergeRequest();
       this.io.writeFragment(this.io.request.kind, route);
       routed = true;
       await this.io.reload();

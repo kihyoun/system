@@ -62,6 +62,7 @@ import { SourcePrimaryActivationService } from './sourcePrimaryActivation.servic
     { provide: gitlabProvisionProcess, useClass: ManagedChildProcess },
   ],
   exports: [
+    GitlabNativeContextService,
     PreviewSetupService,
     ProjectProvisionService,
     RecoveryRegistryCredentialService,

@@ -69,8 +69,9 @@ einen geschützten Standardbranch, einen geeigneten Runner und optional eine fes
 HTTPS-Beta-Adresse mit gültigen Zertifikaten auszuwählen. Die Vorprüfung liest nur;
 die Bestätigung reserviert Einstellungen, ohne Projekte, Builds oder Deployments
 zu starten. Die [System-Beta-Anleitung](SYSTEM_CANDIDATE_REVIEW.md) beschreibt die
-Bindung an den bereits geprüften System-Kandidaten und seine bewussten manuellen
-Deploy-/Stop-Jobs. Beta verwendet genau dessen Wizard-Image ohne zusätzlichen Build.
+Abnahme einer Wizard-Änderung vor dem Merge. Starte Deploy in der geprüften
+MR-Pipeline und öffne den Umgebungslink in GitLab. Beta verwendet genau das
+Wizard-Image des Kandidaten. Stop in der zugehörigen Pipeline beendet das Deployment.
 
 Alte JSON-/ZIP-Konfigurationen und abgerufene Einstellungen bleiben lesbar.
 Migriere Vorschau-Einstellungen der Version 1 ausdrücklich über System Beta

@@ -55,6 +55,7 @@
   {"component":"wizard","file":"wizard/system-review-launcher.js","timeoutSeconds":200},
   {"component":"wizard","file":"wizard/system-beta.js","timeoutSeconds":200},
   {"component":"wizard","file":"wizard/system-beta-launcher.js","timeoutSeconds":200},
+  {"component":"sync","file":"sync/wizard-beta-jobs-api.js","timeoutSeconds":120},
   {"component":"gitlab","file":"gitlab/system-beta.js","timeoutSeconds":250},
   {"component":"wizard","file":"wizard/environments-workflow.js","timeoutSeconds":350},
   {"component":"wizard","file":"wizard/environments-api.js","timeoutSeconds":350,"port":8071},

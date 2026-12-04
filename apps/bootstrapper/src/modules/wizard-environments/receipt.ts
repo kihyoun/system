@@ -1,4 +1,4 @@
-import { validRequest } from '../project-lifecycle/state';
+import { validMergeRequestJobOrder, validRequest } from '../project-lifecycle/state';
 import type { DeploymentRecord, DeploymentSlot } from '../project-lifecycle/types';
 import type { CiFile } from '../project-lifecycle/sourcePrimaryEnvironment';
 import { object, normalizeSettings } from './settings';
@@ -181,6 +181,14 @@ function deployments(value: unknown): EnvironmentDeployments | undefined {
         slot[key] = number;
       }
     }
+
+    if (
+      entry.lastMergeRequestJob !== undefined &&
+      !validMergeRequestJobOrder(entry.lastMergeRequestJob)
+    ) {
+      throw reservationError();
+    }
+
     // Unknown metadata is retained; the runtime owns its stricter deployment policy.
     result[name] = { ...entry, ...slot };
   }

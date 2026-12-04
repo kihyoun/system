@@ -59,9 +59,10 @@ System 행에서는 별도 소스 가져오기, 독립 빌드 활성화, System 
 **System Beta 구성**에서 기존 비공개 System 소스 프로젝트, 보호된 기본 브랜치,
 적절한 Runner와 선택적인 고정 HTTPS Beta 주소 및 유효한 인증서를 선택하세요.
 사전 검사는 읽기 전용이며 확인은 설정만 예약합니다. 프로젝트 생성, 빌드 시작,
-배포는 수행하지 않습니다. 이미 승인된 System 후보를 연결하고 수동 Deploy 또는 Stop
-작업을 의도적으로 실행하는 방법은 [System Beta 안내](SYSTEM_CANDIDATE_REVIEW.md)를
-따르세요. Beta는 해당 후보의 정확한 Wizard 이미지를 사용하며 추가 빌드를 만들지 않습니다.
+배포는 수행하지 않습니다. 병합 전에 Wizard 변경을 검증하려면
+[System Beta 안내](SYSTEM_CANDIDATE_REVIEW.md)를 따르세요. 검증된 MR 파이프라인에서
+수동 Deploy 작업을 실행하고 GitLab 환경 링크를 여세요. Beta는 해당 후보의 정확한
+Wizard 이미지를 사용합니다. 배포를 소유한 파이프라인의 Stop 작업으로 중지하세요.
 
 기존 JSON/ZIP 구성과 Fetch로 가져온 설정은 계속 읽을 수 있습니다. 버전 1 미리보기
 설정은 System Beta 구성을 통해 명시적으로 이전하세요. 저장된 Review 호스트명은

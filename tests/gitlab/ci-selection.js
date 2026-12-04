@@ -13,10 +13,11 @@ assert.equal(crypto.createHash('md5').update(text.subarray(0, 1184)).digest('hex
 const document = YAML.parseDocument(text.toString(), {uniqueKeys: true, version: '1.1', merge: true});
 assert.deepEqual(document.errors, [], 'CI YAML must parse without duplicate keys or unsupported tags');
 const config = document.toJS({maxAliasCount: 1000});
-const jobs = Object.fromEntries(Object.entries(config).filter(([name, job]) => !name.startsWith('.') && job?.script).map(([name, job]) => {
+const jobs = Object.fromEntries(Object.entries(config).filter(([name, job]) => !name.startsWith('.') && (job?.script || job?.extends)).map(([name, job]) => {
   assert(!job.extends || typeof job.extends === 'string', 'Expand the fixture adapter for multiple extends');
   assert(!job.extends || config[job.extends], 'Unknown inherited job');
-  return [name, {...(job.extends ? config[job.extends] : {}), ...job}];
+  const inherited = job.extends ? config[job.extends] : {};
+  return [name, {...inherited, ...job, variables: {...inherited.variables, ...job.variables}}];
 }));
 
 // GitLab changes:regexp uses Ruby anchors. JS $ also accepts final newlines,
@@ -82,6 +83,12 @@ const hub = {...push, DOCKERHUB_PUBLISH_ENABLED: 'true'};
 const publication = {...hub, GITHUB_RELEASE_PUBLISH_ENABLED: 'true'};
 const renovate = {...publication, CI_PIPELINE_SOURCE: 'schedule', RENOVATE_ENABLED: 'true', WIZARD_GITHUB_SOURCE_PUBLISH_ENABLED: 'true'};
 const review = {...baseline, SYSTEM_REVIEW_ENABLED: 'true', CI_PROJECT_ID: '42', CI_MERGE_REQUEST_SOURCE_PROJECT_ID: '42'};
+const betaMR = {
+  ...review,
+  CI_MERGE_REQUEST_PROJECT_ID: '42',
+  CI_MERGE_REQUEST_TARGET_BRANCH_NAME: 'master',
+  CI_MERGE_REQUEST_EVENT_TYPE: 'detached',
+};
 const cases = [];
 // Real Git rename/deletion parsing is already covered by check-documentation.js.
 // Here both sides are explicit inputs to the actual YAML selection contract.
@@ -107,7 +114,16 @@ cases.push(
   ['docs cannot publish images', ['README.md'], [...light, 'deploy:github'], hub],
   ['MR cannot publish', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], runtime, {...baseline, DOCKERHUB_PUBLISH_ENABLED: 'true', CI_COMMIT_REF_PROTECTED: 'true'}],
   ['retired Review selector', ['wizard/src/index.tsx'], runtime, review],
-  ['fork MR cannot deploy Beta', ['wizard/src/index.tsx'], runtime, {...review, CI_MERGE_REQUEST_SOURCE_PROJECT_ID: '43'}],
+  ['same-project MR Beta', ['apps/wizard/src/App.tsx'], [...runtime, ...beta], betaMR],
+  ['docs-only MR cannot deploy Beta', ['docs/HANDBOOK.md'], light, betaMR],
+  ['fork MR cannot deploy Beta', ['apps/wizard/src/App.tsx'], runtime, {...betaMR, CI_MERGE_REQUEST_SOURCE_PROJECT_ID: '43'}],
+  ['fork CI cannot deploy target Beta', ['apps/wizard/src/App.tsx'], runtime, {...betaMR, CI_MERGE_REQUEST_PROJECT_ID: '43'}],
+  ['other target branch cannot deploy Beta', ['apps/wizard/src/App.tsx'], runtime, {...betaMR, CI_MERGE_REQUEST_TARGET_BRANCH_NAME: 'release'}],
+  ['merged-results pipeline cannot deploy Beta', ['apps/wizard/src/App.tsx'], runtime, {...betaMR, CI_MERGE_REQUEST_EVENT_TYPE: 'merged_result'}],
+  ['merge train cannot deploy Beta', ['apps/wizard/src/App.tsx'], runtime, {...betaMR, CI_MERGE_REQUEST_EVENT_TYPE: 'merge_train'}],
+  ['MR Beta cannot publish artifacts', ['apps/wizard/src/App.tsx'], [...runtime, ...beta], {
+    ...betaMR, DOCKERHUB_PUBLISH_ENABLED: 'true', GITHUB_RELEASE_PUBLISH_ENABLED: 'true', NPM_PUBLISH_ENABLED: 'true',
+  }],
   ['Review selector cannot alter Beta', ['wizard/src/index.tsx'], [...runtime, ...beta, 'deploy:github'], {...push, SYSTEM_REVIEW_ENABLED: 'true'}],
   ['unprotected push', ['apps/bootstrapper/src/modules/lifecycle/lifecycle.service.ts'], runtime, {...push, CI_COMMIT_REF_PROTECTED: 'false'}],
   ['unavailable comparison', ['README.md'], [...runtime, ...beta, 'deploy:github'], push, false],
@@ -156,15 +172,28 @@ equal('check:documentation', {...isolated, script: ['system-bootstrapper ci docu
 assert.equal(jobs['check:documentation'].variables.RUNNER_SCRIPT_TIMEOUT, '20m');
 assert.equal(jobs['check:documentation'].variables.RUNNER_AFTER_SCRIPT_TIMEOUT, '300s');
 assert(!Object.keys(jobs).some(name => name.includes('wizard-review')), 'System Review jobs must not return');
+assert.equal(config.variables.SYSTEM_BETA_RUNNER_TAG, 'wizard-beta-client');
+assert.deepEqual(config.workflow.rules, [
+  {if: jobs['deploy:wizard-beta'].rules[1].if, variables: {SYSTEM_BETA_RUNNER_TAG: 'docker'}},
+  {when: 'always'},
+]);
 for (const name of beta) {
-  equal(name, {...isolated, allow_failure: true, resource_group: 'wizard-beta', stage: 'deploy', before_script: native, timeout: '14m', needs: undefined});
+  equal(name, {services: [], tags: ['$SYSTEM_BETA_RUNNER_TAG'], allow_failure: true, resource_group: 'wizard-beta', stage: 'deploy', before_script: [], timeout: '14m', dependencies: undefined});
   assert.equal(jobs[name].variables.RUNNER_SCRIPT_TIMEOUT, '12m');
+  assert.equal(jobs[name].variables.SYSTEM_BETA_RUNNER_TAG, undefined);
+  assert.equal(jobs[name].variables.DOCKER_HOST, undefined);
+  assert.equal(jobs[name].variables.SYSTEM_BETA_ACTION, name.split(':')[0]);
+  assert.equal(jobs[name].rules[0].variables, undefined);
+  assert.deepEqual(jobs[name].rules[0].needs, [{job: 'build', artifacts: false}]);
   assert.equal(jobs[name].rules[0].when, 'manual');
+  assert.equal(jobs[name].rules[1].when, 'manual');
   assert.deepEqual(jobs[name].rules.at(-1), {when: 'never'});
   assert.equal(jobs[name].artifacts.reports.dotenv, 'test-results/system-beta/environment.env');
+  assert.match(jobs[name].script[0], /exec node apps\/bootstrapper\/src\/modules\/project-lifecycle\/wizardBetaClient\.mts/);
+  assert.deepEqual(jobs[name].script.slice(1), [native, 'system-bootstrapper system-beta run "$SYSTEM_BETA_ACTION"']);
 }
-equal('deploy:wizard-beta', {dependencies: ['test:platform-candidate']});
-equal('stop:wizard-beta', {dependencies: []});
+equal('deploy:wizard-beta', {needs: [{job: 'build', artifacts: false}, {job: 'test:platform-candidate', artifacts: true}]});
+equal('stop:wizard-beta', {needs: [{job: 'build', artifacts: false}]});
 assert.equal(jobs['deploy:wizard-beta'].environment.on_stop, 'stop:wizard-beta');
 assert.equal(jobs['stop:wizard-beta'].environment.action, 'stop');
 const projectCI = fs.readFileSync(path.join(root, 'apps/bootstrapper/src/modules/project-lifecycle/environmentRecipe.service.ts'), 'utf8');
@@ -263,3 +292,68 @@ try {
 } finally {
   fs.rmSync(fixtureDirectory, {recursive: true, force: true});
 }
+
+async function checkBetaClient() {
+  const {requestWizardBeta} = await import('../../apps/bootstrapper/src/modules/project-lifecycle/wizardBetaClient.mts');
+  const commit = 'a'.repeat(40);
+  const token = 'job-token-fixture';
+  const env = {
+    CI_PIPELINE_SOURCE: 'merge_request_event',
+    CI_MERGE_REQUEST_EVENT_TYPE: 'detached',
+    CI_MERGE_REQUEST_IID: '7',
+    CI_COMMIT_SHA: commit,
+    CI_JOB_TOKEN: token,
+    CI_REGISTRY_USER: 'registry-fixture-name',
+    CI_REGISTRY_PASSWORD: 'registry-fixture-password',
+    SYSTEM_BETA_SYNC_URL: 'https://sync.example.com',
+  };
+  const betaResult = {url: 'https://beta.example.com', mrIid: 7, sourceCommit: commit};
+  for (const action of ['deploy', 'stop']) {
+    let attempts = 0;
+    let signal;
+    const outcome = await requestWizardBeta(action, env, async (url, options) => {
+      assert.equal(url.href, env.SYSTEM_BETA_SYNC_URL + '/projects/wizard/beta-jobs/' + action);
+      assert.equal(options.redirect, 'error');
+      if (attempts === 0) {
+        assert.equal(options.method, 'POST');
+        assert.equal(options.body, '{}');
+        assert.deepEqual(options.headers, {'Content-Type': 'application/json', 'JOB-TOKEN': token});
+      } else {
+        assert.equal(options.method ?? 'GET', 'GET');
+        assert.equal(options.body, undefined);
+        assert.deepEqual(options.headers, {'JOB-TOKEN': token});
+      }
+      assert(options.signal instanceof AbortSignal);
+      if (signal) assert.equal(options.signal, signal);
+      signal ??= options.signal;
+      attempts++;
+      return action === 'deploy' && attempts === 1
+        ? Response.json({state: 'running'}, {status: 202})
+        : Response.json(betaResult);
+    });
+    assert.deepEqual(outcome, betaResult);
+    assert.equal(attempts, action === 'deploy' ? 2 : 1);
+  }
+  for (const origin of ['http://sync.example.com', 'https://u@sync.example.com', 'https://sync.example.com/elsewhere', 'https://sync.example.com/?auth=1']) {
+    await assert.rejects(requestWizardBeta('deploy', {...env, SYSTEM_BETA_SYNC_URL: origin}, async () => {
+      assert.fail('An invalid origin reached the network');
+    }), /exact HTTPS origin/);
+  }
+  for (const [result, message] of [
+    [Response.json({error: token}, {status: 403}), 'HTTP 403'],
+    [Response.redirect('https://unrelated.example.com', 307), 'HTTP 307'],
+    [Response.json({state: 'unknown'}, {status: 202}), 'invalid operation status'],
+    [Response.json({...betaResult, mrIid: 8}), 'differs from the current MR candidate'],
+    [Response.json({...betaResult, sourceCommit: 'b'.repeat(40)}), 'differs from the current MR candidate'],
+    [Response.json({...betaResult, url: 'https://beta.example.com/\nINJECTED=true'}), 'exact HTTPS origin'],
+    [new Response('x'.repeat(4097)), 'oversized result'],
+  ]) {
+    await assert.rejects(requestWizardBeta('deploy', env, async () => result), error =>
+      error.message.includes(message) && !error.message.includes(token));
+  }
+  console.log('PASS: Beta client job-token transport, polling, redirects, failures and exact MR candidate output');
+}
+checkBetaClient().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
