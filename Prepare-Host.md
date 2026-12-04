@@ -96,6 +96,14 @@ sudo system-bootstrapper host-bootstrap prepare-checkout-runtime --checkout "$PW
 
 The command verifies the accepted CLI archive and the selected source commit and Wizard tree. Keep the dedicated Node runtime and the prepared `apps/bootstrapper` directory with that checkout for offline recovery. Use the installed `system-bootstrapper` command for host operations. For an earlier release, follow the preparation commands in its own checkout.
 
+### Stage 2.2.0 while 2.1.1 is running
+
+Review the published [v2.2.0 release](https://github.com/kihyoun/system/releases/tag/v2.2.0).
+Set `TARGET_TAG=v2.2.0` in the
+[CLI staging commands below](#stage-211-while-210-is-running).
+Before planning, verify that the CLI reports 2.2.0 and
+the running Controller still reports 2.1.1.
+
 ### Stage 2.1.1 while 2.1.0 is running
 
 On an official 2.1.0 installation, review the exact published
@@ -107,20 +115,21 @@ on their current images.
 ```sh
 set -e
 umask 077
+TARGET_TAG=v2.1.1
 system-bootstrapper self-update status
-system-bootstrapper self-update install v2.1.1
+system-bootstrapper self-update install "$TARGET_TAG"
 system-bootstrapper --version
 system-bootstrapper runtime-version
 
-CLI_RELEASE=/opt/system-bootstrapper-cli-releases/v2.1.1
+CLI_RELEASE="/opt/system-bootstrapper-cli-releases/$TARGET_TAG"
 A_NODE=/opt/system-bootstrapper-runtime/bin/node
 TARGET_CLI="$CLI_RELEASE/cli/node_modules/@systembootstrapper/cli/dist/cli/main.js"
-STAGE=$(mktemp -d /opt/system-bootstrapper-upgrade-2.1.1.XXXXXXXX)
+STAGE=$(mktemp -d "/opt/system-bootstrapper-upgrade-$TARGET_TAG.XXXXXXXX")
 TARGET_CHECKOUT="$STAGE/source"
 printf 'Upgrade staging directory %s\n' "$STAGE"
 
 git -c core.hooksPath=/dev/null clone --no-checkout https://github.com/kihyoun/system.git "$TARGET_CHECKOUT"
-git -C "$TARGET_CHECKOUT" -c core.hooksPath=/dev/null checkout --detach v2.1.1
+git -C "$TARGET_CHECKOUT" -c core.hooksPath=/dev/null checkout --detach "$TARGET_TAG"
 "$A_NODE" "$TARGET_CLI" host-bootstrap prepare-checkout-runtime --checkout "$TARGET_CHECKOUT" \
   --metadata "$CLI_RELEASE/accepted-release.json" --artifact "$CLI_RELEASE/accepted-cli.tgz"
 ```

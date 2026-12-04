@@ -10,6 +10,7 @@ const { freshQuickstartStage, requireQuickstartEvidence } = require('../../apps/
 for (const [version, layoutCheck, otherLayoutCheck] of [
   ['2.1.0', 'releasedLayoutRefused', 'releasedLayoutCompatible'],
   ['2.1.1', 'releasedLayoutCompatible', 'releasedLayoutRefused'],
+  ['2.2.0', 'releasedLayoutCompatible', 'releasedLayoutRefused'],
 ]) test(version + ' fresh first access and the recovered host handoff use the same source, package, images and CI attempt', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quickstart-evidence-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

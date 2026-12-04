@@ -271,7 +271,7 @@ test('real CLI verification validates candidate policy without selecting any liv
   assert.match(value.sha256,/^[a-f0-9]{64}$/);
 });
 
-test('release gate binds the proof to the exact committed source and accepted original run', (t) => {
+for (const version of ['2.1.1', '2.2.0']) test(version + ' release gate binds the proof to the exact committed source and accepted original run', (t) => {
   const { requireFirewallCandidate, firewallStage, firewallHostStage, firewallWebStages } = require(source + 'proof');
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'firewall-proof-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -289,7 +289,7 @@ test('release gate binds the proof to the exact committed source and accepted or
     sourceLayout:'system-monorepo-v2',wizardSourceTree:'c'.repeat(40)};
   const ci={projectId:2,pipelineId:5,candidateJobId:3,sourceRevision:prefeature};
   requireFirewallCandidate(root,sourceIdentity,ci,{},execute); // An uncommitted file cannot require a historical gate.
-  assert.throws(()=>requireFirewallCandidate(root,sourceIdentity,ci,{},execute,'2.1.1'),
+  assert.throws(()=>requireFirewallCandidate(root,sourceIdentity,ci,{},execute,version),
     /firewall-candidate-source-marker-required/);
   git('add',marker);git('commit','--quiet','-m','Committed feature');
   sourceIdentity.sourceRevision=git('rev-parse','HEAD');
@@ -327,9 +327,9 @@ test('release gate binds the proof to the exact committed source and accepted or
   save(origin,fixture);
   assert.doesNotThrow(()=>check());
   assert.doesNotThrow(()=>check(fixture));
-  const current=(proof=choice)=>requireFirewallCandidate(root,sourceIdentity,ci,proof,execute,'2.1.1');
+  const current=(proof=choice)=>requireFirewallCandidate(root,sourceIdentity,ci,proof,execute,version);
   assert.throws(()=>current(),/required-proof-unavailable/,
-    '2.1.1 requires the completed host and web stages even without fixture markers');
+    'the release requires the completed host and web stages even without fixture markers');
   assert.throws(()=>requireFirewallCandidate(root,sourceIdentity,ci,choice,execute,'2.1.0'),/required-proof-unavailable/);
 
   const webMarker=path.join(root,'tests/e2e/firewall-web.js');
@@ -381,7 +381,7 @@ test('release gate binds the proof to the exact committed source and accepted or
   save(origin,fixture);
   assert.doesNotThrow(()=>check());
   assert.throws(()=>current(),/required-proof-unavailable/,
-    'removing the fixture cannot waive 2.1.1 acceptance');
+    'removing the fixture cannot waive release acceptance');
   save(origin,{...complete,...sourceIdentity});
   assert.doesNotThrow(()=>current());
 
@@ -389,7 +389,7 @@ test('release gate binds the proof to the exact committed source and accepted or
   refresh();
   save(origin,{...complete,...sourceIdentity});
   assert.throws(()=>current(),/firewall-candidate-source-marker-required/,
-    '2.1.1 cannot lose its native source marker even with a complete receipt');
+    'the release requires its native source marker even with a complete receipt');
 });
 
 test('sudo without trustworthy SSH session details refuses a lockout-prone change',()=>{

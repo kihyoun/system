@@ -26,14 +26,18 @@ services:
 variables:
   IMAGE_TAG: $CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG
   SYSTEM_BETA_RUNNER_TAG: wizard-beta-client
+  SYSTEM_BETA_ENVIRONMENT: 'wizard-beta/$CI_PROJECT_ID'
   NODE_OPTIONS: --use-openssl-ca
   SSL_CERT_FILE: "$CI_PROJECT_DIR/infrastructure/ca/cacert-2026-10-20.crt"
   SSL_CERT_DIR: "$CI_PROJECT_DIR/.empty-ca-directory"
   npm_config_cafile: "$CI_PROJECT_DIR/infrastructure/ca/cacert-2026-10-20.crt"
 
-# Set the tag before GitLab schedules jobs. Only the protected branch launcher needs Docker.
+# Assign the runner and GitLab environment before jobs are scheduled.
 workflow:
   rules:
+    - if: &wizard-beta-mr '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_EVENT_TYPE == "detached" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID && $CI_MERGE_REQUEST_PROJECT_ID == $CI_PROJECT_ID && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH'
+      variables:
+        SYSTEM_BETA_ENVIRONMENT: 'wizard-beta/$CI_PROJECT_ID/mr-$CI_MERGE_REQUEST_IID'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG == null'
       variables:
         SYSTEM_BETA_RUNNER_TAG: docker
@@ -409,7 +413,7 @@ build:
       dotenv: test-results/system-beta/environment.env
   allow_failure: true
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_EVENT_TYPE == "detached" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID && $CI_MERGE_REQUEST_PROJECT_ID == $CI_PROJECT_ID && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH'
+    - if: *wizard-beta-mr
       changes: *runtime-changes
       needs:
         - job: build
@@ -438,9 +442,8 @@ deploy:wizard-beta:
     - job: test:platform-candidate
       artifacts: true
   environment:
-    name: 'wizard-beta/$CI_PROJECT_ID'
+    name: '$SYSTEM_BETA_ENVIRONMENT'
     url: '$SYSTEM_BETA_URL'
-    on_stop: stop:wizard-beta
 
 stop:wizard-beta:
   extends: .wizard-beta
@@ -450,7 +453,7 @@ stop:wizard-beta:
     - job: build
       artifacts: false
   environment:
-    name: 'wizard-beta/$CI_PROJECT_ID'
+    name: '$SYSTEM_BETA_ENVIRONMENT'
     action: stop
 
 # Publish the exact complete controller and Wizard from the mandatory candidate.

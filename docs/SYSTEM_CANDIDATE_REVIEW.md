@@ -36,13 +36,18 @@ job and its maintainer permissions through GitLab.
    pipeline. The controller automatically selects the MR's verified candidate
    and deploys its immutable Wizard image.
 3. Open GitLab's environment link. The job log reports the MR and commit that
-   the environment is serving. Review the change while the MR is still open.
+   the job deployed. Review the change while the MR is still open.
 4. To test a different MR or a revised commit, start Deploy in the corresponding
    current MR pipeline after its required checks succeed. The shared Beta switches
    to the latest successful manual deployment and removes the preceding candidate.
    A failed update keeps the preceding candidate serving Beta.
 5. Use `stop:wizard-beta` from the pipeline serving Beta when acceptance finishes.
    A superseded pipeline cannot stop a later deployment.
+
+GitLab records each MR under `wizard-beta/<project-id>/mr-<iid>`. This keeps
+GitLab's deployment ordering independent across MRs. Every entry links to the
+same Beta host, which serves the currently deployed candidate. To take that
+candidate offline after closing its MR, run its pipeline's Stop job explicitly.
 
 The MR jobs require a pipeline for the MR's source head (`detached` in GitLab).
 They reuse the existing build and leave public release and live Production

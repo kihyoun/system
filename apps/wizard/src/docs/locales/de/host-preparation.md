@@ -96,6 +96,13 @@ sudo system-bootstrapper host-bootstrap prepare-checkout-runtime --checkout "$PW
 
 Der Befehl prüft das akzeptierte CLI-Archiv sowie den ausgewählten Quellcommit und Wizard-Baum. Bewahren Sie die eigene Node-Laufzeit und das vorbereitete Verzeichnis `apps/bootstrapper` mit diesem Checkout für die Offline-Wiederherstellung auf. Verwenden Sie für Hostoperationen den installierten Befehl `system-bootstrapper`. Folgen Sie bei älteren Releases den Vorbereitungsbefehlen im jeweiligen Checkout.
 
+### 2.2.0 bei laufender Version 2.1.1 vorbereiten
+
+Prüfen Sie das veröffentlichte [Release v2.2.0](https://github.com/kihyoun/system/releases/tag/v2.2.0).
+Setzen Sie `TARGET_TAG=v2.2.0` in den [folgenden Befehlen zur Vorbereitung der CLI](#stage-211-while-210-is-running).
+Prüfen Sie vor der Planung, ob die CLI 2.2.0 und der laufende Controller
+weiterhin 2.1.1 melden.
+
 ### 2.1.1 bei laufender Version 2.1.0 vorbereiten
 
 Prüfen Sie bei einer offiziellen 2.1.0-Installation das veröffentlichte
@@ -107,20 +114,21 @@ während Controller und Wizard mit ihren bisherigen Images weiterlaufen.
 ```sh
 set -e
 umask 077
+TARGET_TAG=v2.1.1
 system-bootstrapper self-update status
-system-bootstrapper self-update install v2.1.1
+system-bootstrapper self-update install "$TARGET_TAG"
 system-bootstrapper --version
 system-bootstrapper runtime-version
 
-CLI_RELEASE=/opt/system-bootstrapper-cli-releases/v2.1.1
+CLI_RELEASE="/opt/system-bootstrapper-cli-releases/$TARGET_TAG"
 A_NODE=/opt/system-bootstrapper-runtime/bin/node
 TARGET_CLI="$CLI_RELEASE/cli/node_modules/@systembootstrapper/cli/dist/cli/main.js"
-STAGE=$(mktemp -d /opt/system-bootstrapper-upgrade-2.1.1.XXXXXXXX)
+STAGE=$(mktemp -d "/opt/system-bootstrapper-upgrade-$TARGET_TAG.XXXXXXXX")
 TARGET_CHECKOUT="$STAGE/source"
 printf 'Upgrade staging directory %s\n' "$STAGE"
 
 git -c core.hooksPath=/dev/null clone --no-checkout https://github.com/kihyoun/system.git "$TARGET_CHECKOUT"
-git -C "$TARGET_CHECKOUT" -c core.hooksPath=/dev/null checkout --detach v2.1.1
+git -C "$TARGET_CHECKOUT" -c core.hooksPath=/dev/null checkout --detach "$TARGET_TAG"
 "$A_NODE" "$TARGET_CLI" host-bootstrap prepare-checkout-runtime --checkout "$TARGET_CHECKOUT" \
   --metadata "$CLI_RELEASE/accepted-release.json" --artifact "$CLI_RELEASE/accepted-cli.tgz"
 ```

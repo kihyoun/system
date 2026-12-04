@@ -233,4 +233,32 @@ test('the original Beta stop job retains authority after the MR closes and artif
     /canonical-deployment-evidence-invalid/,
   );
 });
+test('a GitLab environment hook cannot impersonate explicit MR Beta Stop', async () => {
+  for (const [hook, isBetaStop] of [
+    ['  environment: {name: review, on_stop: stop:review}', false],
+    ['  environment: {name: review, on_stop: stop:wizard-beta}', true],
+    ['  variables: {STOP: &stopJob stop:wizard-beta}\n  environment: {name: review, on_stop: *stopJob}', true],
+  ]) {
+    const { input, baseline, reader } = mergeRequestEvidence();
+    input.request.action = 'stop';
+    baseline[routes.job].name = 'stop:wizard-beta';
+    baseline[routes.mergeRequest].state = 'closed';
+    const file = baseline[routes.config];
+    const bytes = Buffer.concat([
+      Buffer.from(file.content, 'base64'),
+      Buffer.from('\nreview:publish:\n  script: [echo review]\n' + hook + '\n'),
+    ]);
+    file.content = bytes.toString('base64');
+    file.content_sha256 = hash(bytes);
+
+    if (isBetaStop) {
+      await assert.rejects(
+        verifyDeploymentEvidence(reader, 'beta', input),
+        /canonical-deployment-evidence-invalid/,
+      );
+    } else {
+      assert.equal((await verifyDeploymentEvidence(reader, 'beta', input)).ok, true);
+    }
+  }
+});
 module.exports = { proof, results };

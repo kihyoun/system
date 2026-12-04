@@ -195,24 +195,25 @@ GitLab이 이전 작업의 상태를 확인하지 못하면 해당 작업의 리
 
 ### 네이티브 업그레이드 도우미
 
-2.1.1로 직접 업그레이드할 수 있는 이전 릴리스는 공개된 2.1.0입니다.
+2.2.0으로 직접 업그레이드할 수 있는 이전 릴리스는 공개된 2.1.1입니다.
 설치된 Controller와 Wizard를 실행한 상태에서
-[2.1.1 준비 절차](../Prepare-Host.md#stage-211-while-210-is-running)에
+[2.2.0 준비 절차](../Prepare-Host.md#stage-220-while-211-is-running)에
 따라 대상 CLI와 체크아웃을 검증하세요. 이 전환은 두 이미지를 함께
 교체하고 기존에 선택한 GitLab 및 Runner 이미지를 유지합니다.
 계획에 앞서 대상 릴리스에서 승인된 이전 릴리스 검증 자료를 제공해야 합니다.
 
-이전의 2.0.1에서 2.1.0으로 전환할 때는
-[2.1.0 준비 절차](../Prepare-Host.md#stage-210-while-201-is-running)를
-따르세요. 두 전환 모두 준비한 `A_NODE`, `TARGET_CLI`, `TARGET_CHECKOUT`을
-사용합니다. 이전 경로에 아래 예시를 적용할 때는 `TARGET_VERSION`을
-2.1.0으로 설정하세요. 1.2.0 설치는 먼저 공개된 2.0.1 전환을 완료해야
-합니다. 2.0.0에서 2.1.0으로의 경로는 정의되어 있지 않습니다.
+이전 전환에는 해당 버전의 준비 절차를 따르세요.
+[2.1.1](../Prepare-Host.md#stage-211-while-210-is-running) 또는
+[2.1.0](../Prepare-Host.md#stage-210-while-201-is-running) 절차를 참조하세요.
+각 단계에서 준비한 `A_NODE`, `TARGET_CLI`, `TARGET_CHECKOUT`을 사용합니다.
+`TARGET_VERSION`을 각 단계의 대상 버전으로 설정하세요. 1.2.0 설치는 먼저
+공개된 2.0.1 전환을 완료해야 합니다. 2.0.0에서 이 릴리스로의 경로는
+정의되어 있지 않습니다.
 
 안내 절차는 공개 릴리스 및 복구 검증 자료를 확인하고, 명시된 GitLab 선행 작업이 있으면 계획한 뒤 정확한 입력을 `PERSISTENT_DIR/recovery/guided-upgrades` 아래의 비공개 디렉터리에 기록합니다. 구성된 Seed 파일시스템에서 새 ZIP 파일 이름을 선택하고 유지보수 시간을 확보하세요.
 
 ```sh
-TARGET_VERSION=2.1.1
+TARGET_VERSION=2.2.0
 "$A_NODE" "$TARGET_CLI" upgrade guided \
   --checkout "$TARGET_CHECKOUT" --persistence-env /etc/system-bootstrapper/persistence.env \
   --plan-dir "/var/lib/system-bootstrapper/platform/recovery/guided-upgrades/to-$TARGET_VERSION" \
@@ -239,7 +240,7 @@ TARGET_VERSION=2.1.1
 중단 후에는 준비한 동일 CLI 및 체크아웃, 영속성 선택자 및 계획 디렉터리와 함께 `--operation status`를 사용해 진행 상태를 확인하세요. GitLab 복구 정보에는 보관된 체크포인트의 SHA-256이 있으면 표시됩니다. 자격 증명 영수증이 요청 또는 발급 상태라면 `--operation recover-credential`을 사용하고, 계획이 완료된 경우 승인한 계획 해시를 제공하세요. 응답이 유실되면 GitLab 소유권과 폐기를 정확히 확인해야 다음 임시 자격 증명을 발급할 수 있습니다. 계획을 만들기 전에 도우미가 중단됐다면 보관된 디렉터리를 검사하고 새 계획에는 새 디렉터리를 선택하세요.
 
 승인한 계획 해시와 `--operation recover-paired`를 사용해 이전
-Controller와 Wizard를 복구하세요. 2.1.0에서 2.1.1로 전환하는 경우
+Controller와 Wizard를 복구하세요. 2.1.1에서 2.2.0으로 전환하는 경우
 이 작업이 플랫폼 롤백입니다. 별도로 GitLab을 마이그레이션한 경로에서는
 먼저 쌍 복구를 마치세요. 그 뒤 `--operation recover-gitlab`, 승인한
 계획 해시 및 `--confirm-checkpoint CHECKPOINT_SHA256`으로 독립적으로

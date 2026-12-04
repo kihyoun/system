@@ -14,6 +14,12 @@ const guidedRoutes = [
     requiredStage: 'public-release-upgrade-2-1-0-to-2-1-1',
     layoutHandoff: 'releasedLayoutCompatible',
   },
+  {
+    from: '2.1.1',
+    to: '2.2.0',
+    requiredStage: 'public-release-upgrade-2-1-1-to-2-2-0',
+    layoutHandoff: 'releasedLayoutCompatible',
+  },
 ] as const;
 export const guidedPublicUpgradeProofs = [
   'guidedPlanVerified',

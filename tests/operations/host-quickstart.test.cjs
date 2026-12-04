@@ -147,6 +147,7 @@ test('checkout configuration recognizes historical, flat native and nested nativ
    ['2.0.1','config/system','config/releases'],
    ['2.1.0','infrastructure/system','infrastructure/releases'],
    ['2.1.1','infrastructure/system','infrastructure/releases'],
+   ['2.2.0','infrastructure/system','infrastructure/releases'],
  ]){
    fs.writeFileSync(path.join(f.root,'VERSION'),version+'\n');
    assert.equal(checkoutConfiguration(f.root,'system','.docker.env.example'),path.join(f.root,config,'.docker.env.example'));

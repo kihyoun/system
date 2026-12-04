@@ -55,7 +55,11 @@ function directory(t) {
   return dir;
 }
 
-for (const [fromVersion, version] of [['2.0.1', '2.1.0'], ['2.1.0', '2.1.1']])
+for (const [fromVersion, version, sameLayout] of [
+  ['2.0.1', '2.1.0', false],
+  ['2.1.0', '2.1.1', true],
+  ['2.1.1', '2.2.0', true],
+])
 test(version + ' binds ordered routed metadata observations to both runs, native images and exact source build', async t => {
   const root = directory(t);
   const image = character => 'sha256:' + character.repeat(64);
@@ -78,7 +82,6 @@ test(version + ' binds ordered routed metadata observations to both runs, native
   const originalObservation = {phase:'original', sourceRevision:source.sourceRevision,
     controllerImageId:imageIds.candidate, wizardImageId:imageIds.wizard, ...build};
   const initial = receipt(originalCandidate, [originalObservation]);
-  const sameLayout = version === '2.1.1';
   await verifyOriginal(originalCandidate);
   assert.deepEqual(originalCandidate.evidence.routedMetadata, initial);
   await assert.rejects(verifyOriginal({...originalCandidate, inner:async()=>image('9')+'\n'+imageIds.wizard}),

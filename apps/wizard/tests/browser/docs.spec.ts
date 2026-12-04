@@ -142,12 +142,16 @@ test('long chapters fit mobile and desktop with accessible chapter selection', a
       await selectVersionWithKeyboard(source, ['Home', ...Array(5).fill('ArrowDown')]);
       await expect(source).toHaveValue('1.1.3');
       await selectVersionWithKeyboard(target, ['End']);
-      await expect(target).toHaveValue('2.1.1');
+      await expect(target).toHaveValue('2.2.0');
       await expect(guide.getByRole('status').first()).toContainText(supported);
       await expect(guide.getByRole('heading', { name: '1.1.3 → 1.2.0', exact: true })).toBeVisible();
       await expect(guide.getByRole('heading', { name: '1.2.0 → 2.0.1', exact: true })).toBeVisible();
       await expect(guide.getByRole('heading', { name: '2.0.1 → 2.1.0', exact: true })).toBeVisible();
       await expect(guide.getByRole('heading', { name: '2.1.0 → 2.1.1', exact: true })).toBeVisible();
+      await expect(guide.getByRole('heading', { name: '2.1.1 → 2.2.0', exact: true })).toBeVisible();
+      await expect(guide.locator('pre').filter({ hasText: '--target 2.2.0' })).toContainText(
+        '--post-backup-file /mnt/backup/configuration-after-2.2.0.zip',
+      );
       for (const control of [source, target]) await expectSeparatedVersionLabel(control);
       await expectNoHorizontalOverflow(page, `${locale}/${width}: supported migration`);
     }

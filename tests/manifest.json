@@ -44,6 +44,7 @@
   {"component":"shared","file":"shared/wizard-browser-context.js","timeoutSeconds":200},
   {"component":"shared","file":"shared/runtime-metadata.js","timeoutSeconds":150},
   {"component":"shared","file":"shared/disposable-candidate-contract.js","timeoutSeconds":200},
+  {"component":"shared","file":"operations/quickstart-evidence.test.cjs","timeoutSeconds":100},
   {"component":"shared","file":"operations/operational-cli-evidence.test.cjs","timeoutSeconds":100},
   {"component":"shared","file":"shared/recovery-candidate-contract.js","timeoutSeconds":200},
   {"component":"shared","file":"shared/local-storage-contract.js","timeoutSeconds":200},

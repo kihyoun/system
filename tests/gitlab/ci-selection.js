@@ -173,7 +173,9 @@ assert.equal(jobs['check:documentation'].variables.RUNNER_SCRIPT_TIMEOUT, '20m')
 assert.equal(jobs['check:documentation'].variables.RUNNER_AFTER_SCRIPT_TIMEOUT, '300s');
 assert(!Object.keys(jobs).some(name => name.includes('wizard-review')), 'System Review jobs must not return');
 assert.equal(config.variables.SYSTEM_BETA_RUNNER_TAG, 'wizard-beta-client');
+assert.equal(config.variables.SYSTEM_BETA_ENVIRONMENT, 'wizard-beta/$CI_PROJECT_ID');
 assert.deepEqual(config.workflow.rules, [
+  {if: jobs['deploy:wizard-beta'].rules[0].if, variables: {SYSTEM_BETA_ENVIRONMENT: 'wizard-beta/$CI_PROJECT_ID/mr-$CI_MERGE_REQUEST_IID'}},
   {if: jobs['deploy:wizard-beta'].rules[1].if, variables: {SYSTEM_BETA_RUNNER_TAG: 'docker'}},
   {when: 'always'},
 ]);
@@ -194,8 +196,24 @@ for (const name of beta) {
 }
 equal('deploy:wizard-beta', {needs: [{job: 'build', artifacts: false}, {job: 'test:platform-candidate', artifacts: true}]});
 equal('stop:wizard-beta', {needs: [{job: 'build', artifacts: false}]});
-assert.equal(jobs['deploy:wizard-beta'].environment.on_stop, 'stop:wizard-beta');
-assert.equal(jobs['stop:wizard-beta'].environment.action, 'stop');
+equal('deploy:wizard-beta', {environment: {name: '$SYSTEM_BETA_ENVIRONMENT', url: '$SYSTEM_BETA_URL'}});
+equal('stop:wizard-beta', {environment: {name: '$SYSTEM_BETA_ENVIRONMENT', action: 'stop'}});
+for (const [environment, expected] of [
+  [{...betaMR, CI_MERGE_REQUEST_IID: '3'}, 'wizard-beta/42/mr-3'],
+  [{...betaMR, CI_MERGE_REQUEST_IID: '4'}, 'wizard-beta/42/mr-4'],
+  [{...push, CI_PROJECT_ID: '42'}, 'wizard-beta/42'],
+]) {
+  const workflow = config.workflow.rules.find(rule => !rule.if || condition(rule.if, environment));
+  const variables = {...config.variables, ...workflow.variables};
+  for (const name of beta) {
+    const template = variables[jobs[name].environment.name.slice(1)];
+    const resolved = template.replace(/\$([A-Z_]+)/g, (_, key) => {
+      assert.equal(typeof environment[key], 'string', 'Environment names must be fully expanded');
+      return environment[key];
+    });
+    assert.equal(resolved, expected);
+  }
+}
 const projectCI = fs.readFileSync(path.join(root, 'apps/bootstrapper/src/modules/project-lifecycle/environmentRecipe.service.ts'), 'utf8');
 assert(projectCI.includes("['review', 'beta']") && projectCI.includes('review/$CI_PROJECT_ID/mr-$CI_MERGE_REQUEST_IID'), 'Generic project Review and Beta remain available');
 // A free-space snapshot is not a reservation. Queue expensive builds before

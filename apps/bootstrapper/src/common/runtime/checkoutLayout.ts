@@ -3,7 +3,7 @@ import path from 'node:path';
 
 const historicalVersions = new Set(['1.0.0', '1.1.0', '1.1.1', '1.1.2', '1.1.3', '1.2.0']);
 const flatNativeVersions = new Set(['2.0.0', '2.0.1']);
-const nestedNativeVersions = new Set(['2.1.0', '2.1.1']);
+const nestedNativeVersions = new Set(['2.1.0', '2.1.1', '2.2.0']);
 export const bootstrapperSourceDirectory = 'apps/bootstrapper';
 
 const sourceFiles = new Map([

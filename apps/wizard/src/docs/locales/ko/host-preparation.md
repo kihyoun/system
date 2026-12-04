@@ -87,6 +87,12 @@ sudo system-bootstrapper host-bootstrap prepare-checkout-runtime --checkout "$PW
 
 이 명령은 승인된 CLI 아카이브와 선택한 소스 커밋 및 Wizard 트리를 검증합니다. 오프라인 복구를 위해 전용 Node 런타임과 준비된 `apps/bootstrapper` 디렉터리를 해당 체크아웃과 함께 보관하세요. 호스트 작업에는 설치된 `system-bootstrapper` 명령을 사용하세요. 이전 릴리스는 해당 체크아웃의 준비 절차를 따르세요.
 
+### 2.1.1이 실행 중인 상태에서 2.2.0 준비
+
+공개된 [v2.2.0 릴리스](https://github.com/kihyoun/system/releases/tag/v2.2.0)를 검토하세요.
+[아래 CLI 준비 명령](#stage-211-while-210-is-running)에서 `TARGET_TAG=v2.2.0`으로 설정하세요.
+계획에 앞서 CLI는 2.2.0을 표시하고 실행 중인 Controller는 계속 2.1.1을 표시하는지 확인하세요.
+
 ### 2.1.0이 실행 중인 상태에서 2.1.1 준비
 
 공식 2.1.0이 설치된 호스트에서는 공개된
@@ -98,20 +104,21 @@ Controller와 Wizard를 기존 이미지에서 계속 실행하면서 검증된 
 ```sh
 set -e
 umask 077
+TARGET_TAG=v2.1.1
 system-bootstrapper self-update status
-system-bootstrapper self-update install v2.1.1
+system-bootstrapper self-update install "$TARGET_TAG"
 system-bootstrapper --version
 system-bootstrapper runtime-version
 
-CLI_RELEASE=/opt/system-bootstrapper-cli-releases/v2.1.1
+CLI_RELEASE="/opt/system-bootstrapper-cli-releases/$TARGET_TAG"
 A_NODE=/opt/system-bootstrapper-runtime/bin/node
 TARGET_CLI="$CLI_RELEASE/cli/node_modules/@systembootstrapper/cli/dist/cli/main.js"
-STAGE=$(mktemp -d /opt/system-bootstrapper-upgrade-2.1.1.XXXXXXXX)
+STAGE=$(mktemp -d "/opt/system-bootstrapper-upgrade-$TARGET_TAG.XXXXXXXX")
 TARGET_CHECKOUT="$STAGE/source"
 printf 'Upgrade staging directory %s\n' "$STAGE"
 
 git -c core.hooksPath=/dev/null clone --no-checkout https://github.com/kihyoun/system.git "$TARGET_CHECKOUT"
-git -C "$TARGET_CHECKOUT" -c core.hooksPath=/dev/null checkout --detach v2.1.1
+git -C "$TARGET_CHECKOUT" -c core.hooksPath=/dev/null checkout --detach "$TARGET_TAG"
 "$A_NODE" "$TARGET_CLI" host-bootstrap prepare-checkout-runtime --checkout "$TARGET_CHECKOUT" \
   --metadata "$CLI_RELEASE/accepted-release.json" --artifact "$CLI_RELEASE/accepted-cli.tgz"
 ```

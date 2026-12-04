@@ -649,8 +649,8 @@ clean target checkout. The previous controller and Wizard must retain their
 exact container identities and start times through the handoff. The following
 guided operations use the compiled code from the verified package in that checkout.
 
-On the 2.1.0 to 2.1.1 edge, the running predecessor must recognize the
-nested source package and resolve its infrastructure paths. The candidate
+On the 2.1.0 to 2.1.1 and 2.1.1 to 2.2.0 edges, the running predecessor must
+recognize the nested source package and resolve its infrastructure paths. The candidate
 verifies the predecessor's public image labels and reads its routed Controller
 and Wizard metadata before apply, after paired rollback and after restarting
 the restored Controller. The successor routes must report the current candidate

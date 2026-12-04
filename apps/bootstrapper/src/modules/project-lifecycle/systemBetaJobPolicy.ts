@@ -1,8 +1,9 @@
-import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
+import { isAlias, isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
 import { accepted, decoded, hash, row, type EvidenceReader } from './evidenceCommon';
 
 const ciPath = '.gitlab-ci.yml';
 const betaTemplate = '.wizard-beta';
+const betaStop = 'stop:wizard-beta';
 const timingOverrides = ['<<', 'include', 'rules', 'only', 'except', 'when', 'start_in'];
 const ruleKeys = ['if', 'changes', 'exists', 'allow_failure', 'needs', 'variables', 'when'];
 
@@ -45,6 +46,26 @@ export async function verifyManualBetaJob(
   accepted(document.errors.length === 0);
   const config = mapping(document.contents);
   accepted(!config.has('include'));
+
+  // GitLab can play the stop job as its recorded user when an environment closes.
+  // Inspect the entire document because a different deployment can name this job.
+  visit(document, {
+    Pair(_index, pair) {
+      const key = isAlias(pair.key) ? pair.key.resolve(document) : pair.key;
+
+      if (isScalar(key) && key.value === 'on_stop') {
+        const stop = isAlias(pair.value) ? pair.value.resolve(document) : pair.value;
+        accepted(
+          isScalar(stop) &&
+            !stop.tag &&
+            (stop.value === null ||
+              (typeof stop.value === 'string' &&
+                !stop.value.includes('$') &&
+                stop.value.trim() !== betaStop)),
+        );
+      }
+    },
+  });
 
   if (config.has('default')) {
     const defaults = mapping(config.get('default', true));

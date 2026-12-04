@@ -36,8 +36,8 @@ Controller prüft Job und Maintainer-Rechte über GitLab.
 2. Starte als Maintainer oder Owner `deploy:wizard-beta` in dieser MR-Pipeline.
    Der Controller ordnet den geprüften Kandidaten automatisch zu und deployt
    dessen unveränderliches Wizard-Image.
-3. Öffne in GitLab den Link zur Umgebung. Das Jobprotokoll nennt den deployten
-   MR und Commit. Prüfe die Änderung im offenen MR.
+3. Öffne in GitLab den Link zur Umgebung. Das Jobprotokoll nennt den MR und
+   Commit, die dieser Job deployt hat. Prüfe die Änderung im offenen MR.
 4. Für einen anderen MR oder einen überarbeiteten Commit starte Deploy in der
    entsprechenden aktuellen MR-Pipeline nach bestandenen Pflichtprüfungen.
    Die gemeinsame Beta wechselt zum letzten erfolgreichen manuellen Deployment
@@ -45,6 +45,12 @@ Controller prüft Job und Maintainer-Rechte über GitLab.
    bisherige Kandidat erreichbar.
 5. Starte zum Abschluss `stop:wizard-beta` aus der Pipeline, die gerade Beta
    bereitstellt. Eine abgelöste Pipeline kann ein späteres Deployment nicht stoppen.
+
+GitLab führt jeden MR unter `wizard-beta/<project-id>/mr-<iid>`. So bewertet
+GitLab die Deployment-Reihenfolge pro MR. Alle Einträge verlinken denselben
+Beta-Host, der den aktuell deployten Kandidaten ausliefert. Um diesen Kandidaten
+nach dem Schließen des MRs zu stoppen, starte dessen Stop-Job direkt in der
+Pipeline.
 
 Die MR-Jobs verwenden eine Pipeline für den Quellcommit des MRs
 (`detached` in GitLab). Der Controller prüft den aktuellen MR-Stand und die

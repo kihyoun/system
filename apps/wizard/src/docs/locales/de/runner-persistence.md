@@ -72,3 +72,93 @@ node apps/bootstrapper/dist/modules/lifecycle/entry.js runner-reconcile "$PWD" S
 ```
 
 `STARTUP_OPERATION` besteht aus `startup-`, gefolgt von der Operation im privaten Nachweis `SYSTEM_CONFIG_DIR/.storage-operation-lock/startup-owner.json`. Diese Datei enthält Eigentumsmetadaten, keine Zugangsdaten. Verwende für eine unterbrochene erstmalige Runner-Bereitstellung als letztes Argument den wörtlichen Wert `provision` statt einer Rotationsoperation. Der Abgleich prüft das passende Runner-Journal und den exakten Docker-Exec und verlangt anhand von Boot-, PID-Start- und PID-Namensraumidentität den Nachweis, dass der vorherige Eigentümer beendet ist. Er verwendet die bestehende Sperre weiter und löscht keine fremde Speicher-/Upgradesperre. Alte Nachweise ohne Prozessbeleg und Namensraumwechsel innerhalb desselben Boots werden weiterhin abgelehnt. Er stellt die gespeicherte Antwort wieder her, statt einen weiteren Reset auszuführen. Solange eine Operation aussteht, wird eine andere abgelehnt. Endet curl ohne vollständige Antwort oder verschwindet der aufgezeichnete Exec vor der Ergebniswiederherstellung, bricht der Befehl sicher ab und behält den Nachweis. Stelle vor einem erneuten Versuch einen passenden Harvest/Seed-Snapshot wieder her; das Löschen des ausstehenden Journals oder ein blinder weiterer Reset ist keine Wiederherstellung. Widersprüchliche oder unlesbare Manager-Konfiguration wird ebenfalls abgelehnt, statt übernommen oder überschrieben.
+
+## Projekt-Runner für Wizard Beta
+
+Lege unter **Settings → CI/CD → Runners** im System-Projekt einen Runner an.
+Vergib nur das Tag `wizard-beta-client`, deaktiviere ungetaggte Jobs, beschränke
+ihn auf dieses Projekt und lasse **Protected** aus, damit er Jobs von
+ungeschützten MR-Branches annimmt. Bewahre sein Authentifizierungstoken privat
+auf. Pausiere den Runner während der Einrichtung. Starte den isolierten Manager
+in einer administrativen Bash-Shell auf dem bestehenden x86-64-System-Host mit
+eingehängtem Live-Speicher. Setze die drei HTTPS-Hostnamen deiner Installation
+ein. Die Image-Pins entsprechen dem Manager und Helper des aktuellen
+GitLab-Sicherheitsreleases und dem Node-Image des Beta-CI-Jobs.
+
+```bash
+GITLAB_HOST=gitlab.example.com
+GITLAB_REGISTRY_HOST=registry.example.com
+SYNC_HOST=sync.example.com
+POOL=wizard-beta-client
+MANAGER="${POOL}_docker_1"
+RUNNER_IMAGE='gitlab/gitlab-runner:v19.6.0@sha256:fb454a097fd26ea329b0234d6d82b53ae25f672bd625c278eaaee683a00f2507'
+HELPER_IMAGE='registry.gitlab.com/gitlab-org/gitlab-runner/gitlab-runner-helper:x86_64-v19.6.0@sha256:41cd8d2b71d8bd25bb4e3ecd05d866da987cd2c969107a18b48538d697e6356a'
+JOB_IMAGE='node:24.22.0-alpine3.24@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f'
+
+docker exec \
+  --env GITLAB_RUNNER_SCALE=1 \
+  --env "GITLAB_HOST=$GITLAB_HOST" \
+  --env "GITLAB_REGISTRY_HOST=$GITLAB_REGISTRY_HOST" \
+  --env "GITLAB_RUNNER_IMAGE=$RUNNER_IMAGE" \
+  system_bootstrapper_1 system-bootstrapper lifecycle runner-pool /system up "$POOL"
+```
+
+Der Aufruf startet nur den angegebenen Pool. Seine Manager-Konfiguration und
+System-ID bleiben unter `PERSISTENT_DIR/runners/wizard-beta-client/1/config`
+gespeichert. Registriere einen neuen Manager einmal mit dem Projekt-Token.
+Die Registrierungsoptionen gelten nur für den Docker-Executor dieses Managers.
+Der Executor erhält keine Host-Bind-Mounts, keinen Docker-Socket und keine
+Services. Docker stellt ein temporäres Workspace-Volume bereit, das den Checkout
+und den Upload des dotenv-Artefakts durch den Helper ermöglicht.
+
+```bash
+(
+  set +x
+  read -rsp 'Project runner token: ' CI_SERVER_TOKEN
+  printf '\n'
+  export CI_SERVER_TOKEN
+  docker exec --env CI_SERVER_TOKEN "$MANAGER" gitlab-runner register \
+    --non-interactive --description "$POOL" --limit 1 \
+    --url "https://$GITLAB_HOST/" --clone-url "https://$GITLAB_HOST/" \
+    --executor docker --docker-image "$JOB_IMAGE" \
+    --docker-helper-image "$HELPER_IMAGE" --docker-allowed-images "$JOB_IMAGE" \
+    --docker-privileged=false --docker-disable-cache=true --docker-services-limit=0 \
+    --docker-memory=512m --docker-cpus=1 \
+    --docker-extra-hosts "$GITLAB_HOST:host-gateway" \
+    --docker-extra-hosts "$SYNC_HOST:host-gateway"
+)
+docker exec "$MANAGER" gitlab-runner verify
+```
+
+Der Manager verbindet sich per HTTPS mit dem konfigurierten GitLab-Host.
+Der Helper benötigt für Checkout und Artefakte denselben Hostnamen und ein
+vertrauenswürdiges Zertifikat. Der Job erreicht Sync über
+`SYSTEM_BETA_SYNC_URL`. Die beiden Host-Zuordnungen im Job lösen die
+Plattformnamen zum lokalen Docker-Host-Gateway auf. Die TLS-Namen bleiben dabei
+erhalten. Verwende diese Zuordnungen, wenn der Eingangsproxy am Gateway auf
+Port 443 erreichbar ist. Ansonsten verwende das funktionierende DNS deiner
+Installation oder explizite Zuordnungen für dieselben HTTPS-Namen.
+
+Aktiviere den Runner wieder und prüfe in GitLab, dass der Manager online ist.
+Starte den manuellen Beta-Job eines geprüften MRs. Prüfe, dass der Job auf
+diesem Projekt-Runner läuft, den MR-Commit auscheckt und das dotenv-Artefakt
+hochlädt. Setze während des Laufs die numerische Job-ID ein und prüfe die
+Container des Jobs:
+
+```bash
+JOB_ID=123
+docker ps -aq --filter "label=com.gitlab.gitlab-runner.job.id=$JOB_ID" |
+  xargs -r docker inspect --format '{{.Name}} privileged={{.HostConfig.Privileged}}{{range .Mounts}} {{.Type}}:{{.Destination}}{{end}}'
+```
+
+Job und Helper sollen `privileged=false` melden. Es darf keinen Mount vom Typ
+`bind` geben. Prüfe, dass GitLabs Umgebungslink die Beta-URL öffnet.
+
+Derselbe Live-Speicher erhält den Manager bei einem Neustart. Nach der
+Wiederherstellung in frischen Live-Speicher nutze dieselben Schritte für
+Pool-Start und Registrierung mit dem privaten Token des wiederhergestellten
+Projekt-Runners. Wenn sein früherer Manager außer Betrieb ist, kannst du das
+Token genau dieser Runner-ID zurücksetzen. Bewahre das Token mit den privaten
+Wiederherstellungsdaten auf. Runner-Workspaces lassen sich neu erzeugen.
+Pausiere diesen Runner vor geplanter GitLab-Wartung und warte auf das Ende seines
+aktiven Jobs. Setze ihn fort, sobald GitLab und Sync bereit sind, und prüfe ihn erneut.
